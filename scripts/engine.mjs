@@ -7,10 +7,11 @@ const args = process.argv.slice(2)
 if (args.includes('--help')) {
   console.log('Recovery: --workspace DIR --session FILE --output DIR --inspect-recovery [--state-dir DIR] [--resolution-file FILE]')
   console.log('npm run engine -- --workspace DIR --prompt-file FILE --api-url http://127.0.0.1:18763 --output DIR [--config FILE] [--timeout-ms 180000] [--allow-file-writes] [--allow-commands | --allow-project-commands] [--protocol auto|general|research]')
+  console.log('Use --engine-bundle FILE to reuse a production bundle built with npm run build:engine; otherwise an isolated bundle is built in --output.')
   process.exit(0)
 }
 const opts = {}
-const allowed = new Set(['--state-dir', '--resolution-file', '--workspace', '--prompt-file', '--api-url', '--output', '--config', '--timeout-ms', '--session', '--protocol'])
+const allowed = new Set(['--engine-bundle', '--state-dir', '--resolution-file', '--workspace', '--prompt-file', '--api-url', '--output', '--config', '--timeout-ms', '--session', '--protocol'])
 for (let i = 0; i < args.length; i++) {
   const key = args[i]
   if (key === '--inspect-recovery') { opts[key] = true; continue }
@@ -26,12 +27,16 @@ process.env.OCA_DATA_DIR = opts['--state-dir'] ? path.resolve(opts['--state-dir'
   : savedMetadata?.engineStateDir ? path.resolve(savedMetadata.engineStateDir)
   : opts['--session'] ? path.join(path.dirname(path.resolve(opts['--session'])), 'app-data') : path.join(outputDir, 'app-data')
 process.env.OCA_PROMPTS_DIR = path.resolve('prompts')
-const engineBundle = path.join(outputDir, 'engine.cjs')
-process.env.OCA_ENGINE_BUNDLE_PATH = engineBundle
+const engineBundle = opts['--engine-bundle'] ? path.resolve(opts['--engine-bundle']) : path.join(outputDir, 'engine.cjs')
 const config = opts['--config'] ? JSON.parse(await fs.readFile(opts['--config'], 'utf8')) : { maxIterations: 12, generationMode: 'instruct' }
 const timeoutMs = Number(opts['--timeout-ms'] || 180000)
 if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 3600000) throw new Error('--timeout-ms must be 100..3600000')
-await import('./build-headless.mjs')
+if (opts['--engine-bundle']) {
+  if (!(await fs.stat(engineBundle)).isFile()) throw new Error('--engine-bundle must point to a built engine file')
+} else {
+  process.env.OCA_ENGINE_BUNDLE_PATH = engineBundle
+  await import('./build-headless.mjs')
+}
 const engine = createRequire(import.meta.url)(engineBundle)
 if (recoveryMode) {
   const session = JSON.parse(await fs.readFile(opts['--session'], 'utf8'))
