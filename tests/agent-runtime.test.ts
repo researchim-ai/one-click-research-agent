@@ -16,8 +16,27 @@ import { getLlmBase } from '../electron/llm-endpoint'
 import { getSourceTracker } from '../electron/sources'
 
 const dirs: string[] = []
-afterEach(() => { vi.unstubAllGlobals(); for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }) })
+const engines: AgentEngine[] = []
+// These run the production engine with real durable journal writes/fsync.
+// A shared Windows runner can exceed Vitest's 5s unit-test default on cold I/O.
+const REQUEST_FAILURE_TEST_TIMEOUT_MS = 20000
+afterEach(async () => {
+  const owned = engines.splice(0)
+  for (const engine of owned) engine.cancel()
+  const deadline = Date.now() + 2000
+  while (owned.some(engine => engine.isRunning) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  vi.unstubAllGlobals()
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+  expect(owned.every(engine => !engine.isRunning), 'Canceled test engine did not settle during cleanup').toBe(true)
+})
 afterAll(() => fs.rmSync(scope.data, { recursive: true, force: true }))
+function trackedEngine(bridge: AgentBridge): AgentEngine {
+  const engine = new AgentEngine(bridge)
+  engines.push(engine)
+  return engine
+}
 function fixture(name: string) {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), `agent-${name}-`)); dirs.push(ws)
   const session: Session = { id: name, title: 'Новый чат', messages: [], uiMessages: [], projectContextAdded: false, createdAt: 0, updatedAt: 0 }
@@ -31,7 +50,8 @@ function fixture(name: string) {
     getApiUrl: () => `http://${name}.invalid/v1/chat/completions`, getCtxSize: () => 65536,
     setCtxSize() {}, queryActualCtxSize: async () => {}, isCancelRequested: () => false, notifyWorkspaceChanged() {},
   }
-  return { ws, session, events, cfg, approvals, engine: new AgentEngine(bridge), bridge }
+  const engine = trackedEngine(bridge)
+  return { ws, session, events, cfg, approvals, engine, bridge }
 }
 function stream(delta: unknown, finish = 'stop') {
   return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`)
@@ -64,10 +84,9 @@ it('does not prune history or retry a grammar failure and projects bounded schem
   expect(f.session.messages).toEqual(expect.arrayContaining(original.filter(m=>m.role!=='system')))
   expect(f.events.filter(e=>e.type==='status').map(e=>e.content).join('\n')).not.toContain('Ошибка контекста')
   expect(f.session.task?.status).toBe('failed')
-})
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
 
-it('does not prune or repeat unrelated HTTP 400 and HTTP 500 failures', async () => {
-  for(const status of [400,500]) {
+it.each([400, 500])('does not prune or repeat unrelated HTTP %i failures', async status => {
     const f=fixture('request-failure-'+status)
     f.session.messages=[{role:'system',content:f.cfg.systemPrompt},{role:'user',content:'Prior constraint NONCE_HTTP_HISTORY'},{role:'assistant',content:'Acknowledged'}]
     let requests=0
@@ -76,8 +95,7 @@ it('does not prune or repeat unrelated HTTP 400 and HTTP 500 failures', async ()
     expect(requests).toBe(1)
     expect(f.session.messages.some(m=>String(m.content).includes('NONCE_HTTP_HISTORY'))).toBe(true)
     expect(f.events.filter(e=>e.type==='status').map(e=>e.content).join('\n')).not.toContain('Ошибка контекста')
-  }
-})
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
 
 it('still recovers genuine context overflow using a recalculated output budget', async () => {
   const f=fixture('real-context-overflow')
@@ -91,7 +109,7 @@ it('still recovers genuine context overflow using a recalculated output budget',
   })
   expect(await f.engine.run('Answer briefly.',f.ws)).toBe('Recovered correctly.')
   expect(requests).toBe(2);expect(context).toBe(8192)
-})
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
 
 it('runs two production loops concurrently without mixing files, config, endpoints or events', async () => {
   const a = fixture('alpha'), b = fixture('bravo')
@@ -136,7 +154,7 @@ it('cancels only its own pending stream and refuses a competing run of the same 
   })
   const pending = a.engine.run('Wait', a.ws)
   await started
-  await expect(new AgentEngine(a.bridge).run('Race', a.ws)).rejects.toThrow('session is already running')
+  await expect(trackedEngine(a.bridge).run('Race', a.ws)).rejects.toThrow('session is already running')
   a.engine.cancel()
   expect(await pending).toBe('Canceled')
   expect(await b.engine.run('Continue', b.ws)).toBe('Still running correctly')
@@ -816,7 +834,7 @@ it('preserves canonical citation IDs across a fresh engine and a serialized sess
     expect(tracker.add({ title: 'Observed source B', url: 'https://example.invalid/b', sourceTool: 'fixture' })).toBe(2)
     return stream({ content: 'Sources [1] and [2] remain stable.' })
   })
-  await new AgentEngine(f.bridge).run('Continue with these sources', f.ws)
+  await trackedEngine(f.bridge).run('Continue with these sources', f.ws)
   expect((f.session as any).sources.map((s: any) => s.idx)).toEqual([1,2])
 })
 it('worker checkpoints do not overwrite newer renderer-owned UI messages', async () => {
