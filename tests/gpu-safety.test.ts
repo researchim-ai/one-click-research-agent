@@ -52,7 +52,7 @@ it('parses recorded telemetry without treating unsupported power readings as zer
 
 it.each([
   ['overheating', [{ ...sample, temperature: 85 }], 'thermal'],
-  ['VRAM exhaustion', [{ ...sample, freeMiB: 255 }], 'out_of_memory'],
+  ['VRAM reserve exhaustion', [{ ...sample, freeMiB: 255 }], 'memory_pressure'],
   ['missing GPU', [], 'telemetry'],
 ] as const)('stops polling once on %s and records the last sample first', async (_name, rows, kind) => {
   vi.useFakeTimers()
@@ -83,3 +83,32 @@ it('stops on monitoring failure and ignores a pending read after explicit cancel
   stop(); resolve([{ ...sample, temperature: 100 }]); await vi.advanceTimersByTimeAsync(5000)
   expect(onSample).not.toHaveBeenCalled(); expect(lateFault).not.toHaveBeenCalled()
 })
+
+it.each(['memory_pressure', 'out_of_memory'] as const)('recovers only an explicit healthy retry of a %s reserve stop', kind => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-recovery-'))
+  try {
+    const file = path.join(dir, 'failed.json'), key = 'selected-profile'
+    const failures = new FailedLaunches(file)
+    failures.record(key, kind, 'GPU 0: free VRAM 84 MiB < 256 MiB')
+    failures.record('other-profile', 'device_lost', 'ErrorDeviceLost')
+    expect(() => failures.assertAllowed(key)).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
+    for (const samples of [[], [{ ...sample, index: 1 }], [{ ...sample, freeMiB: 2047 }], [{ ...sample, temperature: 85 }]]) {
+      expect(() => failures.assertAllowed(key, { indices: [0], samples })).toThrow('[GPU_MEMORY_RECOVERY_NOT_READY]')
+      expect(() => new FailedLaunches(file).assertAllowed(key)).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
+    }
+    expect(failures.assertAllowed(key, { indices: [0], samples: [{ ...sample, freeMiB: 2048 }] })).toBe(true)
+    expect(() => new FailedLaunches(file).assertAllowed(key)).not.toThrow()
+    expect(() => new FailedLaunches(file).assertAllowed('other-profile')).toThrow('Автоматический повтор запрещён')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+it.each(['out_of_memory', 'device_lost', 'thermal', 'telemetry', 'backend_error', 'process_exit'] as const)(
+  'never clears an actual %s fault through memory recovery', kind => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hard-gpu-fault-'))
+    try {
+      const failures = new FailedLaunches(path.join(dir, 'failed.json'))
+      failures.record('profile', kind, 'Actual backend or hardware fault')
+      expect(() => failures.assertAllowed('profile', { indices: [0], samples: [sample] })).toThrow('Автоматический повтор запрещён')
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  },
+)

@@ -1,6 +1,10 @@
-# Публикация версии 0.1.11
+# Публикация версии 0.1.12
 
 Источник версии — `package.json`; корневые версии `package-lock.json` должны совпадать. Electron-builder берёт версию из пакета, имена артефактов содержат `${version}`. История изменений — `CHANGELOG.md`. Проверка: `npm run release:check`.
+
+GitHub Release публикуется с пустым описанием: CHANGELOG не прикладывается к body, автоматические release notes отключены. После загрузки сборок workflow явно очищает body, в том числе при повторном выполнении. На странице — версия и файлы сборок.
+
+0.1.12 исправляет постоянную блокировку после остановки по низкому резерву VRAM. Старые записи с точным шаблоном `GPU N: free VRAM X MiB < 256 MiB` распознаются отдельно от backend OOM. Обычные команды пользователя «Запустить» и «Перезапустить» сами перепроверяют старую остановку и снимают её для соответствующего профиля, если GPU готова; нужны >=2048 MiB на выбранных NVIDIA GPU и температура <85 °C. Реальные аппаратные/backend ошибки остаются заблокированы. Дополнительных кнопок и отдельного управления блокировками нет. После нового сбоя автоматический перезапуск не выполняется; реестр пользователя при разработке не очищается.
 
 0.1.11 исправляет ошибки terminal smoke-test версии 0.1.10 и Windows-загрузку PTY в приложении. Checker запускает поставляемый executable; терминал проверяется интерактивным shell, вычисленным маркером и штатным exit 0. Windows загружает PTY с реального пути для worker_threads, macOS через ASAR для корректного spawn-helper. Helper получает 0755 при npm install и после staging, до подписи. Нативное выполнение на Windows/macOS должен подтвердить новый CI; платформенные fixture-тесты не заменяют его.
 
@@ -24,14 +28,14 @@ Upstream node-pty: [двойной .unpacked в пути macOS helper](https://g
 npm run release:check
 git status --short
 git add -A
-git commit -m "Release v0.1.11"
-git tag -a v0.1.11 -m "Release v0.1.11"
-git push --atomic origin main v0.1.11
+git commit -m "Release v0.1.12"
+git tag -a v0.1.12 -m "Release v0.1.12"
+git push --atomic origin main v0.1.12
 ```
 
 Команды рассчитаны на текущую ветку `main`. Не заменяйте существующий тег принудительно: если версия уже опубликована, выпустите следующую. Если коммит уже создан, не создавайте пустой коммит повторно.
 
-Push ветки запускает Engine compatibility. Push тега `v0.1.11` запускает Release desktop apps:
+Push ветки запускает Engine compatibility; тег не дублирует этот прогон. Новое обновление той же ветки отменяет устаревшие compatibility-задания. Push тега `v0.1.12` запускает Release desktop apps:
 
 - Linux x64 и ARM64: AppImage, deb, tar.gz, каждая архитектура на своём Linux-раннере.
 - Windows: отдельные NSIS setup x64/ARM64 и portable x64; ARM64 собирается кросс-компиляцией на Windows x64, тесты выполняются на x64.
@@ -45,7 +49,7 @@ Push ветки запускает Engine compatibility. Push тега `v0.1.11`
 
 Статус: https://github.com/researchim-ai/one-click-research-agent/actions
 
-Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.11
+Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.12
 
 Источники конфигурации: [GitHub runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [electron-builder NSIS](https://www.electron.build/docs/nsis/), [portable options](https://www.electron.build/docs/api/electron-builder.interface.portableoptions/).
 

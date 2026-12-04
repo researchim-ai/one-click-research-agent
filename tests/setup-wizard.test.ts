@@ -194,6 +194,23 @@ it("shows a clean start error and reuses downloaded weights on retry", async () 
   expect(api.updateLlama).not.toHaveBeenCalled();
   expect(container.textContent).toContain("Всё готово к работе");
 });
+
+it.each(['ru', 'en'] as const)('uses the ordinary retry button for current memory shortage in %s', async language => {
+  const start = vi.fn().mockRejectedValueOnce(new Error('[GPU_MEMORY_RECOVERY_NOT_READY] GPU 1: free VRAM 84 MiB < 2048 MiB'))
+    .mockResolvedValue(undefined)
+  const { api } = await mount({ tag: 'b12977', language, start })
+  await flush(() => button(language === 'ru' ? 'Запустить агента' : 'Launch agent').click())
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(container.textContent).toContain(language === 'ru' ? '2 ГиБ' : '2 GiB')
+  expect(container.textContent).not.toContain('[GPU_MEMORY_RECOVERY_NOT_READY]')
+  expect(container.textContent).not.toContain('Check GPU and retry')
+  expect(container.textContent).not.toContain('Проверить GPU и повторить')
+  if (language === 'en') expect(container.textContent).not.toMatch(/[А-Яа-яЁё]/)
+  await flush(() => button(language === 'ru' ? 'Повторить запуск' : 'Try again').click())
+  expect(start).toHaveBeenLastCalledWith()
+  expect(api.downloadModel).not.toHaveBeenCalled()
+  expect(api.updateLlama).not.toHaveBeenCalled()
+})
 it("ignores a stale installed-version response that arrives after the user updates the engine", async () => {
   let resolve!: (x: any) => void;
   const pending = new Promise((r) => {

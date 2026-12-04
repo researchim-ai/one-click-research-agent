@@ -2,8 +2,15 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { MEMORY_PRESSURE_BLOCKED, MEMORY_RECOVERY_NOT_READY } from '../gpu-launch-errors'
 
-export type ServerFault = 'out_of_memory' | 'device_lost' | 'backend_error' | 'process_exit' | 'thermal' | 'telemetry'
+export type ServerFault = 'memory_pressure' | 'out_of_memory' | 'device_lost' | 'backend_error' | 'process_exit' | 'thermal' | 'telemetry'
+
+export function isMemoryPressureFailure(failure: { kind: ServerFault; reason: string }): boolean {
+  // Older versions incorrectly persisted a telemetry threshold as an actual OOM.
+  return failure.kind === 'memory_pressure' || (failure.kind === 'out_of_memory'
+    && /^GPU \d+: free VRAM \d+(?:\.\d+)? MiB < 256 MiB$/.test(failure.reason))
+}
 
 /** The observed NVIDIA/Vulkan 256K device-loss configuration is not an allowed default. */
 export function assertStableGpuLaunch(backend: string, nvidia: boolean, ctx: number, gpuLayers: number) {
@@ -29,12 +36,29 @@ export class FailedLaunches {
   constructor(private file: string) {
     this.failures = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
   }
-  assertAllowed(key: string) {
+  assertAllowed(key: string, recovery?: { indices: number[]; samples: GpuSample[] }): boolean {
     const failure = this.failures[key]
+    if (failure && isMemoryPressureFailure(failure)) {
+      if (!recovery) throw new Error(`${MEMORY_PRESSURE_BLOCKED} ${failure.reason}; recorded ${failure.at}`)
+      if (!recovery.indices.length) throw new Error(`${MEMORY_RECOVERY_NOT_READY} No selected NVIDIA GPU`)
+      for (const index of recovery.indices) {
+        const gpu = recovery.samples.find(g => g.index === index)
+        if (!gpu || !Number.isFinite(gpu.freeMiB) || !Number.isFinite(gpu.temperature)) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: telemetry unavailable`)
+        if (gpu.freeMiB < 2048) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: free VRAM ${gpu.freeMiB} MiB < 2048 MiB`)
+        if (gpu.temperature >= 85) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: temperature ${gpu.temperature} C >= 85 C`)
+      }
+      delete this.failures[key]
+      try { this.persist() } catch (error) { this.failures[key] = failure; throw error }
+      return true
+    }
     if (failure) throw new Error(`Этот профиль запуска заблокирован после ${failure.kind}: ${failure.reason}. Уменьшите контекст/нагрузку или смените backend/GPU. Автоматический повтор запрещён.`)
+    return false
   }
   record(key: string, kind: ServerFault, reason: string) {
     this.failures[key] = { kind, reason: reason.slice(0, 1000), at: new Date().toISOString() }
+    this.persist()
+  }
+  private persist() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true })
     fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.failures, null, 2))
     fs.renameSync(this.file + '.tmp', this.file)
@@ -91,7 +115,7 @@ export function watchGpuSafety(options: {
         if (!gpu || (uuids.has(index) && uuids.get(index) !== gpu.uuid)) throw new Error(`GPU ${index} disappeared or changed identity`)
         uuids.set(index, gpu.uuid)
         if (gpu.temperature >= 85) { fail('thermal', `GPU ${index}: ${gpu.temperature} C >= 85 C`); return }
-        if (gpu.freeMiB < 256) { fail('out_of_memory', `GPU ${index}: free VRAM ${gpu.freeMiB} MiB < 256 MiB`); return }
+        if (gpu.freeMiB < 256) { fail('memory_pressure', `GPU ${index}: free VRAM ${gpu.freeMiB} MiB < 256 MiB`); return }
       }
     } catch (e) { if (!stopped) fail('telemetry', String(e)) }
     finally { busy = false }

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 
-const state = vi.hoisted(() => ({ dir: '', ctx: 262144, graphs: 'auto', ubatch: null as number | null, children: [] as any[], spawn: vi.fn(), stopMonitor: vi.fn() }))
+const state = vi.hoisted(() => ({ dir: '', ctx: 262144, graphs: 'auto', ubatch: null as number | null, children: [] as any[], spawn: vi.fn(), stopMonitor: vi.fn(), readSamples: vi.fn(), monitor: null as any }))
 vi.mock('electron', () => ({ BrowserWindow: class {} }))
 vi.mock('child_process', () => ({ spawn: (...args: any[]) => state.spawn(...args), execSync: vi.fn(), execFileSync: vi.fn() }))
 vi.mock('../electron/model-manager', () => ({ dataDir: () => state.dir }))
@@ -18,7 +18,8 @@ vi.mock('../electron/resources', () => ({
 }))
 vi.mock('../electron/gpu-safety', async importOriginal => ({
   ...await importOriginal<typeof import('../electron/gpu-safety')>(),
-  watchGpuSafety: () => state.stopMonitor,
+  watchGpuSafety: (options: any) => { state.monitor = options; return state.stopMonitor },
+  readGpuSamples: () => state.readSamples(),
 }))
 
 beforeEach(() => {
@@ -28,6 +29,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'), '')
   fs.writeFileSync(path.join(bin, '.variant'), 'ubuntu-vulkan-x64')
   state.ctx = 131072; state.graphs = 'auto'; state.ubatch = null; state.children = []; state.stopMonitor.mockClear()
+  state.readSamples.mockReset().mockResolvedValue([{ index: 1, uuid: 'GPU-test', freeMiB: 24000, temperature: 43 }])
   state.spawn.mockReset().mockImplementation(() => {
     const child: any = new EventEmitter()
     child.stdout = new PassThrough(); child.stderr = new PassThrough()
@@ -40,6 +42,22 @@ beforeEach(() => {
   })
 })
 afterEach(() => { vi.useRealTimers(); fs.rmSync(state.dir, { recursive: true, force: true }) })
+
+it('rechecks a reserve stop through ordinary user Start while automatic starts remain blocked', async () => {
+  const server = await import('../electron/server-manager')
+  server.start('model.gguf')
+  state.monitor.onFault('memory_pressure', 'GPU 1: free VRAM 84 MiB < 256 MiB')
+  state.children[0].finish(null, 'SIGTERM')
+  expect(() => server.start('model.gguf')).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
+  state.readSamples.mockRejectedValueOnce(new Error('driver unavailable'))
+  await expect(server.startFromUser('model.gguf')).rejects.toThrow('[GPU_MEMORY_RECOVERY_NOT_READY]')
+  state.readSamples.mockResolvedValueOnce([{ index: 1, uuid: 'GPU-test', freeMiB: 84, temperature: 43 }])
+  await expect(server.startFromUser('model.gguf')).rejects.toThrow('[GPU_MEMORY_RECOVERY_NOT_READY]')
+  expect(state.spawn).toHaveBeenCalledTimes(1)
+  await server.startFromUser('model.gguf')
+  expect(state.spawn).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(fs.readFileSync(path.join(state.dir, 'failed-launches.json'), 'utf8'))).toEqual({})
+})
 
 it('requires a manually updated Qwen4-capable backend and keeps n-gram weights on CPU without mlock',async()=>{
   const server=await import('../electron/server-manager')

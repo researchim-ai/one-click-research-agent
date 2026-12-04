@@ -162,8 +162,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           draft: false
-          generate_release_notes: true
-          body_path: CHANGELOG.md
+          generate_release_notes: false
           fail_on_unmatched_files: true
           files: |
             artifacts/**/*.AppImage
@@ -174,3 +173,8 @@ jobs:
             artifacts/**/*.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep release description empty
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes ""

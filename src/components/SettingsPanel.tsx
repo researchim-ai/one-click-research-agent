@@ -3,6 +3,8 @@ import type { ModelVariantInfo, ModelFamily, ToolInfo, SystemResources, GpuMode,
 import type { AppConfig, AppLanguage, CustomTool, WebSearchProvider } from '../../electron/config'
 import { DEFAULT_PRESET_ID, RESEARCH_PRESETS, type ResearchPresetId } from '../../research-presets'
 import { getResearchProfileByPresetId } from '../../research-profiles'
+import { gpuMemoryRecoveryText } from '../../gpu-launch-errors'
+import { setupErrorText } from './SetupBackendUpdate'
 
 interface Props {
   open: boolean
@@ -288,7 +290,8 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
       }
       onClose()
     } catch (e: any) {
-      alert((appLanguage === 'ru' ? 'Ошибка: ' : 'Error: ') + (e.message ?? e))
+      const raw = setupErrorText(e)
+      alert((appLanguage === 'ru' ? 'Ошибка: ' : 'Error: ') + gpuMemoryRecoveryText(raw, appLanguage))
     } finally {
       setSaving(false)
     }

@@ -10,6 +10,7 @@ import type {
 import type { WebSearchProvider } from "../../electron/config";
 import { SetupBackendUpdate, setupErrorText } from "./SetupBackendUpdate";
 import "./setup.css";
+import { gpuMemoryRecoveryText } from '../../gpu-launch-errors';
 import {
   isKnownUnsupportedQwen4Backend,
   QWEN4_MIN_BACKEND_BUILD,
@@ -138,6 +139,7 @@ export function SetupWizard({
   const [savedSearxngBaseUrl, setSavedSearxngBaseUrl] = useState<string | null>(
     null,
   );
+
 
   useEffect(() => {
     Promise.all([
@@ -410,7 +412,8 @@ export function SetupWizard({
 
       setPhase("done");
     } catch (e: any) {
-      const msg = setupErrorText(e);
+      const raw = setupErrorText(e);
+      const msg = gpuMemoryRecoveryText(raw, appLanguage);
       setError(msg);
       addLog(L ? `\u274C Ошибка: ${msg}` : `\u274C Error: ${msg}`);
       setPhase("error");
@@ -931,9 +934,7 @@ export function SetupWizard({
                         ? "Перейти к задачам"
                         : "Open workspace"
                       : phase === "error"
-                        ? L
-                          ? "Повторить запуск"
-                          : "Try again"
+                        ? L ? "Повторить запуск" : "Try again"
                         : L
                           ? "Запустить агента"
                           : "Launch agent"}

@@ -12,7 +12,8 @@ import { isKnownUnsupportedQwen4Backend } from '../backend-compatibility'
 import { activateInstall, findExtractedServer, findInstalledServer, readActiveInstall } from './llama-install'
 import { resolveAsset, hasBinaryAssets, type ReleaseAsset } from './llama-release'
 import type { ServerLaunchArgs } from './types'
-import { appendGpuTelemetry, assertStableGpuLaunch, classifyGpuFault, FailedLaunches, launchFingerprint, watchGpuSafety, type ServerFault } from './gpu-safety'
+import { appendGpuTelemetry, assertStableGpuLaunch, classifyGpuFault, FailedLaunches, launchFingerprint, readGpuSamples, watchGpuSafety, type ServerFault, type GpuSample } from './gpu-safety'
+import { MEMORY_PRESSURE_BLOCKED, MEMORY_RECOVERY_NOT_READY } from '../gpu-launch-errors'
 
 let lastServerLog: string[] = []
 let activeCtxSize = 0
@@ -526,6 +527,7 @@ export function validateInferenceSettings(cfg: config.AppConfig, quant?: string)
 export function start(
   modelPath: string, win?: BrowserWindow, args?: ServerLaunchArgs,
   quant?: string, userCtxSize?: number | null,
+  manualRecoverySamples?: GpuSample[],
 ): void {
   if (isRunning()) throw new Error('Server already running')
 
@@ -636,7 +638,11 @@ export function start(
     cuda: spawnEnv.CUDA_VISIBLE_DEVICES, vulkan: spawnEnv.GGML_VK_VISIBLE_DEVICES,
     graphs: spawnEnv.GGML_CUDA_DISABLE_GRAPHS,
   }))
-  failures().assertAllowed(fingerprint)
+  const recovered = failures().assertAllowed(fingerprint, manualRecoverySamples ? {
+    indices: effectiveResources.gpus.filter(g => /nvidia|geforce|quadro|tesla/i.test(g.name)).map(g => g.index),
+    samples: manualRecoverySamples,
+  } : undefined)
+  if (recovered) appendServerDebug(`[manual-memory-recovery] Fresh telemetry checked; user authorized a single retry for ${fingerprint}`)
   const child = spawn(bin, cmdArgs, { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: spawnEnv })
   serverProcess = child
   let faulted = false
@@ -693,6 +699,25 @@ export function start(
     }
     if (serverProcess === child) serverProcess = null
   })
+}
+
+/** A human-requested retry can recover a pressure stop, never a backend OOM/device fault. */
+export async function startFromUser(
+  modelPath: string, win?: BrowserWindow, quant?: string, userCtxSize?: number | null,
+): Promise<void> {
+  try { start(modelPath, win, undefined, quant, userCtxSize); return }
+  catch (error) {
+    if (!String((error as Error)?.message ?? error).includes(MEMORY_PRESSURE_BLOCKED)) throw error
+  }
+  // The user's existing Start/Restart action rechecks a stale pressure stop.
+  // No process was spawned above; at most one actual launch happens here.
+  let samples: GpuSample[]
+  try { samples = await readGpuSamples() }
+  catch (error) {
+    appendServerDebug(`[memory-recovery-denied] ${error}`)
+    throw new Error(`${MEMORY_RECOVERY_NOT_READY} ${error}`)
+  }
+  start(modelPath, win, undefined, quant, userCtxSize, samples)
 }
 
 export async function stop(): Promise<void> {

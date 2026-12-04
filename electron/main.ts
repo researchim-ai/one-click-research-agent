@@ -656,7 +656,7 @@ function registerIpcHandlers() {
     loadModelArch(modelPath)
     const ctxSize = config.get('ctxSize')
     console.log(`[restart-server] Requested ctx=${ctxSize}, quant=${modelManager.getSelectedQuant()}, modelPath=${modelPath}`)
-    serverManager.start(modelPath, mainWindow ?? undefined, undefined, modelManager.getSelectedQuant(), ctxSize)
+    await serverManager.startFromUser(modelPath, mainWindow ?? undefined, modelManager.getSelectedQuant(), ctxSize)
     await serverManager.waitReady(300, mainWindow ?? undefined)
     const actualCtx = serverManager.getCtxSize()
     console.log(`[restart-server] Server ready, actual ctx=${actualCtx}`)
@@ -735,7 +735,7 @@ function registerIpcHandlers() {
     if (!serverManager.isReady()) throw new Error('llama-server не установлен')
     loadModelArch(modelPath)
     const ctxSize = config.get('ctxSize')
-    serverManager.start(modelPath, mainWindow ?? undefined, undefined, modelManager.getSelectedQuant(), ctxSize)
+    await serverManager.startFromUser(modelPath, mainWindow ?? undefined, modelManager.getSelectedQuant(), ctxSize)
     await serverManager.waitReady(300, mainWindow ?? undefined)
   })
 
