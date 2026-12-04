@@ -1,6 +1,6 @@
 {
   "name": "one-click-research-agent",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "Fully local research agent powered by open-source models via llama.cpp",
   "author": {
     "name": "researchim-ai",
@@ -21,6 +21,7 @@
   },
   "main": "dist-electron/main.js",
   "scripts": {
+    "postinstall": "node scripts/prepare-native.cjs",
     "release:check": "node scripts/check-release.mjs",
     "check:electron": "node scripts/check-electron-runtime.cjs",
     "dev": "vite",

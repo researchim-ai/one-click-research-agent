@@ -4,18 +4,22 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { Worker } = require('node:worker_threads')
+const { packagedExecutable, packagedPtyRequest } = require('./runtime-layout.cjs')
+const resourcesIndex = process.argv.indexOf('--resources')
+assert.ok(resourcesIndex < 0 || process.argv[resourcesIndex + 1], '--resources requires a directory')
+const resources = resourcesIndex < 0 ? null : path.resolve(process.argv[resourcesIndex + 1])
 
 if (!process.versions.electron) {
-  execFileSync(require('electron'), [__filename, ...process.argv.slice(2)], {
+  const executable = resources
+    ? packagedExecutable(resources, process.platform, require('../package.json').name)
+    : require('electron')
+  execFileSync(executable, [__filename, ...process.argv.slice(2)], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit', timeout: 30000,
   })
 } else {
   const project = path.resolve(__dirname, '..')
   const expected = require(path.join(project, 'node_modules/electron/package.json')).version
   assert.equal(process.versions.electron, expected)
-  const resourcesIndex = process.argv.indexOf('--resources')
-  assert.ok(resourcesIndex < 0 || process.argv[resourcesIndex + 1], '--resources requires a directory')
-  const resources = resourcesIndex < 0 ? null : path.resolve(process.argv[resourcesIndex + 1])
   const workerFile = resources
     ? path.join(resources, 'app.asar.unpacked/dist-electron/agent-worker.js')
     : path.join(project, 'dist-electron/agent-worker.js')
@@ -43,32 +47,30 @@ if (!process.versions.electron) {
   }
 
   async function checkTerminal() {
-    const pty = require(resources ? path.join(resources, 'app.asar.unpacked/node_modules/node-pty') : 'node-pty')
-    const terminal = pty.spawn(process.execPath, ['-e', "console.log('OCA_ELECTRON_PTY_OK')"], {
-      cwd: project, cols: 80, rows: 24,
+    // macOS's spawn-helper and Windows's ConPTY worker have different ASAR
+    // requirements; use the same platform-specific layout as the application.
+    const pty = require(resources ? packagedPtyRequest(resources) : 'node-pty')
+    await require('./terminal-smoke.cjs').checkTerminalHandshake(pty, {
+      platform: process.platform, cwd: project,
       env: Object.fromEntries(Object.entries(process.env).filter(([, value]) => typeof value === 'string')),
+      terminateOwnedProcess(pid) {
+        assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Invalid owned terminal PID')
+        if (process.platform === 'win32') {
+          execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 3000 })
+        } else process.kill(pid, 'SIGKILL')
+      },
     })
-    try {
-      await new Promise((resolve, reject) => {
-        let output = '', exitCode
-        const timer = setTimeout(() => reject(new Error('Electron terminal startup timed out')), 10000)
-        const finish = (error) => { clearTimeout(timer); error ? reject(error) : resolve() }
-        const check = () => {
-          if (exitCode !== undefined && exitCode !== 0) finish(new Error(`Terminal exited ${exitCode}: ${output}`))
-          else if (exitCode === 0 && output.includes('OCA_ELECTRON_PTY_OK')) finish()
-        }
-        terminal.onData(data => { output += data; check() })
-        terminal.onExit(event => { exitCode = event.exitCode; check() })
-      })
-    } finally { try { terminal.kill() } catch {} }
   }
 
   ;(async () => {
     await checkWorker()
     const native = process.argv.includes('--native')
     if (native) await checkTerminal()
-    console.log(JSON.stringify({ electron: process.versions.electron, node: process.versions.node,
+    const result = JSON.stringify({ electron: process.versions.electron, node: process.versions.node,
       platform: process.platform, arch: process.arch, packagedResources: !!resources,
-      productionWorker: 'ok', terminal: native ? 'ok' : 'not-requested' }))
-  })().catch(error => { console.error(error); process.exitCode = 1 })
+      productionWorker: 'ok', terminal: native ? 'ok' : 'not-requested' })
+    // This is an isolated checker process. Flush diagnostics and exit after the
+    // verified shell has exited; ConPTY helper handles must not hang the CI job.
+    process.stdout.write(result + '\n', () => process.exit(0))
+  })().catch(error => { process.stderr.write((error.stack || String(error)) + '\n', () => process.exit(1)) })
 }

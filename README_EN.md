@@ -2,7 +2,7 @@
 
 Russian version: [`README.md`](README.md)
 
-Current version: **0.1.10** · [Changelog](CHANGELOG.md) · [Release instructions](docs/RELEASING.md)
+Current version: **0.1.11** · [Changelog](CHANGELOG.md) · [Release instructions](docs/RELEASING.md)
 
 `one-click-research-agent` is a desktop app (Electron + React) with an autonomous AI agent and a local LLM (via `llama.cpp`) for research work. It is a general-purpose agent: it works with your files, runs commands, searches the web and scholarly indexes, reads documents, and helps you dig into a topic — entirely on your machine, without sending data to external AI APIs.
 

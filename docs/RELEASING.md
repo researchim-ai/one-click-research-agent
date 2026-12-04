@@ -1,6 +1,10 @@
-# Публикация версии 0.1.10
+# Публикация версии 0.1.11
 
 Источник версии — `package.json`; корневые версии `package-lock.json` должны совпадать. Electron-builder берёт версию из пакета, имена артефактов содержат `${version}`. История изменений — `CHANGELOG.md`. Проверка: `npm run release:check`.
+
+0.1.11 исправляет ошибки terminal smoke-test версии 0.1.10 и Windows-загрузку PTY в приложении. Checker запускает поставляемый executable; терминал проверяется интерактивным shell, вычисленным маркером и штатным exit 0. Windows загружает PTY с реального пути для worker_threads, macOS через ASAR для корректного spawn-helper. Helper получает 0755 при npm install и после staging, до подписи. Нативное выполнение на Windows/macOS должен подтвердить новый CI; платформенные fixture-тесты не заменяют его.
+
+Upstream node-pty: [двойной .unpacked в пути macOS helper](https://github.com/microsoft/node-pty/issues/923), [отсутствующий execute bit](https://github.com/microsoft/node-pty/issues/919). В случае нового сбоя checker выводит `waiting-for-reply` или `waiting-for-exit`, PID, shell и хвост вывода. Smoke-test остаётся обязательным для релиза.
 
 0.1.10 обновляет Electron до 45.6.1 (Node 24.23.0), electron-builder до 26.18.0 и @electron/rebuild до 4.2.1. Версии Electron и builder закреплены точно в package.json и lock-файле. Разработка требует Node >=22.12.0; рекомендуется Node 24.23.0. На Mac приложению требуется macOS 13+.
 
@@ -20,14 +24,14 @@
 npm run release:check
 git status --short
 git add -A
-git commit -m "Release v0.1.10"
-git tag -a v0.1.10 -m "Release v0.1.10"
-git push --atomic origin main v0.1.10
+git commit -m "Release v0.1.11"
+git tag -a v0.1.11 -m "Release v0.1.11"
+git push --atomic origin main v0.1.11
 ```
 
 Команды рассчитаны на текущую ветку `main`. Не заменяйте существующий тег принудительно: если версия уже опубликована, выпустите следующую. Если коммит уже создан, не создавайте пустой коммит повторно.
 
-Push ветки запускает Engine compatibility. Push тега `v0.1.10` запускает Release desktop apps:
+Push ветки запускает Engine compatibility. Push тега `v0.1.11` запускает Release desktop apps:
 
 - Linux x64 и ARM64: AppImage, deb, tar.gz, каждая архитектура на своём Linux-раннере.
 - Windows: отдельные NSIS setup x64/ARM64 и portable x64; ARM64 собирается кросс-компиляцией на Windows x64, тесты выполняются на x64.
@@ -41,7 +45,7 @@ Push ветки запускает Engine compatibility. Push тега `v0.1.10`
 
 Статус: https://github.com/researchim-ai/one-click-research-agent/actions
 
-Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.10
+Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.11
 
 Источники конфигурации: [GitHub runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [electron-builder NSIS](https://www.electron.build/docs/nsis/), [portable options](https://www.electron.build/docs/api/electron-builder.interface.portableoptions/).
 

@@ -1,11 +1,12 @@
 import os from 'os'
 import { BrowserWindow } from 'electron'
+import { nativePtyEntry } from './native-pty-path'
 
 let ptyModule: typeof import('node-pty') | null = null
 
 function getPty() {
   if (!ptyModule) {
-    ptyModule = require('node-pty')
+    ptyModule = require(nativePtyEntry(require.resolve('node-pty')))
   }
   return ptyModule!
 }
