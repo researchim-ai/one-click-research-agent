@@ -2,11 +2,12 @@ import { it, expect } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 it('benchmarks streamed usage, repeated prefixes and continuation without a GPU or sockets', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'benchmark-test-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'benchmark test #-'))
   try {
     const prompt = path.join(dir, 'prompt.txt'), output = path.join(dir, 'results.json')
     const loader = path.join(dir, 'mock-fetch.mjs'), log = path.join(dir, 'requests.jsonl')
@@ -28,7 +29,7 @@ it('benchmarks streamed usage, repeated prefixes and continuation without a GPU 
         }}), {headers:{'content-type':'text/event-stream'}});
       };
     `)
-    await promisify(execFile)(process.execPath, ['--import', loader, 'scripts/benchmark-inference.mjs',
+    await promisify(execFile)(process.execPath, ['--import', pathToFileURL(loader).href, 'scripts/benchmark-inference.mjs',
       '--prompt-file', prompt, '--repeat', '2', '--output', output],
       { env: { ...process.env, BENCH_TEST_REQUEST_LOG: log }, timeout: 10000 })
     const result = JSON.parse(await fs.readFile(output, 'utf8'))
@@ -39,7 +40,7 @@ it('benchmarks streamed usage, repeated prefixes and continuation without a GPU 
     expect(result.results[0].serverDecodeTokensPerSecond).toBe(25)
     expect(requests[0].messages).toEqual(requests[1].messages)
     expect(requests[2].messages).toHaveLength(4)
-    await promisify(execFile)(process.execPath, ['--import', loader, 'scripts/benchmark-inference.mjs',
+    await promisify(execFile)(process.execPath, ['--import', pathToFileURL(loader).href, 'scripts/benchmark-inference.mjs',
       '--prompt-file', prompt, '--temperature', '0', '--repeat', '1', '--output', output],
       { env: { ...process.env, BENCH_TEST_REQUEST_LOG: log }, timeout: 10000 })
     const greedy = JSON.parse(await fs.readFile(output, 'utf8'))

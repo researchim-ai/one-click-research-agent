@@ -2,11 +2,12 @@ import { it, expect } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 it.each(['baseline', 'dflash2'])('passes tuning flags and aborts %s on device loss without launching another profile', async (profile) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eval-safety-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'eval safety #-'))
   try {
     const model = path.join(dir, 'model.gguf'), loader = path.join(dir, 'transport.mjs'), output = path.join(dir, 'output')
     const header = Buffer.alloc(24); header.writeUInt32LE(0x46554747); header.writeUInt32LE(3, 4)
@@ -46,7 +47,7 @@ it.each(['baseline', 'dflash2'])('passes tuning flags and aborts %s on device lo
     `)
     let failed = false, failure = ''
     try {
-      await promisify(execFile)(process.execPath, ['--import', loader, 'scripts/eval-engine.mjs',
+      await promisify(execFile)(process.execPath, ['--import', pathToFileURL(loader).href, 'scripts/eval-engine.mjs',
         '--binary', path.join(dir, 'fixture-server'), '--model', model, '--output', output,
         '--profiles', `${profile},mtp`, '--ctx', '8192', '--long-tokens', '1000', '--repeat', '1',
         '--cache-k', 'q8_0', '--cache-v', 'q4_0', '--warm-retrieval',

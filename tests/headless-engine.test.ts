@@ -2,11 +2,12 @@ import { it, expect } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 it('runs production file tools headlessly, enforces approval, isolates state and cancels pending inference', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oca-headless-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oca headless #-'))
   const exec = promisify(execFile)
   try {
     const workspace = path.join(dir, 'workspace'), loader = path.join(dir, 'model-fixture.mjs')
@@ -39,7 +40,7 @@ it('runs production file tools headlessly, enforces approval, isolates state and
     await fs.writeFile(englishConfig, JSON.stringify({ appLanguage: 'en' }))
     const run = async (name: string, extra: string[] = [], cancel = false) => {
       const output = path.join(dir, name)
-      const args = ['--import', loader, 'scripts/engine.mjs', '--workspace', workspace, '--prompt-file', prompt,
+      const args = ['--import', pathToFileURL(loader).href, 'scripts/engine.mjs', '--workspace', workspace, '--prompt-file', prompt,
         '--api-url', 'http://fixture.invalid', '--output', output, '--timeout-ms', cancel ? '200' : '10000', '--config', englishConfig, ...extra]
       let failed = false
       try { await exec(process.execPath, args, { timeout: 15000, env: { ...process.env, OCA_TEST_CANCEL: cancel ? '1' : '0' } }) }
@@ -132,7 +133,7 @@ it('requires explicit CLI command authorization and enforces a real project comm
     };`)
     const run=async(name:string,allow:boolean)=>{
       const output=path.join(dir,name);let exit=0
-      try{await exec(process.execPath,['--import',loader,'scripts/engine.mjs','--workspace',workspace,'--prompt-file',prompt,'--output',output,'--config',cfg,'--protocol','general',...(allow?['--allow-project-commands']:[])],{timeout:15000,env:{...process.env}})}catch(e:any){exit=e.code}
+      try{await exec(process.execPath,['--import',pathToFileURL(loader).href,'scripts/engine.mjs','--workspace',workspace,'--prompt-file',prompt,'--output',output,'--config',cfg,'--protocol','general',...(allow?['--allow-project-commands']:[])],{timeout:15000,env:{...process.env}})}catch(e:any){exit=e.code}
       return{exit,result:JSON.parse(await fs.readFile(path.join(output,'result.json'),'utf8'))}
     }
     const denied=await run('denied',false);expect(denied.exit).not.toBe(0);expect(denied.result.status).toBe('blocked')
