@@ -2,7 +2,7 @@
 
 English version: [`README_EN.md`](README_EN.md)
 
-Текущая версия: **0.1.9** · [Изменения](CHANGELOG.md) · [Публикация сборок](docs/RELEASING.md)
+Текущая версия: **0.1.10** · [Изменения](CHANGELOG.md) · [Публикация сборок](docs/RELEASING.md)
 
 `one-click-research-agent` — это desktop-приложение (Electron + React) с автономным ИИ-агентом и локальной LLM (через `llama.cpp`) для исследовательской работы. Это агент общего назначения: он работает с вашими файлами, выполняет команды, ищет в вебе и научных индексах, читает документы и помогает разбираться в теме — целиком на вашей машине, без отправки данных во внешние AI API.
 
@@ -81,6 +81,8 @@ English version: [`README_EN.md`](README_EN.md)
 Сборки Windows (setup / portable), Linux (AppImage / deb / tar.gz) и macOS (dmg / zip) публикуются на странице [Releases](../../releases) после успешного завершения GitHub Actions для соответствующего тега.
 
 Из исходников:
+
+Нужен Node.js **22.12+**; рекомендуется **24.23.0**. Для версии приложения на Electron 45 требуется macOS **13+**.
 
 ```bash
 npm install      # установка зависимостей

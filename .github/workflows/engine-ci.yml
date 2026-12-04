@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-2022, macos-15]
-        node: ['20.19.1', '22']
+        node: ['22', '24.23.0']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,11 +30,20 @@ jobs:
           cache: npm
       - name: Record actual platform and runtime
         run: node -e "console.log(process.platform, process.arch, process.versions.node)"
+      - name: Prepare Linux native compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-12 g++-12
+          echo "CC=gcc-12" >> "$GITHUB_ENV"
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Production engine, fault recovery and worker protocol
         run: npm test -- --reporter=default --reporter=junit --outputFile=engine-tests.xml
       - name: Typecheck and production application build
         run: npm run build
+      - name: Check embedded Electron runtime and production worker
+        run: npm run check:electron
       - name: Build standalone engine
         run: npm run build:engine
       - name: Load standalone engine without Electron UI or GPU

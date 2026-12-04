@@ -1,6 +1,12 @@
-# Публикация версии 0.1.9
+# Публикация версии 0.1.10
 
 Источник версии — `package.json`; корневые версии `package-lock.json` должны совпадать. Electron-builder берёт версию из пакета, имена артефактов содержат `${version}`. История изменений — `CHANGELOG.md`. Проверка: `npm run release:check`.
+
+0.1.10 обновляет Electron до 45.6.1 (Node 24.23.0), electron-builder до 26.18.0 и @electron/rebuild до 4.2.1. Версии Electron и builder закреплены точно в package.json и lock-файле. Разработка требует Node >=22.12.0; рекомендуется Node 24.23.0. На Mac приложению требуется macOS 13+.
+
+Релизная упаковка использует Node 24.23.0. Engine compatibility проверяет Node 22 и 24.23.0. Linux-раннеры устанавливают GCC/G++ 12 для нативных модулей Node 24; Windows сохраняет образ с VS 2022 x64/ARM64.
+
+Повторный сбой Windows 0.1.9 исправлен чтением промптов и реестра без mtime-кэша; регрессия воспроизводит правки того же размера и времени файла. Новый builder сам выбирает нативный ARM64 FPM/Ruby для deb; выбор проверен через реальную функцию resolver с подменённым скачиванием. Установка системного FPM в CI больше не нужна. Исправлен await асинхронного clipboard.writeText. Уже отправленные теги не переписываются.
 
 0.1.9 исправляет падения CI версии 0.1.8. Уже отправленный тег `v0.1.8` не переписывается. Linux/macOS получают явные цели в package scripts: одного `--arm64` недостаточно, когда YAML содержит собственные `target.arch`. План архитектур проверяется тестами через установленный electron-builder.
 
@@ -14,20 +20,20 @@
 npm run release:check
 git status --short
 git add -A
-git commit -m "Release v0.1.9"
-git tag -a v0.1.9 -m "Release v0.1.9"
-git push --atomic origin main v0.1.9
+git commit -m "Release v0.1.10"
+git tag -a v0.1.10 -m "Release v0.1.10"
+git push --atomic origin main v0.1.10
 ```
 
 Команды рассчитаны на текущую ветку `main`. Не заменяйте существующий тег принудительно: если версия уже опубликована, выпустите следующую. Если коммит уже создан, не создавайте пустой коммит повторно.
 
-Push ветки запускает Engine compatibility. Push тега `v0.1.9` запускает Release desktop apps:
+Push ветки запускает Engine compatibility. Push тега `v0.1.10` запускает Release desktop apps:
 
 - Linux x64 и ARM64: AppImage, deb, tar.gz, каждая архитектура на своём Linux-раннере.
 - Windows: отдельные NSIS setup x64/ARM64 и portable x64; ARM64 собирается кросс-компиляцией на Windows x64, тесты выполняются на x64.
 - macOS Intel и Apple Silicon: dmg и zip, каждая архитектура на своём macOS-раннере.
 
-Сначала проверяются версия, lock-файл, changelog и тег. В каждом задании упаковки запускаются тесты. После успеха всех сборок общий job публикует GitHub Release и прикладывает файлы. При ошибке сборки релиз не публикуется. Необходимы доступные GitHub-hosted runners и разрешённые Actions в репозитории.
+Сначала проверяются версия, lock-файл, changelog и тег. В каждом задании упаковки запускаются тесты. После упаковки `npm run check:electron -- --native --resources PATH` запускает реальный Electron, проверяет версию app.asar, worker из app.asar.unpacked и вывод дочернего процесса в упакованном node-pty. Windows выполняет эту проверку для x64 перед кросс-сборкой ARM64. После успеха всех сборок общий job публикует GitHub Release и прикладывает файлы. При ошибке сборки релиз не публикуется. Необходимы доступные GitHub-hosted runners и разрешённые Actions в репозитории.
 
 Ручной workflow_dispatch собирает Actions artifacts, но не публикует Release без запуска на теге. Только push ветки без тега не запускает release workflow.
 
@@ -35,6 +41,8 @@ Push ветки запускает Engine compatibility. Push тега `v0.1.9` 
 
 Статус: https://github.com/researchim-ai/one-click-research-agent/actions
 
-Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.9
+Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.10
 
 Источники конфигурации: [GitHub runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [electron-builder NSIS](https://www.electron.build/docs/nsis/), [portable options](https://www.electron.build/docs/api/electron-builder.interface.portableoptions/).
+
+Проверка обновления: [стабильные версии Electron](https://releases.electronjs.org/), [breaking changes](https://www.electronjs.org/docs/latest/breaking-changes), [компиляторы Node 24](https://github.com/nodejs/node/blob/v24.23.0/BUILDING.md).

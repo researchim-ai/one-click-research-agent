@@ -1331,8 +1331,8 @@ function registerIpcHandlers() {
     }
   })
 
-  ipcMain.handle('copy-to-clipboard', (_e, text: string) => {
-    clipboard.writeText(text)
+  ipcMain.handle('copy-to-clipboard', async (_e, text: string) => {
+    await clipboard.writeText(text)
   })
 
   ipcMain.handle('open-external-url', async (_e, rawUrl: string) => {

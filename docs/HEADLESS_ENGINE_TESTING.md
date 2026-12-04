@@ -4,7 +4,7 @@
 
 ## Один запуск агента
 
-Нужен запущенный llama-server с OpenAI-совместимым chat endpoint и `/props`. Node.js >=20.19; зависимости проекта установлены через `npm ci`.
+Нужен запущенный llama-server с OpenAI-совместимым chat endpoint и `/props`. Node.js >=22.12; рекомендуется 24.23.0. Зависимости проекта установлены через `npm ci`.
 
 ```bash
 npm run engine -- \

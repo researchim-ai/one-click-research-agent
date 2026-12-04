@@ -61,8 +61,9 @@ linux:
     Downloads and serves open-source models via llama.cpp.
     Investigates files, documents, repos, and reproducible workflows.
   desktop:
-    Name: One-Click Research Agent
-    StartupWMClass: one-click-research-agent
+    entry:
+      Name: One-Click Research Agent
+      StartupWMClass: one-click-research-agent
 
 deb:
   # Restore the SUID bit on chrome-sandbox for .deb installs so the full Chromium
@@ -70,6 +71,7 @@ deb:
   afterInstall: build/deb-after-install.sh
 
 mac:
+  minimumSystemVersion: '13.0'
   target:
     - target: dmg
       arch: [x64, arm64]

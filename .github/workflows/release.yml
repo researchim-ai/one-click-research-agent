@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24.23.0'
       - run: npm run release:check
 
   build-linux:
@@ -33,8 +33,10 @@ jobs:
         include:
           - runner: ubuntu-22.04
             arch: x64
+            resources: release/linux-unpacked/resources
           - runner: ubuntu-22.04-arm
             arch: arm64
+            resources: release/linux-arm64-unpacked/resources
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -45,11 +47,18 @@ jobs:
       - run: python -m pip install setuptools
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24.23.0'
           cache: npm
+      - name: Prepare Linux native compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-12 g++-12
+          echo "CC=gcc-12" >> "$GITHUB_ENV"
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm test
       - run: npm run package:linux -- --${{ matrix.arch }} --publish never
+      - run: npm run check:electron -- --native --resources ${{ matrix.resources }}
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}
@@ -63,11 +72,7 @@ jobs:
   build-windows:
     needs: validate
     timeout-minutes: 90
-    # Pin to windows-2022: windows-latest now maps to windows-2025, where the
-    # node-gyp@9 bundled by @electron/rebuild fails to locate Visual Studio when
-    # compiling the node-pty native module ("Could not find any Visual Studio
-    # installation"). windows-2022 ships VS 2022 + the C++ toolset that node-gyp@9
-    # detects correctly.
+    # Keep a fixed Windows image with VS 2022 x64/ARM64 toolchains.
     runs-on: windows-2022
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -79,13 +84,15 @@ jobs:
       - run: python -m pip install setuptools
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24.23.0'
           cache: npm
       - run: npm ci
       - run: npm test
       - run: npm run build
       - name: Windows x64 setup and portable
         run: npx electron-builder --win nsis portable --x64 --publish never
+      - name: Check Windows x64 Electron worker and terminal
+        run: npm run check:electron -- --native --resources release/win-unpacked/resources
       - name: Windows ARM64 setup
         run: npx electron-builder --win nsis --arm64 --publish never
       - uses: actions/upload-artifact@v4
@@ -106,8 +113,10 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x64
+            resources: release/mac/one-click-research-agent.app/Contents/Resources
           - runner: macos-15
             arch: arm64
+            resources: release/mac-arm64/one-click-research-agent.app/Contents/Resources
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -118,11 +127,12 @@ jobs:
       - run: python -m pip install setuptools
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24.23.0'
           cache: npm
       - run: npm ci
       - run: npm test
       - run: npm run package:mac -- --${{ matrix.arch }} --publish never
+      - run: npm run check:electron -- --native --resources ${{ matrix.resources }}
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}

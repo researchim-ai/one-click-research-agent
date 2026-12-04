@@ -2,7 +2,7 @@
 
 Russian version: [`README.md`](README.md)
 
-Current version: **0.1.9** · [Changelog](CHANGELOG.md) · [Release instructions](docs/RELEASING.md)
+Current version: **0.1.10** · [Changelog](CHANGELOG.md) · [Release instructions](docs/RELEASING.md)
 
 `one-click-research-agent` is a desktop app (Electron + React) with an autonomous AI agent and a local LLM (via `llama.cpp`) for research work. It is a general-purpose agent: it works with your files, runs commands, searches the web and scholarly indexes, reads documents, and helps you dig into a topic — entirely on your machine, without sending data to external AI APIs.
 
@@ -81,6 +81,8 @@ In the new-research dialog you can choose which sources to use. If you leave out
 Windows (setup / portable), Linux (AppImage / deb / tar.gz), and macOS (dmg / zip) builds are published on the [Releases](../../releases) page after GitHub Actions succeeds for the corresponding tag.
 
 From source:
+
+Requires Node.js **22.12+**; **24.23.0** is recommended. The Electron 45 app requires macOS **13+**.
 
 ```bash
 npm install      # install dependencies

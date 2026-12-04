@@ -210,17 +210,10 @@ export function userPromptsDir(): string {
   return path.join(appDataRoot(), 'prompts')
 }
 
-interface CacheEntry {
-  mtimeMs: number
-  text: string
-}
-
-const fileCache = new Map<string, CacheEntry>()
-
 const promptHash = (text: string) => createHash('sha256').update(normalize(text)).digest('hex')
 function seededDefaults(): Record<string, string> {
   try {
-    const data = JSON.parse(readFileCached(path.join(userPromptsDir(), '.seeded-defaults.json')) ?? '{}')
+    const data = JSON.parse(readPromptFile(path.join(userPromptsDir(), '.seeded-defaults.json')) ?? '{}')
     if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
     return Object.fromEntries(Object.entries(data).filter(([id, hash]) => KNOWN_IDS.has(id) && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))) as Record<string, string>
   } catch { return {} }
@@ -230,18 +223,12 @@ function writeSeededDefaults(manifest: Record<string, string>): void {
   fs.mkdirSync(userPromptsDir(), { recursive: true })
   fs.writeFileSync(file + '.tmp', JSON.stringify(manifest, null, 2) + '\n')
   fs.renameSync(file + '.tmp', file)
-  fileCache.delete(file)
 }
 
-/** Read a file with a mtime-keyed cache so manual edits hot-reload automatically. */
-function readFileCached(abs: string): string | null {
+/** Read small prompt files fresh: mtime (even with size) can miss rapid edits. */
+function readPromptFile(abs: string): string | null {
   try {
-    const st = fs.statSync(abs)
-    const hit = fileCache.get(abs)
-    if (hit && hit.mtimeMs === st.mtimeMs) return hit.text
-    const text = fs.readFileSync(abs, 'utf-8')
-    fileCache.set(abs, { mtimeMs: st.mtimeMs, text })
-    return text
+    return fs.readFileSync(abs, 'utf-8')
   } catch {
     return null
   }
@@ -263,12 +250,12 @@ export function getRawPrompt(id: string): RawPrompt {
   assertKnown(id)
   const file = `${id}.md`
   const userPath = path.join(userPromptsDir(), file)
-  const overriden = readFileCached(userPath)
+  const overriden = readPromptFile(userPath)
   if (overriden != null && overriden.trim() && seededDefaults()[id] !== promptHash(overriden)) {
     return { text: normalize(overriden), source: 'user', path: userPath }
   }
   const defPath = path.join(bundledPromptsDir(), file)
-  const def = readFileCached(defPath)
+  const def = readPromptFile(defPath)
   if (def == null) {
     throw new Error(`Prompt "${id}" not found (looked for ${file} in ${bundledPromptsDir()})`)
   }
@@ -279,7 +266,7 @@ export function getRawPrompt(id: string): RawPrompt {
 export function defaultPromptText(id: string): string {
   assertKnown(id)
   const defPath = path.join(bundledPromptsDir(), `${id}.md`)
-  const def = readFileCached(defPath)
+  const def = readPromptFile(defPath)
   if (def == null) throw new Error(`Default prompt "${id}" missing at ${defPath}`)
   return normalize(def)
 }
@@ -336,12 +323,10 @@ export function savePromptOverride(id: string, text: string | null): void {
     try {
       fs.unlinkSync(file)
     } catch {}
-    fileCache.delete(file)
     return
   }
   fs.mkdirSync(userPromptsDir(), { recursive: true })
   fs.writeFileSync(file, normalize(text) + '\n')
-  fileCache.delete(file)
 }
 
 /** Delete every user override, restoring all shipped defaults. */
@@ -351,7 +336,6 @@ export function resetAllPromptOverrides(): void {
     try {
       fs.unlinkSync(file)
     } catch {}
-    fileCache.delete(file)
   }
   writeSeededDefaults({})
 }
@@ -367,14 +351,13 @@ export function seedUserPromptsDir(): string {
   const seeded = seededDefaults()
   for (const d of PROMPT_DEFS) {
     const target = path.join(dir, `${d.id}.md`)
-    const existing = readFileCached(target)
+    const existing = readPromptFile(target)
     // Refresh only copies whose provenance was recorded and which were never edited.
     // Legacy files without a manifest remain explicit overrides.
     if (existing != null && seeded[d.id] !== promptHash(existing)) continue
     try {
       fs.writeFileSync(target, defaultPromptText(d.id) + '\n')
       seeded[d.id] = promptHash(defaultPromptText(d.id))
-      fileCache.delete(target)
     } catch {}
   }
   writeSeededDefaults(seeded)
