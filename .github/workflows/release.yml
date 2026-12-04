@@ -1,14 +1,40 @@
+name: Release desktop apps
+
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-linux:
+  validate:
     runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run release:check
+
+  build-linux:
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -16,24 +42,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install setuptools
+      - run: python -m pip install setuptools
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run package:linux
+      - run: npm run package:linux -- --${{ matrix.arch }} --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: linux-${{ matrix.arch }}
           path: |
             release/*.AppImage
             release/*.deb
             release/*.tar.gz
-          retention-days: 5
+          if-no-files-found: error
+          retention-days: 14
 
   build-windows:
+    needs: validate
+    timeout-minutes: 90
     # Pin to windows-2022: windows-latest now maps to windows-2025, where the
     # node-gyp@9 bundled by @electron/rebuild fails to locate Visual Studio when
     # compiling the node-pty native module ("Could not find any Visual Studio
@@ -47,23 +76,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install setuptools
+      - run: python -m pip install setuptools
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run package:win
+      - run: npm run build
+      - name: Windows x64 setup and portable
+        run: npx electron-builder --win nsis portable --x64 --publish never
+      - name: Windows ARM64 setup
+        run: npx electron-builder --win nsis --arm64 --publish never
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
             release/*.exe
-          retention-days: 5
+          if-no-files-found: error
+          retention-days: 14
 
   build-macos:
-    runs-on: macos-14
+    needs: validate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x64
+          - runner: macos-15
+            arch: arm64
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -71,27 +115,32 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install setuptools
+      - run: python -m pip install setuptools
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run package:mac
+      - run: npm run package:mac -- --${{ matrix.arch }} --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: |
             release/*.dmg
             release/*.zip
-          retention-days: 5
+          if-no-files-found: error
+          retention-days: 14
 
   release:
+    permissions:
+      contents: write
+    timeout-minutes: 15
     needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-22.04
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -104,6 +153,8 @@ jobs:
         with:
           draft: false
           generate_release_notes: true
+          body_path: CHANGELOG.md
+          fail_on_unmatched_files: true
           files: |
             artifacts/**/*.AppImage
             artifacts/**/*.deb

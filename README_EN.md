@@ -2,6 +2,8 @@
 
 Russian version: [`README.md`](README.md)
 
+Current version: **0.1.8** · [Changelog](CHANGELOG.md) · [Release instructions](docs/RELEASING.md)
+
 `one-click-research-agent` is a desktop app (Electron + React) with an autonomous AI agent and a local LLM (via `llama.cpp`) for research work. It is a general-purpose agent: it works with your files, runs commands, searches the web and scholarly indexes, reads documents, and helps you dig into a topic — entirely on your machine, without sending data to external AI APIs.
 
 One of its key functions is a **managed deep-research workflow**: the agent plans, searches for sources, reads full texts, extracts quote-backed evidence, runs quality gates, and assembles a final report end to end.
@@ -76,7 +78,7 @@ In the new-research dialog you can choose which sources to use. If you leave out
 
 ## Install & run
 
-Prebuilt Linux binaries (AppImage / .deb) are on the [Releases](../../releases) page.
+Windows (setup / portable), Linux (AppImage / deb / tar.gz), and macOS (dmg / zip) builds are published on the [Releases](../../releases) page after GitHub Actions succeeds for the corresponding tag.
 
 From source:
 

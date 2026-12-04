@@ -90,6 +90,7 @@ win:
   icon: build/icons/icon.ico
 
 nsis:
+  artifactName: ${name}-${version}-${arch}-setup.${ext}
   oneClick: true
   perMachine: false
   allowToChangeInstallationDirectory: false
@@ -97,6 +98,9 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: One-Click Research Agent
+
+portable:
+  artifactName: ${name}-${version}-${arch}-portable.${ext}
 
 dmg:
   contents:

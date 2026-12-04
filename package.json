@@ -18,6 +18,7 @@
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {
+    "release:check": "node scripts/check-release.mjs",
     "dev": "vite",
     "test": "vitest run",
     "test:watch": "vitest",
