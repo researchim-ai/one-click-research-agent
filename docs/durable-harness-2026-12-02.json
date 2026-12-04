@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-02",
+  "stage": "durable journal + persisted steering/follow-up",
+  "status": "implemented",
+  "validation": {
+    "unitIntegration": {
+      "passed": 322,
+      "skipped": 3,
+      "testFilesPassed": 45,
+      "testFilesSkipped": 1,
+      "newTestsSincePreviousPackage": 15,
+      "skipReason": "Existing live intake tests require a server at port 7863"
+    },
+    "productionBuild": "passed",
+    "typecheck": "passed",
+    "whitespaceDiffCheck": "passed",
+    "electronNodeSmoke": {
+      "version": "20.19.1",
+      "mode": "headless CLI inspect-recovery",
+      "result": "passed",
+      "gpuUsed": false
+    },
+    "gpuRegression": {
+      "run": false,
+      "reason": "Both devices have separate Python compute allocations; existing GPU jobs were not interrupted",
+      "observedGpuMemoryMiB": {
+        "RTX 3090 Ti": 2966,
+        "RTX 3090": 1248
+      }
+    },
+    "uiValidation": {
+      "typecheck": true,
+      "productionBuild": true,
+      "interactiveE2E": false
+    },
+    "rawArtifacts": ".research/engine-validation/2026-12-02/durable-harness"
+  },
+  "implemented": [
+    "fsynced checksummed WAL and atomic snapshots with sequence-based replay",
+    "durable accepted user request before inference",
+    "intent/result journal at sync/async/custom production tool entry points",
+    "recovered result reuse for identical completed actions within an interrupted task",
+    "explicit review of unknown mutating action outcomes",
+    "conservative retry-safe discovery allowlist; custom tools always unsafe",
+    "process/thread lease and exited-worker cleanup",
+    "persisted steering/follow-up inbox and removal",
+    "idempotent input IDs retained after consumption",
+    "atomic new follow-up boundary clears prior recovery replay cache",
+    "worker queue acknowledgments and workspace/session target validation",
+    "composer draft retention on enqueue rejection and receipt reconciliation on lost ACK",
+    "recovery panel and queue mode selector in chat",
+    "headless recovery inspection/resolution and persistent state root across outputs",
+    "source whitelist fingerprint invalidation and selected-corpus gate"
+  ],
+  "faultTests": [
+    "real SIGKILL after completed effect/result before session checkpoint",
+    "real SIGKILL after append before durable result; requires user review",
+    "actual worker exit with parent PID alive; selective lease cleanup",
+    "fsync failure prevents effect and poisons further execution",
+    "torn final WAL record repair and committed corruption rejection",
+    "competing live owner denied",
+    "inbox consume persisted with session and dedup after consume",
+    "intentional duplicate effect allowed in distinct follow-up task"
+  ],
+  "limits": [
+    "No universal exactly-once external side effects guarantee",
+    "No cross-file research artifact transaction or rollback",
+    "Short claim guard interrupted by whole-process death may require explicit inspection",
+    "Arbitrary prose steering does not automatically rewrite persisted research thresholds",
+    "No GPU performance/quality benchmark of this package",
+    "UI interactive end-to-end testing not performed"
+  ],
+  "next": [
+    "phase-based tool loadouts and deferred discovery",
+    "context/provider interfaces and versioned RPC",
+    "independent research quality and end-to-end latency A/B"
+  ],
+  "sourceSha256": {
+    "electron/durable-run.ts": "6e294335413883494c9e71dcccd401047a72d4939cdf5b0fc2aa01fe4d7df8c6",
+    "electron/agent.ts": "440678049bcddc89f2b4cb2f5e25ba2979b3313bd59dbbd0d4f848771f08c2a3",
+    "electron/tools.ts": "07ad30c846be791b5b4a04b9ead34b96885a1a860385bb10e9c25ad1e52a7eef",
+    "electron/tool-registry.ts": "082649dfc67f3c02e348159d5e2f066c48b04f8e4e1a4e8d631a59225e86d55e",
+    "electron/agent-worker.ts": "cafd7a9710e496f7d46e51606df7905cd5503ef487d2ec5858f7b0790eded5d2",
+    "electron/main.ts": "51189579266249596b0c0ddf254a6efde28fb544bcde997a141900676d31dfb2",
+    "electron/headless.ts": "6686d678d850ee9770cab1b57e198485cd2a5a6d8b101eb300ac39b80664bf4d",
+    "electron/preload.ts": "58ce10802c77bcd7cc2585d5052b59964efcec270ac8e0cd012962583d397be9",
+    "electron/quality-gates.ts": "869f867a583b201310eef685eeff4aac73cedaed2e6c128d354f35d92accca34",
+    "src/hooks/useAgent.ts": "63598137c6dd6a4d64629b155f917685248ba872b3f835f0fcb3cadecac5e9f5",
+    "src/components/Chat.tsx": "f121985fbc44837f30b1fcdc9144a0b791e35c15d1e8700f5814f2b7ea835a45",
+    "src/components/AgentRecovery.tsx": "75cd342a6ef3f3f489529d3fe801e4f3a60a34c7f9a1b13aad457b66415695eb",
+    "src/env.d.ts": "7b1231ecd7a7316992b283d6482577821cff5dbbfeaa12838f1f67b69ea636fe",
+    "scripts/engine.mjs": "ba3129767446ea4cd39ca47da5a88f38fa95f0b4804992383523dc0f1da8b1c2"
+  }
+}

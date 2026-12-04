@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-03",
+  "scope": "Russian task UI, generated plan language, final answer language and exact literal preservation.",
+  "tests": {
+    "passed": 414,
+    "skipped": 3,
+    "newCases": 12,
+    "node20Passed": 94,
+    "nodeVersion": "20.19.1",
+    "build": "passed",
+    "headlessBuild": "passed"
+  },
+  "realModel": {
+    "rawResults": ".research/engine-validation/2026-12-03/russian-task-language-final/results.json",
+    "case": "production-russian-task-language",
+    "passed": true,
+    "elapsedMs": 28015,
+    "ctx": 32768,
+    "device": "CUDA1 / RTX 3090",
+    "engineBundleSha256": "27e46cf3cdd5226f1a182c7b4e4945960f1f1bd20d2f2af07667e3972f68f012",
+    "taskTitle": "Создание result.json на основе input.json",
+    "allCriteriaChecked": true,
+    "exactValue": "EXACT_RU_NONCE_37",
+    "exactCount": 317,
+    "postRunChanges": "Subsequent CPU-verified changes replace the transient English draft with a Russian progress message during repair and preserve original Markdown citation titles."
+  },
+  "fixes": [
+    "Russian structured check labels and runtime reason labels",
+    "Configured-language rule in task tool schema, including compact descriptions",
+    "Reject obvious English title/step/criterion/reason patches before mutating state in Russian mode",
+    "Localized optional task title; original objective preserved",
+    "Bounded Russian final-answer repair without rerunning actions",
+    "Technical literals, code, paths, quoted sources and Markdown citation titles preserved",
+    "Russian main navigation and status bar labels"
+  ],
+  "limits": [
+    "Language detection is conservative, not a full language classifier",
+    "Existing historical English content is not automatically translated",
+    "Renderer proof uses mock IPC and a task from the real model run, not native packaged Electron e2e",
+    "No new independent general-task quality benchmark or native Windows/macOS run"
+  ],
+  "logs": ".research/engine-validation/2026-12-03/russian-language-validation",
+  "screenshots": {
+    "russian": "docs/assets/universal-task-ru-2026-12-03.jpg",
+    "previousEnglishFixture": "docs/assets/universal-task-en-fixture-2026-12-03.jpg"
+  },
+  "sourceSha256": {
+    "electron/task-language.ts": "b244759d5a307350be6aeb1bd20e0e874fad3e9a99e7413bdf49eb4a19cc2791",
+    "electron/task-state.ts": "4bd13d4e68622be980c724a0d13add90d9da9c61d38d7c55ff3b6afea056b9d3",
+    "electron/task-tools.ts": "da015f77d605da0192159f97f7673aa45e8274e37b412a7e4b8cca575e66f719",
+    "electron/agent.ts": "41c7fb4bec38413cd5b26a8f63e0cf00ce438c3320368e57b4dbd07ba8be4bef",
+    "electron/headless.ts": "fd8ef5de061b94a8500b1f0079ea28f2640ba69f014f8146810e18f51e2d56f5",
+    "src/utils/task-presentation.ts": "095432c3af1b2e9362303910428614be3f92c85e2b9abb56dc2c2b2b314aea61",
+    "src/components/TaskDashboard.tsx": "fa3d824c3306dfa9a4f83385027f0afa7cbb9e8a8124447986f2118ddac8f406",
+    "src/components/StatusBar.tsx": "c8d2789173ec8f04054f4487c6aef8e1d7fe0d3e015bca028adb6df75cb5bf85",
+    "src/App.tsx": "dce52b0bd5f5b58b63059c4122c25650d42914a48319b1be238b697a86e76b73",
+    "src/components/SessionTabs.tsx": "d563901c22f62ecfd5fc153cb38fdc7d2ea85538ec54c38e5f2fb8cf5e4488e6",
+    "src/components/Sidebar.tsx": "dc49495e8bdd752e5ac07f799c9199066f8ddfe523fba4067120619b33d1100d",
+    "tests/task-language.test.ts": "91fe82cf20cdae1d3021948b5bca1cae5cbfc9a7b3751586ca53c0019a5ec21e",
+    "tests/agent-runtime.test.ts": "ec7a95ae881f40d1f15c786567aa46cf57b48b6143e18cd213e63a4c616a55a0",
+    "scripts/eval-engine.mjs": "463dcf05768f532ded61d20cb000e31447d67516c59a1eb5b4387fb4a6985b65"
+  }
+}

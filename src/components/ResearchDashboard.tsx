@@ -31,6 +31,7 @@ interface DashboardData {
 
 interface Props {
   workspace: string
+  outputDir?: string
   appLanguage?: 'ru' | 'en'
   onOpenSettings?: () => void
   onNewResearch?: () => void
@@ -64,18 +65,18 @@ function phaseIndex(state: string): number {
   }
 }
 
-export function ResearchDashboard({ workspace, appLanguage = 'ru', onOpenSettings, onNewResearch, onOpenReport }: Props) {
+export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', onOpenSettings, onNewResearch, onOpenReport }: Props) {
   const L = appLanguage === 'ru'
   const [data, setData] = useState<DashboardData | null>(null)
 
   const refresh = useCallback(async () => {
     if (!workspace || !window.api?.getResearchDashboard) return
     try {
-      setData(await window.api.getResearchDashboard(workspace))
+      setData(await window.api.getResearchDashboard(workspace, outputDir))
     } catch {
       setData(null)
     }
-  }, [workspace])
+  }, [workspace, outputDir])
 
   useEffect(() => {
     refresh()

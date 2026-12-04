@@ -1,22 +1,7 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 
-interface SourceItem {
-  id: number
-  title: string
-  url: string
-  author?: string
-  date?: string
-  snippet?: string
-  toolName: string
-  addedAt: number
-  health?: {
-    status: 'live' | 'archived' | 'dead' | 'unknown'
-    httpStatus?: number
-    archivedUrl?: string
-    checkedAt: number
-  }
-  archivedUrl?: string
-}
+import type { Source } from '../../electron/sources'
+type SourceItem = Source
 
 interface Props {
   sessionId: string | null
@@ -27,31 +12,30 @@ interface Props {
   highlightCitationToken?: { n: number; token: number } | null
 }
 
-export function SourcesPanel({ sessionId, appLanguage = 'ru', externalLinksEnabled = true, onOpenExternalLink, highlightCitationToken }: Props) {
+export function SourcesPanel({ sessionId, workspace, appLanguage = 'ru', externalLinksEnabled = true, onOpenExternalLink, highlightCitationToken }: Props) {
   const L = appLanguage === 'ru'
   const [sources, setSources] = useState<SourceItem[]>([])
   const [collapsed, setCollapsed] = useState(true)
   const [q, setQ] = useState('')
   const [flashId, setFlashId] = useState<number | null>(null)
 
-  const refresh = useCallback(async () => {
-    if (!sessionId || !window.api?.getSessionSources) {
-      setSources([])
-      return
-    }
-    try {
-      const rows = await window.api.getSessionSources(sessionId)
-      setSources(rows as SourceItem[])
-    } catch {
-      setSources([])
-    }
-  }, [sessionId])
-
   useEffect(() => {
-    refresh()
+    let stale = false, pending = false
+    setSources([])
+    if (!workspace || !sessionId || !window.api?.getSessionSources) return
+    const refresh = async () => {
+      if (pending) return
+      pending = true
+      try {
+        const rows = await window.api.getSessionSources(workspace, sessionId)
+        if (!stale) setSources(rows)
+      } catch { if (!stale) setSources([]) }
+      finally { pending = false }
+    }
+    void refresh()
     const id = window.setInterval(refresh, 4000)
-    return () => window.clearInterval(id)
-  }, [refresh])
+    return () => { stale = true; window.clearInterval(id) }
+  }, [workspace, sessionId])
 
   useEffect(() => {
     if (!highlightCitationToken) return
@@ -64,7 +48,7 @@ export function SourcesPanel({ sessionId, appLanguage = 'ru', externalLinksEnabl
   }, [highlightCitationToken])
 
   const filtered = q.trim()
-    ? sources.filter((s) => (s.title + ' ' + (s.author || '') + ' ' + s.url).toLowerCase().includes(q.toLowerCase()))
+    ? sources.filter((s) => (s.title + ' ' + (s.authors || '') + ' ' + s.url).toLowerCase().includes(q.toLowerCase()))
     : sources
 
   if (sources.length === 0) return null
@@ -72,9 +56,10 @@ export function SourcesPanel({ sessionId, appLanguage = 'ru', externalLinksEnabl
   const badge = (h: SourceItem['health']) => {
     if (!h) return null
     const map = {
-      live: { txt: L ? 'live' : 'live', cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+      live: { txt: L ? 'доступен' : 'live', cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
       archived: { txt: L ? 'архив' : 'archived', cls: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
       dead: { txt: L ? 'недоступен' : 'dead', cls: 'bg-red-500/10 text-red-300 border-red-500/30' },
+      hallucinated: { txt: L ? 'не подтверждён' : 'unverified', cls: 'bg-red-500/10 text-red-300 border-red-500/30' },
       unknown: { txt: '?', cls: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
     } as const
     const c = map[h.status]
@@ -104,16 +89,16 @@ export function SourcesPanel({ sessionId, appLanguage = 'ru', externalLinksEnabl
           />
           {filtered.map((s) => (
             <div
-              key={s.id}
-              id={`source-row-${s.id}`}
+              key={s.idx}
+              id={`source-row-${s.idx}`}
               className={`rounded border px-2 py-1.5 transition-colors ${
-                flashId === s.id
+                flashId === s.idx
                   ? 'border-blue-500/60 bg-blue-500/10'
                   : 'border-zinc-800/80 bg-zinc-900/40'
               }`}
             >
               <div className="flex items-start gap-1.5">
-                <span className="text-[10px] font-mono text-blue-400/80 shrink-0">[{s.id}]</span>
+                <span className="text-[10px] font-mono text-blue-400/80 shrink-0">[{s.idx}]</span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {externalLinksEnabled && s.url && /^https?:/i.test(s.url) ? (
@@ -138,16 +123,16 @@ export function SourcesPanel({ sessionId, appLanguage = 'ru', externalLinksEnabl
                       </button>
                     )}
                   </div>
-                  {(s.author || s.date) && (
+                  {(s.authors || s.date) && (
                     <div className="text-[10px] text-zinc-500 mt-0.5 truncate">
-                      {s.author || ''}{s.author && s.date ? ' · ' : ''}{s.date || ''}
+                      {s.authors || ''}{s.authors && s.date ? ' · ' : ''}{s.date || ''}
                     </div>
                   )}
                   {s.snippet && (
                     <div className="text-[10.5px] text-zinc-400 mt-0.5 line-clamp-2">{s.snippet}</div>
                   )}
                   <div className="text-[9.5px] text-zinc-600 mt-0.5 font-mono">
-                    {s.toolName}
+                    {s.sourceTool}
                   </div>
                 </div>
               </div>

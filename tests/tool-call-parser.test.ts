@@ -99,3 +99,29 @@ describe('extractTextToolCalls (empty)', () => {
     expect(extractTextToolCalls('')).toEqual([])
   })
 })
+
+it('preserves mixed JSON/XML call order and balances nested JSON arguments', () => {
+  const first = { name: 'write_file', arguments: { path: 'a', content: '{"nested":{"x":"}"}}' } }
+  const middle = '<tool_call><function=append_file><parameter=path>a</parameter><parameter=content>next</parameter></function></tool_call>'
+  const last = { arguments: { options: { nested: [1, { value: 'quoted " brace }' }] } }, name: 'custom_tool' }
+  const calls = extractTextToolCalls(JSON.stringify(first) + middle + JSON.stringify(last))
+  expect(calls.map(c => c.name)).toEqual(['write_file', 'append_file', 'custom_tool'])
+  expect(calls[0].args).toEqual(first.arguments)
+  expect(calls[2].args).toEqual(last.arguments)
+})
+
+it('does not execute tool-shaped examples nested in another call’s XML or JSON arguments', () => {
+  const embeddedJson = JSON.stringify({ name: 'execute_command', arguments: { command: 'DO_NOT_RUN' } })
+  const xmlWrite = `<tool_call><function=write_file><parameter=path>notes.txt</parameter><parameter=content>${embeddedJson}</parameter></function></tool_call>`
+  expect(extractTextToolCalls(xmlWrite).map(c => c.name)).toEqual(['write_file'])
+  const embeddedXml = '<tool_call><function=execute_command><parameter=command>DO_NOT_RUN</parameter></function></tool_call>'
+  const jsonWrite = JSON.stringify({ name: 'write_file', arguments: { path: 'notes.txt', content: embeddedXml } })
+  expect(extractTextToolCalls(jsonWrite).map(c => c.name)).toEqual(['write_file'])
+})
+
+it('keeps __proto__ XML parameters as data without introducing inherited arguments', () => {
+  const calls = extractTextToolCalls('<tool_call><function=read_file><parameter=__proto__>{"path":"inherited.txt"}</parameter></function></tool_call>')
+  expect(Object.getPrototypeOf(calls[0].args)).toBeNull()
+  expect(calls[0].args.path).toBeUndefined()
+  expect(Object.hasOwn(calls[0].args, '__proto__')).toBe(true)
+})

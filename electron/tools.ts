@@ -1,7 +1,12 @@
-import { execFileSync, execSync } from 'child_process'
+import { runShellCommand, formatCommandResult, CommandCleanupError } from './command-runner'
+import { findFileNames } from './file-search'
+import { projectToolError } from './project-tool-policy'
+import { durableToolSync, durableToolAsync } from './durable-run'
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { getLlmBase, normalizeLlmBase } from './llm-endpoint'
 import type { AppConfig, CustomTool } from './config'
 import { getWebSearchStatus, loadWebSearchConfig, resolveWebSearchBaseUrl, shouldEnableWebSearchTool } from './searxng'
 import { saveFinding, recallFindings } from './memory'
@@ -19,20 +24,21 @@ import { searchHybrid, indexStats, rebuildIndex, indexText as indexTextHybrid } 
 import { exportPdf, exportDocx, exportBibTex } from './export-report'
 import { screenshotPage } from './screenshot'
 import { renderPrompt } from './prompts'
+import { synthesisEvidence, parseGroundedSynthesis } from './report-grounding'
 import {
   addSourcesToCorpus, assignCorpusToPlan, fullTextStatus, listCorpus, listSelectedCorpus, loadCorpus, markCorpusItemRead,
   queueFullText, rankCorpus, rejectCorpusItems, screenCorpus, selectFullTextBatch, corpusStats, saveCorpus,
   semanticQueryKey, lexicalRelevancePreScore,
   type CorpusEntry,
 } from './corpus'
-import { evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims } from './evidence'
+import { evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims, hasReadableCorpusArtifact } from './evidence'
 import { formatGateReport, formatGateResults, isQualityGateSnapshotFresh, latestQualityGateFailure, readQualityGateSnapshot, runQualityGates, writeQualityGateSnapshot } from './quality-gates'
 import { applyGateEscapeValve, ensureResearchRunSpec } from './research-workflow'
 import { auditResearchRun, formatAuditResult } from './research-audit'
 import { listResearchSkills, loadResearchSkill, recommendSkills } from './research-skills'
 import { prioritizeIdeas, saveIdea, scoutIdeas } from './idea-scout'
 import { RESEARCH_PROFILES, getResearchProfileByPresetId } from '../research-profiles'
-import { canonicalResearchOutputDir } from '../research-paths'
+import { canonicalResearchOutputDir, resolveResearchDir } from '../research-paths'
 
 export const TOOL_DEFINITIONS = [
   {
@@ -951,12 +957,34 @@ function resolveResearchOutputPath(raw: string | undefined, workspace: string, f
 
 function assertInWorkspace(resolved: string, workspace: string): void {
   const ws = path.resolve(workspace)
-  if (!resolved.startsWith(ws) && !resolved.startsWith(ws + path.sep)) {
+  const inside = (root: string, target: string) => {
+    const rel = path.relative(root, target)
+    return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
+  }
+  // Check real parents as well: an in-workspace symlink must not permit writes outside.
+  let existing = resolved
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing)
+  if (!inside(ws, resolved) || !inside(fs.realpathSync(ws), fs.realpathSync(existing))) {
     throw new Error(`Access denied: ${resolved} is outside workspace ${ws}`)
   }
 }
 
+function researchArtifactMutationError(resolved: string, workspace: string): string | null {
+  let existing = resolved
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing)
+  const realTarget = path.resolve(fs.realpathSync(existing), path.relative(existing, resolved))
+  const rel = path.relative(fs.realpathSync(workspace), realTarget).replace(/\\/g, '/')
+  const owned = /^\.research\/(?:.*\/)?(?:report\.md|evidence-report\.md|plan\.md|run\.json|quality-gates\.json|corpus\.jsonl|evidence\.jsonl|claims\.jsonl|synthesis-attempts\.json)$/i.test(rel)
+    || /^\.research\/(?:.*\/)?fulltext(?:\/|$)/i.test(rel)
+  return owned ? 'Error: direct mutation of an authoritative research artifact is blocked. Use plan_research, corpus/read tools, record_evidence, run_quality_gates or generate_evidence_report; save independent notes under another name.' : null
+}
+
 export function executeTool(name: string, args: Record<string, any>, workspace: string): string {
+  const denied = projectToolError(name); if (denied) return denied
+  return durableToolSync(name, args, () => executeToolImpl(name, args, workspace))
+}
+
+function executeToolImpl(name: string, args: Record<string, any>, workspace: string): string {
   if (!workspace) return 'Error: workspace not set. Please set a workspace directory first.'
   try {
     switch (name) {
@@ -1093,7 +1121,7 @@ export function executeTool(name: string, args: Record<string, any>, workspace: 
       case 'find_files':
         return findFiles(args.pattern, args.type ?? 'name', args.path, workspace)
       case 'execute_command':
-        return execCommand(args.command, args.working_directory, workspace)
+        return 'Error: execute_command is asynchronous; use executeToolAsync.'
       case 'create_directory':
         return createDir(args.path, workspace)
       case 'delete_file':
@@ -1110,11 +1138,13 @@ export function executeTool(name: string, args: Record<string, any>, workspace: 
         return `Tool "${name}" is async-only; call executeToolAsync instead, or this tool does not exist.`
     }
   } catch (e: any) {
+    if (e instanceof CommandCleanupError) throw e
     return `Error: ${e.message}`
   }
 }
 
 const ASYNC_ONLY_TOOLS = new Set([
+  'execute_command',
   'search_knowledge',
   'spawn_sub_researcher',
   'screenshot_page',
@@ -1137,14 +1167,21 @@ export function isAsyncTool(name: string): boolean {
   return ASYNC_ONLY_TOOLS.has(name) || ASYNC_CAPABLE_TOOLS.has(name)
 }
 
-export async function executeToolAsync(name: string, args: Record<string, any>, workspace: string, ctx?: { apiUrl?: string; temperature?: number }): Promise<string> {
+export async function executeToolAsync(name: string, args: Record<string, any>, workspace: string, ctx?: { apiUrl?: string; temperature?: number; allowedSearchTools?: string[] | null }): Promise<string> {
+  const denied = projectToolError(name); if (denied) return denied
+  return durableToolAsync(name, args, () => executeToolAsyncImpl(name, args, workspace, ctx))
+}
+
+async function executeToolAsyncImpl(name: string, args: Record<string, any>, workspace: string, ctx?: { apiUrl?: string; temperature?: number; allowedSearchTools?: string[] | null }): Promise<string> {
   if (!workspace) return 'Error: workspace not set. Please set a workspace directory first.'
   try {
     switch (name) {
+      case 'execute_command':
+        return await execCommand(args.command, args.working_directory, workspace)
       case 'search_knowledge':
         return await searchKnowledgeTool(args.query, args.k, args.rebuild, workspace)
       case 'spawn_sub_researcher':
-        return await spawnSubResearcherTool(args.task, args.max_iters, args.session_id, ctx?.apiUrl, ctx?.temperature, workspace)
+        return await spawnSubResearcherTool(args.task, args.max_iters, args.session_id, ctx?.apiUrl, ctx?.temperature, workspace, ctx?.allowedSearchTools)
       case 'screenshot_page':
         return await screenshotPageTool(args.url, args.output_path, args.full_page, workspace)
       case 'export_report':
@@ -1211,6 +1248,7 @@ export async function executeToolAsync(name: string, args: Record<string, any>, 
         return executeTool(name, args, workspace)
     }
   } catch (e: any) {
+    if (e instanceof CommandCleanupError) throw e
     return `Error: ${e.message}`
   }
 }
@@ -1421,7 +1459,14 @@ function runQualityGatesTool(
   // Resolve the research kind: explicit arg wins, otherwise reuse what was stored
   // on the run (so the post-report refresh keeps the same relaxation). Defaults to
   // 'academic' — the science pipeline is unaffected.
-  const storedKind = outputDir ? (ensureResearchRunSpec(workspace, outputDir).thresholds?.researchKind as string | undefined) : undefined
+  const stored = outputDir ? (ensureResearchRunSpec(workspace, outputDir).thresholds ?? {}) : {}
+  const storedKind = stored.researchKind as string | undefined
+  minSources ??= typeof stored.minSources === 'number' ? stored.minSources : undefined
+  minEvidence ??= typeof stored.minEvidence === 'number' ? stored.minEvidence : undefined
+  minSelected ??= typeof stored.minSelected === 'number' ? stored.minSelected : undefined
+  minFullTextReads ??= typeof stored.minFullTextReads === 'number' ? stored.minFullTextReads : undefined
+  evidencePerSection ??= typeof stored.evidencePerSection === 'number' ? stored.evidencePerSection : undefined
+  requirePlanCompletion ??= typeof stored.requirePlanCompletion === 'boolean' ? stored.requirePlanCompletion : undefined
   const kind = (researchKind === 'general' || researchKind === 'academic') ? researchKind : (storedKind || 'academic')
   const { results: rawResults } = runQualityGates(workspace, sessionId, { minSources, minEvidence, requirePlanCompletion, outputDir, minSelected, minFullTextReads, evidencePerSection, researchKind: kind } as any)
 
@@ -1432,7 +1477,7 @@ function runQualityGatesTool(
   }
 
   // Persist the thresholds used so the run is reproducible / inspectable.
-  const thresholds: Record<string, number | boolean | string> = {}
+  const thresholds: Record<string, number | boolean | string> = { ...stored }
   if (minSources != null) thresholds.minSources = Number(minSources)
   if (minEvidence != null) thresholds.minEvidence = Number(minEvidence)
   if (minSelected != null) thresholds.minSelected = Number(minSelected)
@@ -1447,7 +1492,7 @@ function runQualityGatesTool(
   // limitation instead of looping. The downgraded snapshot is what downstream
   // (report generation, FSM) reads.
   const { results, downgraded } = applyGateEscapeValve(workspace, outputDir, rawResults)
-  if (downgraded.length) writeQualityGateSnapshot(workspace, outputDir, results)
+  writeQualityGateSnapshot(workspace, outputDir, results)
 
   const passed = results.filter((r) => r.passed).length
   const summary = downgraded.length
@@ -1474,7 +1519,8 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
   if (!corpusId) return 'Error: id is required.'
   const entry = loadCorpus(workspace, outputDir).find((e) => e.id === corpusId)
   if (!entry) return `Error: corpus item not found: ${corpusId}`
-  if (entry.readStatus === 'read') {
+  const artifactReadable = hasReadableCorpusArtifact(workspace, entry)
+  if (entry.readStatus === 'read' && artifactReadable) {
     return `No-op: corpus item ${corpusId} is already marked read${entry.localPath ? ` at ${entry.localPath}` : ''}. Do not call read_corpus_item for this id again; continue with full_text_status or run_quality_gates.`
   }
   // Reconcile inconsistent state after a corpus rebuild: `status` (or an existing
@@ -1482,9 +1528,13 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
   // mismatch makes full_text_status report the item as unread forever, so the agent
   // loops on read_full_text_batch. Re-mark it read from the existing file instead of
   // re-downloading or looping.
-  if (entry.localPath && fs.existsSync(entry.localPath)) {
+  if (entry.localPath && artifactReadable) {
     markCorpusItemRead(workspace, corpusId, entry.localPath, 'read', entry.readReason ?? 'reconciled from existing full-text file after rebuild', outputDir)
     return `Reconciled corpus ${corpusId}: existing full text at ${entry.localPath} re-marked as read (read state was out of sync after a corpus rebuild). Do not read it again; continue with full_text_status or run_quality_gates.`
+  }
+  if (entry.readStatus === 'read' || entry.status === 'read') {
+    markCorpusItemRead(workspace, corpusId, undefined, 'failed', 'Local full-text artifact is missing or empty; fetching again.', outputDir)
+    entry.readStatus = 'failed'; entry.status = 'candidate'
   }
   const hasStableOaLookupKey = Boolean(entry.doi || entry.openAccessUrl || entry.arxivId || extractArxivId(entry.url) || extractSemanticScholarId(entry.url) || extractOpenReviewId(entry.url))
   const preResolvedScholarly = entry.readStatus === 'failed' && hasStableOaLookupKey
@@ -1635,7 +1685,7 @@ function extractEvidenceBatchTool(workspace: string, outputDir?: string, maxItem
 
 function generateEvidenceReportTool(workspace: string, title: string, outputPath: string | undefined, outputDir: string | undefined, sessionId: string | undefined, reportLanguage?: string): string {
   const snap = readQualityGateSnapshot(workspace, outputDir)
-  if (!snap) return 'Error: quality gates have not been run yet. Run run_quality_gates before generate_evidence_report.'
+  if (!snap || !isQualityGateSnapshotFresh(workspace, outputDir)) return 'Error: quality gates are missing or stale. Run run_quality_gates before generate_evidence_report.'
   const blocker = latestQualityGateFailure(workspace, outputDir, { ignoreGates: ['final_report_structure'] })
   if (blocker) return `Error: quality gates are failing. Do not generate final report yet.\n${blocker}\n\nRun read_full_text_batch / extract_evidence_batch and then run_quality_gates again.`
   const language = reportLanguage === 'en' || reportLanguage === 'ru'
@@ -1716,7 +1766,7 @@ function generateEvidenceReportTool(workspace: string, title: string, outputPath
     if (refreshed) {
       gateNote = refreshed.allPassed
         ? `\nQuality gates re-checked against the new report: ${refreshed.passed}/${refreshed.total} passed.`
-        : `\nQuality gates re-checked: ${refreshed.passed}/${refreshed.total}. report.md is written; remaining items are non-blocking for report finality.`
+        : `\nQuality gates re-checked: ${refreshed.passed}/${refreshed.total}. report.md is written; remaining checks must be repaired before declaring completion.`
     }
   } catch {}
   return `${result}\nEvidence appendix saved to ${relEvidence}.${gateNote}`
@@ -1786,7 +1836,7 @@ export function sanitizeReportQuote(quote?: string): string {
 // deterministic. Best-effort: if the local model is unavailable it returns '' and the
 // report is published without the QA block.
 function llmReviewReportSections(reportBody: string, ru: boolean): string {
-  const apiUrl = 'http://127.0.0.1:7863'
+  const apiUrl = getLlmBase()
   const sections = reportBody.split(/\n(?=## )/).map((s) => s.trim()).filter((s) => s.startsWith('## '))
   if (sections.length === 0) return ''
   const condensed = sections.map((s) => {
@@ -1813,6 +1863,7 @@ function llmReviewReportSections(reportBody: string, ru: boolean): string {
       temperature: 0.2,
       max_tokens: 700,
       chat_template_kwargs: { enable_thinking: false },
+      reasoning_effort: 'none',
     }),
   })
   if (!res.ok) { console.error('HTTP ' + res.status); process.exit(1) }
@@ -1842,7 +1893,7 @@ function llmReviewReportSections(reportBody: string, ru: boolean): string {
 function callLocalChat(system: string, user: string, opts: { maxTokens?: number; timeoutMs?: number } = {}): string {
   // Keep unit tests hermetic and fast: never hit a (possibly running) local server.
   if (process.env.VITEST) return ''
-  const apiUrl = 'http://127.0.0.1:7863'
+  const apiUrl = getLlmBase()
   const script = `
 (async () => {
   const res = await fetch(process.argv[1] + '/v1/chat/completions', {
@@ -1857,6 +1908,7 @@ function callLocalChat(system: string, user: string, opts: { maxTokens?: number;
       temperature: 0.2,
       max_tokens: ${Number(opts.maxTokens) || 800},
       chat_template_kwargs: { enable_thinking: false },
+      reasoning_effort: 'none',
     }),
   })
   if (!res.ok) { console.error('HTTP ' + res.status); process.exit(1) }
@@ -1886,7 +1938,7 @@ async function callLocalChatAsync(apiUrl: string, system: string, user: string, 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 60000)
   try {
-    const res = await fetch(`${apiUrl}/v1/chat/completions`, {
+    const res = await fetch(`${normalizeLlmBase(apiUrl)}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1895,6 +1947,7 @@ async function callLocalChatAsync(apiUrl: string, system: string, user: string, 
         temperature: 0,
         max_tokens: opts.maxTokens ?? 800,
         chat_template_kwargs: { enable_thinking: false },
+        reasoning_effort: 'none',
       }),
       signal: controller.signal,
     })
@@ -1931,7 +1984,7 @@ async function annotateSemanticRelevance(
   // appends that path itself. Strip it here or the fetch hits …/v1/chat/completions/v1/chat/
   // completions → 404 → every batch silently returns nothing (semantic screening never ran,
   // so the language-agnostic relevance + sub-topic assignment were dormant). Normalize to base.
-  const base = (String(apiUrl || '').replace(/\/v1\/chat\/completions\/?$/, '').trim()) || 'http://127.0.0.1:7863'
+  const base = apiUrl ? normalizeLlmBase(apiUrl) : getLlmBase()
   const queryKey = semanticQueryKey(question, opts.subQuestions)
   const corpus = loadCorpus(workspace, outputDir)
   // Score everything not already scored for this exact query, skipping manual rejections.
@@ -2057,11 +2110,13 @@ function fullTextExcerpt(fetched: string, max = 4000): string {
   return `Full text (parsed):\n\n${clip}`
 }
 
-function readLocalExcerpt(localPath: string | undefined): string {
+function readLocalExcerpt(localPath: string | undefined, workspace: string): string {
   if (!localPath) return ''
   try {
-    if (!fs.existsSync(localPath)) return ''
-    const raw = fs.readFileSync(localPath, 'utf-8')
+    const resolved = resolvePath(localPath, workspace)
+    assertInWorkspace(resolved, workspace)
+    if (!fs.existsSync(resolved)) return ''
+    const raw = fs.readFileSync(resolved, 'utf-8')
     const text = raw
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -2106,7 +2161,7 @@ function llmSummarizeSources(
       year: e.year,
       abstract: stripQuoteMarkup(e.snippet || '').slice(0, 700),
       evidence: (claimsByCorpus.get(e.id) || []).slice(0, 3),
-      excerpt: readLocalExcerpt(e.localPath),
+      excerpt: readLocalExcerpt(e.localPath, workspace),
     }))
     const user = renderPrompt(
       ru ? 'report.source_summary.user.ru' : 'report.source_summary.user.en',
@@ -2144,27 +2199,36 @@ function llmReportSynthesis(
   topic: string,
   claimLines: string[],
   ru: boolean,
+  diagnosticsPath?: string,
 ): { tldr: string[]; conclusion: string } | null {
-  if (!claimLines.length) return null
+  if (!claimLines.length || process.env.VITEST) return null
   const sys = renderPrompt(ru ? 'report.synthesis.system.ru' : 'report.synthesis.system.en')
-  const evidence = claimLines.slice(0, 60).map((c, i) => `${i + 1}. ${c}`).join('\n').slice(0, 8000)
+  const evidence = claimLines.join('\n')
   const user = renderPrompt(
     ru ? 'report.synthesis.user.ru' : 'report.synthesis.user.en',
     { topic, evidence },
   )
-  const out = callLocalChat(sys, user, { maxTokens: 1600, timeoutMs: 120000 })
-  const start = out.indexOf('{')
-  const end = out.lastIndexOf('}')
-  if (start < 0 || end <= start) return null
-  try {
-    const obj = JSON.parse(out.slice(start, end + 1))
-    const tldr = Array.isArray(obj?.tldr) ? obj.tldr.map((x: any) => String(x).replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 8) : []
-    const conclusion = typeof obj?.conclusion === 'string' ? obj.conclusion.trim() : ''
-    if (!tldr.length && !conclusion) return null
-    return { tldr, conclusion }
-  } catch {
-    return null
+  const attempts: Array<{ response: string; error?: string }> = []
+  const persistAttempts = (status: string) => {
+    if (!diagnosticsPath) return
+    try { fs.writeFileSync(diagnosticsPath, JSON.stringify({status,attempts},null,2)) }
+    catch (e: any) { console.warn('[report] Could not save synthesis diagnostics:', e.message) }
   }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const request = attempt === 0 ? user : user + '\n\nThe previous response failed JSON/citation validation. Return only the required JSON. Every factual tldr item and the conclusion must cite an exact [source-id](URL) copied from the supplied evidence; no invented or renamed citation labels. Keep fewer takeaways if necessary.'
+    const out = callLocalChat(sys, request, { maxTokens: 3200, timeoutMs: 120000 })
+    try {
+      const { tldr, conclusion } = parseGroundedSynthesis(out, evidence)
+      attempts.push({response:out})
+      persistAttempts('passed')
+      return { tldr, conclusion }
+    } catch (e: any) {
+      attempts.push({response:out,error:String(e.message || e)})
+      if (!out) break
+    }
+  }
+  persistAttempts('failed')
+  return null
 }
 
 export function composeSynthesisReport(workspace: string, title: string, outputDir: string | undefined, ru: boolean): string {
@@ -2330,11 +2394,13 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
   }
   // Cross-source synthesis: key takeaways (top) + closing conclusion (end).
   const synthesis = (() => {
-    try { return llmReportSynthesis(title, claims.map((c) => c.claim).filter(Boolean), ru) } catch { return null }
+    try { return llmReportSynthesis(title, [synthesisEvidence([...byPlan.values()], c => `[${c.id}] ${c.claim} ${cite(c)}`)], ru, path.join(resolveResearchDir(workspace, outputDir), 'synthesis-attempts.json')) } catch { return null }
   })()
   const keyTakeawaysBlock = synthesis?.tldr?.length
     ? [ru ? '## Ключевые выводы' : '## Key Takeaways', '', ...synthesis.tldr.map((t) => `- ${t}`), '']
-    : []
+    : [ru ? '## Синтез требует проверки' : '## Synthesis Requires Review', '', ru
+      ? 'Автоматический синтез недоступен или не прошёл проверку цитат. Ниже сохранены утверждения с источниками; итоговые выводы требуют проверки.'
+      : 'Automatic cross-source synthesis was unavailable or failed citation validation. Source-linked findings remain below; final conclusions require review.', '']
   const conclusionBlock = synthesis?.conclusion
     ? [ru ? '## Заключение' : '## Conclusion', '', synthesis.conclusion, '']
     : []
@@ -2693,14 +2759,8 @@ function writeFile(filePath: string, content: string, workspace: string): string
     ? resolveResearchOutputPath(filePath, workspace, filePath)
     : resolvePath(filePath, workspace)
   assertInWorkspace(p, workspace)
-  const relPath = path.relative(workspace, p).replace(/\\/g, '/')
-  if (/^\.research\/.*\/?report\.md$/i.test(relPath) || relPath === '.research/report.md') {
-    return [
-      'Error: direct write_file to research report.md is blocked.',
-      'Use generate_evidence_report with the same output_dir instead. It writes report.md plus evidence-report.md and enforces/post-verifies quality gates.',
-      'Do not bypass quality gates by writing report.md manually.',
-    ].join('\n')
-  }
+  const protectedError = researchArtifactMutationError(p, workspace)
+  if (protectedError) return protectedError
   fs.mkdirSync(path.dirname(p), { recursive: true })
   fs.writeFileSync(p, content)
   const lines = content.split('\n').length
@@ -3099,7 +3159,7 @@ function reflectOnFindings(findings: string, criteria?: string, sessionId?: stri
  * the static checklist.
  */
 function tryLlmCritic(findings: string, criteria: string[], sourcesContext: string): string | null {
-  const apiUrl = 'http://127.0.0.1:7863'
+  const apiUrl = getLlmBase()
   const prompt = renderPrompt('critic.user', {
     criteria: criteria.map((c) => `- ${c}`).join('\n'),
     findings: findings.slice(0, 6000) + (findings.length > 6000 ? '\n... [truncated]' : ''),
@@ -3120,6 +3180,8 @@ function tryLlmCritic(findings: string, criteria: string[], sourcesContext: stri
       ],
       temperature: 0.3,
       max_tokens: 900,
+      chat_template_kwargs: { enable_thinking: false },
+      reasoning_effort: 'none',
     }),
   })
   if (!res.ok) { console.error('HTTP ' + res.status); process.exit(1) }
@@ -3134,9 +3196,15 @@ function tryLlmCritic(findings: string, criteria: string[], sourcesContext: stri
       maxBuffer: 1024 * 1024 * 2,
       env: { ...process.env, FORCE_COLOR: '0', ELECTRON_RUN_AS_NODE: '1' },
     }).trim()
-    if (out.length < 50) return null
+    if (out.length < 50) {
+      console.warn('[critic] No usable visible answer; using static fallback.')
+      return null
+    }
     return `## Self-Reflection (LLM critic)\n\n${out}`
-  } catch { return null }
+  } catch (e: any) {
+    console.warn('[critic] Helper request failed:', String(e?.stderr || e?.code || 'unknown error').trim().slice(0, 300))
+    return null
+  }
 }
 
 function searchArxiv(
@@ -3867,6 +3935,8 @@ async function readArxivAsMarkdown(
 function editFile(filePath: string, oldStr: string, newStr: string, workspace: string): string {
   const p = resolvePath(filePath, workspace)
   assertInWorkspace(p, workspace)
+  const protectedError = researchArtifactMutationError(p, workspace)
+  if (protectedError) return protectedError
   if (!fs.existsSync(p)) return `File not found: ${filePath}`
 
   const content = fs.readFileSync(p, 'utf-8')
@@ -3890,6 +3960,8 @@ function editFile(filePath: string, oldStr: string, newStr: string, workspace: s
 function appendFile(filePath: string, content: string, workspace: string): string {
   const p = resolvePath(filePath, workspace)
   assertInWorkspace(p, workspace)
+  const protectedError = researchArtifactMutationError(p, workspace)
+  if (protectedError) return protectedError
   fs.mkdirSync(path.dirname(p), { recursive: true })
   const existed = fs.existsSync(p)
   fs.appendFileSync(p, content)
@@ -3955,31 +4027,18 @@ function findFiles(pattern: string, type: string, searchPath: string | undefined
 
   if (type === 'content') {
     try {
-      const out = execSync(
-        `rg --max-count=100 --line-number --no-heading --color=never -e ${JSON.stringify(pattern)} ${JSON.stringify(p)}`,
-        { timeout: 30000, encoding: 'utf-8', maxBuffer: 1024 * 1024 * 5 },
-      )
+      const out = execFileSync('rg', ['--max-count=100', '--line-number', '--no-heading', '--color=never', '-e', pattern, '--', p],
+        { timeout: 30000, encoding: 'utf-8', maxBuffer: 1024 * 1024 * 5 })
       if (!out.trim()) return `No matches for '${pattern}'`
       const result = out.length > 50000 ? out.slice(0, 50000) + '\n… [truncated]' : out
       const matchCount = result.split('\n').filter(Boolean).length
       return `Found ${matchCount} matches for '${pattern}':\n${result}`
-    } catch {
-      return `No matches for '${pattern}'`
+    } catch (error: any) {
+      if (error.status === 1) return `No matches for '${pattern}'`
+      return `Error: content search failed: ${error.code === 'ENOENT' ? 'ripgrep (rg) is not installed or is not on PATH' : String(error.stderr || error.message).slice(0, 1000)}`
     }
   }
-
-  // type === 'name': use find with glob
-  try {
-    const cmd = process.platform === 'win32'
-      ? `dir /s /b "${p}\\${pattern}" 2>nul`
-      : `find ${JSON.stringify(p)} -name ${JSON.stringify(pattern)} -not -path "*/node_modules/*" -not -path "*/.git/*" -not -path "*/__pycache__/*" 2>/dev/null | head -200`
-    const out = execSync(cmd, { timeout: 15000, encoding: 'utf-8', maxBuffer: 1024 * 1024 })
-    if (!out.trim()) return `No files matching '${pattern}'`
-    const files = out.trim().split('\n').map((f) => path.relative(workspace, f))
-    return `Found ${files.length} file(s) matching '${pattern}':\n${files.join('\n')}`
-  } catch {
-    return `No files matching '${pattern}'`
-  }
+  return findFileNames(p, workspace, pattern, IGNORED_DIRS)
 }
 
 const DANGEROUS_PATTERNS = [
@@ -3993,41 +4052,11 @@ const DANGEROUS_PATTERNS = [
   /\bwget\b.*\|\s*(ba)?sh/,
 ]
 
-function execCommand(command: string, cwd: string | undefined, workspace: string): string {
+async function execCommand(command: string, cwd: string | undefined, workspace: string): Promise<string> {
   const workDir = cwd ? resolvePath(cwd, workspace) : workspace
   assertInWorkspace(workDir, workspace)
-
-  // Intercept cat/head/tail — redirect to read_file for efficiency
-  const catMatch = command.match(/^\s*cat\s+(.+?)\s*$/)
-  if (catMatch) {
-    const filePath = catMatch[1].replace(/^['"]|['"]$/g, '')
-    return `[Hint: use read_file tool instead of cat for better context efficiency]\n` + readFile(filePath, workspace)
-  }
-
-  for (const pattern of DANGEROUS_PATTERNS) {
-    if (pattern.test(command)) {
-      return `Error: command blocked — matches dangerous pattern. Command: ${command}`
-    }
-  }
-
-  try {
-    const isWin = process.platform === 'win32'
-    const out = execSync(command, {
-      cwd: workDir,
-      timeout: 120000,
-      encoding: 'utf-8',
-      maxBuffer: 1024 * 1024 * 10,
-      env: { ...process.env, FORCE_COLOR: '0' },
-      shell: isWin ? 'cmd.exe' : '/bin/sh',
-    })
-    let result = out
-    if (result.length > 80000) result = result.slice(0, 80000) + '\n… [truncated]'
-    return `Exit code: 0\n${result}`
-  } catch (e: any) {
-    const out = ((e.stdout ?? '') + '\n' + (e.stderr ?? '')).trim()
-    const result = out.length > 80000 ? out.slice(0, 80000) + '\n… [truncated]' : out
-    return `Exit code: ${e.status ?? -1}\n${result}`
-  }
+  for (const pattern of DANGEROUS_PATTERNS) if (pattern.test(command)) return `Error: command blocked — matches dangerous pattern. Command: ${command}`
+  return formatCommandResult(await runShellCommand(command, { cwd: workDir, env: { ...process.env, FORCE_COLOR: '0' } }))
 }
 
 function createDir(dirPath: string, workspace: string): string {
@@ -4040,6 +4069,8 @@ function createDir(dirPath: string, workspace: string): string {
 function deleteFile(filePath: string, workspace: string): string {
   const p = resolvePath(filePath, workspace)
   assertInWorkspace(p, workspace)
+  const protectedError = researchArtifactMutationError(p, workspace)
+  if (protectedError) return protectedError
   if (!fs.existsSync(p)) return `File not found: ${filePath}`
   const stat = fs.statSync(p)
   if (stat.isDirectory()) return `Error: ${filePath} is a directory. Use execute_command with "rm -r" instead.`
@@ -4761,17 +4792,17 @@ async function searchKnowledgeTool(query: string, k: number | undefined, rebuild
   return lines.join('\n')
 }
 
-async function spawnSubResearcherTool(task: string, maxIters: number | undefined, parentSessionId: string | undefined, apiUrl: string | undefined, temperature: number | undefined, _workspace: string): Promise<string> {
+async function spawnSubResearcherTool(task: string, maxIters: number | undefined, parentSessionId: string | undefined, apiUrl: string | undefined, temperature: number | undefined, _workspace: string, allowedSearchTools?: string[] | null): Promise<string> {
   if (!parentSessionId) return 'Error: parent session id missing (spawn_sub_researcher is only usable inside an agent session).'
   const t = String(task ?? '').trim()
   if (!t) return 'Error: task is required.'
   if (!apiUrl) return 'Error: LLM api URL unavailable for sub-researcher.'
   if (!canSpawnMore()) return 'Error: maximum of 3 sub-researchers already running. Wait for one to finish.'
   const res = await runSubResearcher(
-    { task: t, maxIters, parentSessionId, apiUrl, temperature },
+    { task: t, maxIters, parentSessionId, apiUrl, temperature, allowedSearchTools },
     (name: string, args: any) => executeTool(name, args, _workspace),
   )
-  return `[sub_researcher result]\nTask: ${t}\nIterations: ${res.iterations}\nTool calls: ${res.toolCallsMade.join(', ') || 'none'}\nNew sources collected: ${res.sourcesAdded}\n\n${res.report}`
+  return `[sub_researcher result]\nTask: ${t}\nStatus: ${res.status ?? 'partial'}\nIterations: ${res.iterations}\nTool calls: ${res.toolCallsMade.join(', ') || 'none'}\nNew sources collected: ${res.sourcesAdded}\n\n${res.report}`
 }
 
 async function exportReportTool(markdownPath: string | undefined, format: string, outputPath: string | undefined, sessionId: string | undefined, workspace: string): Promise<string> {
@@ -4809,37 +4840,13 @@ async function exportReportTool(markdownPath: string | undefined, format: string
   }
 }
 
-export function executeCustomTool(
-  tool: CustomTool, args: Record<string, any>, workspace: string,
-): string {
+export async function executeCustomTool(tool: CustomTool, args: Record<string, any>, workspace: string): Promise<string> {
+  const denied = projectToolError(tool.name); if (denied) return denied
   if (!workspace) return 'Error: workspace not set.'
-  try {
-    let cmd = tool.command
-    for (const [key, val] of Object.entries(args)) {
-      cmd = cmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), String(val))
-    }
-
-    for (const pattern of DANGEROUS_PATTERNS) {
-      if (pattern.test(cmd)) {
-        return `Error: command blocked — matches dangerous pattern. Command: ${cmd}`
-      }
-    }
-
-    const out = execSync(cmd, {
-      cwd: workspace,
-      timeout: 120000,
-      encoding: 'utf-8',
-      maxBuffer: 1024 * 1024 * 10,
-      env: { ...process.env, FORCE_COLOR: '0', ...Object.fromEntries(
-        Object.entries(args).map(([k, v]) => [`TOOL_${k.toUpperCase()}`, String(v)]),
-      )},
-    })
-    let result = out
-    if (result.length > 80000) result = result.slice(0, 80000) + '\n… [truncated]'
-    return `Exit code: 0\n${result}`
-  } catch (e: any) {
-    const out = ((e.stdout ?? '') + '\n' + (e.stderr ?? '')).trim()
-    const result = out.length > 80000 ? out.slice(0, 80000) + '\n… [truncated]' : out
-    return `Exit code: ${e.status ?? -1}\n${result}`
-  }
+  let command = tool.command
+  for (const [key, val] of Object.entries(args)) command = command.split('{{' + key + '}}').join(String(val))
+  for (const pattern of DANGEROUS_PATTERNS) if (pattern.test(command)) return `Error: command blocked — matches dangerous pattern. Command: ${command}`
+  return durableToolAsync(tool.name, args, async () => formatCommandResult(await runShellCommand(command, {
+    cwd: workspace, env: { ...process.env, FORCE_COLOR: '0', ...Object.fromEntries(Object.entries(args).map(([k,v]) => [`TOOL_${k.toUpperCase()}`,String(v)])) },
+  })), true)
 }

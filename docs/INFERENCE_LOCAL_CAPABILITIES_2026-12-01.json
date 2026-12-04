@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-01",
+  "installedVariant": "ubuntu-vulkan-x64",
+  "installedTag": "b10061",
+  "scope": "Historical sandbox CLI probes only; the follow-up report contains real host GPU tests. These probe results do not describe host GPU availability.",
+  "probes": [
+    {
+      "binary": "/home/user/.one-click-agent/llama-bin/llama-b9075/llama-server",
+      "version": "load_backend: loaded RPC backend from /home/user/.one-click-agent/llama-bin/llama-b9075/libggml-rpc.so\nggml_vulkan: No devices found.\nload_backend: loaded Vulkan backend from /home/user/.one-click-agent/llama-bin/llama-b9075/libggml-vulkan.so\nload_backend: loaded CPU backend from /home/user/.one-click-agent/llama-bin/llama-b9075/libggml-cpu-zen4.so\nversion: 9075 (58e68df0f)\nbuilt with GNU 11.4.0 for Linux x86_64",
+      "methods": {
+        "off": {
+          "cliCompatible": true,
+          "flags": []
+        },
+        "mtp": {
+          "cliCompatible": false,
+          "error": "Обновите llama.cpp: сборка не поддерживает draft-mtp."
+        },
+        "dflash2": {
+          "cliCompatible": false,
+          "error": "Обновите llama.cpp: нужен явный режим draft-dflash2. Один draft-dflash не подтверждает совместимость этой сборки."
+        },
+        "ngram": {
+          "cliCompatible": true,
+          "flags": [
+            "--spec-type",
+            "ngram-mod",
+            "--spec-ngram-mod-n-min",
+            "1",
+            "--spec-ngram-mod-n-max",
+            "8"
+          ]
+        }
+      }
+    },
+    {
+      "binary": "/home/user/.one-click-agent/llama-bin/llama-b10061/llama-server",
+      "version": "version: 10061 (5d5306bf3)\nbuilt with GNU 11.4.0 for Linux x86_64",
+      "methods": {
+        "off": {
+          "cliCompatible": true,
+          "flags": []
+        },
+        "mtp": {
+          "cliCompatible": true,
+          "flags": [
+            "--spec-type",
+            "draft-mtp",
+            "--spec-draft-n-max",
+            "2"
+          ]
+        },
+        "dflash2": {
+          "cliCompatible": false,
+          "error": "Обновите llama.cpp: нужен явный режим draft-dflash2. Один draft-dflash не подтверждает совместимость этой сборки."
+        },
+        "ngram": {
+          "cliCompatible": true,
+          "flags": [
+            "--spec-type",
+            "ngram-mod",
+            "--spec-ngram-mod-n-min",
+            "1",
+            "--spec-ngram-mod-n-max",
+            "8"
+          ]
+        }
+      }
+    }
+  ],
+  "followupEvidence": "ENGINE_GPU_RESULTS_2026-12-01.md"
+}

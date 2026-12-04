@@ -1,4 +1,6 @@
 import type { UrlHealth } from './url-health'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { canonicalWorkspaceIdentity } from './workspace-identity'
 
 export interface Source {
   idx: number
@@ -31,12 +33,26 @@ export class SourceTracker {
     const url = src.url.trim()
     if (!url) return -1
     if (this.urlSet.has(url)) {
-      return this.sources.findIndex((s) => s.url === url)
+      return this.sources.find((s) => s.url === url)!.idx
     }
-    const idx = this.sources.length + 1
+    const idx = this.sources.reduce((max, source) => Math.max(max, source.idx), 0) + 1
     this.sources.push({ ...src, idx, url })
     this.urlSet.add(url)
     return idx
+  }
+
+  /** Restore observed source IDs exactly; citation numbers must never be regenerated. */
+  restore(items: readonly Source[]): void {
+    if (!Array.isArray(items)) throw new Error('Invalid source snapshot')
+    const ids = new Set<number>(), urls = new Set<string>()
+    for (const source of items) {
+      if (!source || !Number.isSafeInteger(source.idx) || source.idx <= 0 || ids.has(source.idx)
+        || typeof source.url !== 'string' || !source.url.trim() || urls.has(source.url.trim())
+        || typeof source.title !== 'string' || typeof source.sourceTool !== 'string') throw new Error('Invalid source snapshot: citation IDs and URLs must be unique')
+      ids.add(source.idx); urls.add(source.url.trim())
+    }
+    this.sources = structuredClone(items).map(source => ({ ...source, url: source.url.trim() }))
+    this.urlSet = urls
   }
 
   addMany(items: Omit<Source, 'idx'>[]): void {
@@ -99,16 +115,25 @@ export class SourceTracker {
 }
 
 const trackersBySession = new Map<string, SourceTracker>()
+const sourceScope = new AsyncLocalStorage<string>()
 
-export function getSourceTracker(sessionId: string): SourceTracker {
-  if (!trackersBySession.has(sessionId)) {
-    trackersBySession.set(sessionId, new SourceTracker())
-  }
-  return trackersBySession.get(sessionId)!
+/** A copied session ID in another workspace must not share discoveries with the original. */
+export function withSourceScope<T>(workspace: string, operation: () => T): T {
+  return sourceScope.run(canonicalWorkspaceIdentity(workspace), operation)
 }
 
-export function clearSourceTracker(sessionId: string): void {
-  trackersBySession.delete(sessionId)
+export function getSourceTracker(sessionId: string, workspace = sourceScope.getStore() ?? ''): SourceTracker {
+  if (workspace && workspace !== sourceScope.getStore()) workspace = canonicalWorkspaceIdentity(workspace)
+  const key = workspace ? JSON.stringify([workspace, sessionId]) : sessionId
+  if (!trackersBySession.has(key)) {
+    trackersBySession.set(key, new SourceTracker())
+  }
+  return trackersBySession.get(key)!
+}
+
+export function clearSourceTracker(sessionId: string, workspace = sourceScope.getStore() ?? ''): void {
+  if (workspace && workspace !== sourceScope.getStore()) workspace = canonicalWorkspaceIdentity(workspace)
+  trackersBySession.delete(workspace ? JSON.stringify([workspace, sessionId]) : sessionId)
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,8 @@ import { latestQualityGateFailure } from './quality-gates'
 import { resolveResearchDir } from '../research-paths'
 import { ensureResearchRunSpec, formatWorkflowGuidance } from './research-workflow'
 
-const RESUME_RE = /^(продолжай|continue|resume|go on|дальше|продолжить|продолжение)\b/i
+// JS \b is ASCII-oriented: it never ends a Cyrillic word before whitespace.
+const RESUME_RE = /^(?:продолжай|продолжи|продолжайте|continue|resume|go on|дальше|продолжить|продолжение)(?=$|[^\p{L}\p{N}_])/iu
 const RESEARCH_ARTIFACT_RE = /\/(?:run\.json|evidence\.jsonl|corpus\.jsonl|claims\.jsonl|plan\.md|quality-gates\.json|report\.md|evidence-report\.md)$/i
 
 function normalizeExtractedOutputDir(value: string): string {
@@ -22,7 +23,7 @@ export function isResearchResumeMessage(text: string): boolean {
 export function isCompactResumeMessage(text: string): boolean {
   const t = String(text || '').trim()
   if (!isResearchResumeMessage(t)) return false
-  return /\b(меленьк|компакт|compact|small|minimal|лёгк|легк)\b/i.test(t)
+  return /(?:^|[^\p{L}\p{N}_])(?:меленьк\p{L}*|компакт\p{L}*|compact|small|minimal|лёгк\p{L}*|легк\p{L}*)(?=$|[^\p{L}\p{N}_])/iu.test(t)
 }
 
 export function decideResearchCommandIntent(opts: {

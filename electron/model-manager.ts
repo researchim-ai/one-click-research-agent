@@ -1,3 +1,4 @@
+import { appDataRoot } from './data-dir'
 import { BrowserWindow } from 'electron'
 import https from 'https'
 import fs from 'fs'
@@ -6,70 +7,27 @@ import os from 'os'
 import type { DownloadProgress, ModelVariant } from './types'
 import * as config from './config'
 import { MODEL_VARIANTS, MODEL_FAMILIES, getModelFamily } from './resources'
+import { resolveModelFiles, type ModelFile } from './model-files'
 
 const DEFAULT_QUANT = '27-UD-Q4_K_XL'
-const DEFAULT_REPO_ID = 'unsloth/Qwen3.8-27B-GGUF'
-
-function normalizeToken(value: string): string {
-  return value.toLowerCase().replace(/-/g, '_')
-}
 
 function findVariant(quant: string): ModelVariant | null {
   return MODEL_VARIANTS.find((v: ModelVariant) => v.quant === quant) ?? null
 }
 
-function rawQuantSegment(quant: string): string {
-  // Strip family-specific prefix (9B-, 27-, 36-) to get the canonical UD-* segment.
-  return quant.replace(/^9B-/, '').replace(/^27-/, '').replace(/^36-/, '')
-}
-
-function filenameTagForVariant(variant: ModelVariant | null): string | null {
-  if (!variant) return null
-  return getModelFamily(variant.family)?.filenameTag ?? null
-}
-
-function fileMatchesFamilyTag(filename: string, tag: string | null): boolean {
-  if (!tag) return true
-  return normalizeToken(filename).includes(normalizeToken(tag))
-}
-
-function matchesQuantFile(filename: string, quant: string, variant: ModelVariant | null): boolean {
-  const normalized = normalizeToken(filename)
-  const rawQuantNorm = normalizeToken(rawQuantSegment(quant))
-  if (!normalized.includes(rawQuantNorm)) return false
-
-  // Family-aware disambiguation: filename must carry the family tag (e.g. '3.5-35b'
-  // vs '3.6-35b' vs '9b'). If no variant is known, fall back to substring-only.
-  const tag = filenameTagForVariant(variant)
-  if (!fileMatchesFamilyTag(filename, tag)) return false
-
-  return true
-}
-
 function findInstalledModelFile(files: string[], quant: string): string | null {
   const variant = findVariant(quant)
-  const exact = files.find((file) => matchesQuantFile(file, quant, variant))
-  if (exact) return exact
-
-  // If the variant is known and has a known family, NEVER cross-match files
-  // that belong to a different family (e.g. Qwen3.6 selected, but only a
-  // Qwen3.5 file is on disk). Otherwise auto-setup would silently run the
-  // wrong model instead of downloading the one the user picked.
-  if (variant && getModelFamily(variant.family)) return null
-
-  // Legacy / unknown variants: fall back to a quant substring match so old
-  // configs still resolve to something sensible.
-  const rawQuantNorm = normalizeToken(rawQuantSegment(quant))
-  return files.find((file) => normalizeToken(file).includes(rawQuantNorm)) ?? null
+  const family = variant ? getModelFamily(variant.family) : null
+  if (!family) return null // Retired selections must never silently select another model.
+  const parts = resolveModelFiles(files.map(rfilename => ({ rfilename })), quant, family.filenameTag)
+  if (!parts.length || parts.some(f => fs.statSync(path.join(modelsDir(), f.rfilename)).size === 0)) return null
+  return parts[0].rfilename
 }
 
-function getRepoId(quant?: string): string {
-  const q = quant ?? selectedQuant
-  const variant = findVariant(q)
-  if (variant?.repoId) return variant.repoId
-  const fam = variant ? getModelFamily(variant.family) : null
-  if (fam?.repoId) return fam.repoId
-  return DEFAULT_REPO_ID
+function getRepoId(quant: string): string {
+  const variant = findVariant(quant)
+  if (!variant) throw new Error('Эта модель больше не входит в каталог. Выберите Qwen4, Qwen3.8-27B или Qwen 9B в настройках.')
+  return variant.repoId ?? getModelFamily(variant.family)!.repoId
 }
 
 export { MODEL_FAMILIES }
@@ -88,7 +46,7 @@ export function setSelectedQuant(q: string) {
 }
 
 export function dataDir(): string {
-  const d = path.join(os.homedir(), '.one-click-agent')
+  const d = appDataRoot()
   fs.mkdirSync(d, { recursive: true })
   return d
 }
@@ -105,7 +63,7 @@ export function getModelPath(): string | null {
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.gguf'))
   const match = findInstalledModelFile(files, selectedQuant)
   if (match) return path.join(dir, match)
-  return files.length > 0 ? path.join(dir, files[0]) : null
+  return null
 }
 
 export function isDownloaded(): boolean {
@@ -115,29 +73,14 @@ export function isDownloaded(): boolean {
   return findInstalledModelFile(files, selectedQuant) !== null
 }
 
-interface HfSibling {
-  rfilename: string
-}
-
-async function findModelFilename(quant?: string): Promise<string> {
-  const q = quant ?? selectedQuant
-  const repoId = getRepoId(q)
-  const url = `https://huggingface.co/api/models/${repoId}`
-  const body = await fetchJson(url)
-  const siblings: HfSibling[] = body.siblings ?? []
-  const rawQuantNorm = normalizeToken(rawQuantSegment(q))
-  const ggufs = siblings.filter((s) => s.rfilename.endsWith('.gguf'))
-  // Prefer top-level files (no directory separator) — subfolders like BF16/
-  // hold ancillary weights we don't want to pick up by accident.
-  const topLevel = ggufs.filter((s) => !s.rfilename.includes('/'))
-  const pool = topLevel.length > 0 ? topLevel : ggufs
-  const match = pool.find((s) => normalizeToken(s.rfilename).includes(rawQuantNorm))
-
-  if (!match) {
-    const available = pool.map((s) => s.rfilename)
-    throw new Error(`Quant '${q}' not found. Available: ${available.join(', ')}`)
-  }
-  return match.rfilename
+async function findModelFilenames(quant: string): Promise<{ files: ModelFile[]; revision: string }> {
+  const repoId = getRepoId(quant)
+  const body = await fetchJson(`https://huggingface.co/api/models/${repoId}?blobs=true`)
+  const family = getModelFamily(findVariant(quant)!.family)!
+  const parts = resolveModelFiles(body.siblings ?? [], quant, family.filenameTag)
+  if (!parts.length) throw new Error(`Не найден полный набор GGUF для ${family.label} ${quant}. Неполные части модели не запускаются.`)
+  if (!/^[a-f0-9]{40}$/i.test(body.sha ?? '')) throw new Error('Не удалось определить ревизию модели для согласованной загрузки частей.')
+  return { files: parts, revision: body.sha }
 }
 
 function fetchJson(url: string): Promise<any> {
@@ -173,6 +116,7 @@ function sleep(ms: number): Promise<void> {
 
 function downloadWithResume(
   url: string, dest: string, win: BrowserWindow, attempt: number,
+  part: { baseBytes: number; totalBytes: number; index: number; count: number; expectedSize?: number },
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const tmp = dest + '.part'
@@ -221,26 +165,34 @@ function downloadWithResume(
           const now = Date.now()
           if (now - lastEmit > 500) {
             const dm = Math.round(downloaded / (1024 * 1024))
-            const pct = total > 0 ? (downloaded / total) * 100 : 0
+            const aggregateTotal = part.totalBytes || total
+            const pct = aggregateTotal > 0 ? (part.baseBytes + downloaded) / aggregateTotal * 100 : 0
             emitProgress(win, {
-              downloadedMb: dm,
-              totalMb,
+              downloadedMb: Math.round((part.baseBytes + downloaded) / 1048576),
+              totalMb: Math.round(aggregateTotal / 1048576),
               percent: Math.round(pct * 10) / 10,
-              status: `${dm} / ${totalMb} МБ (${pct.toFixed(1)}%)${attempt > 1 ? ` [попытка ${attempt}]` : ''}`,
+              status: `Часть ${part.index}/${part.count}: ${dm} / ${totalMb} МБ${attempt > 1 ? ` [попытка ${attempt}]` : ''}`,
             })
             lastEmit = now
           }
         })
 
         file.on('finish', () => {
-          file.close()
-          fs.renameSync(tmp, dest)
-          emitProgress(win, { downloadedMb: totalMb, totalMb, percent: 100, status: 'Модель скачана!' })
-          resolve()
+          file.close(() => {
+            try {
+              const size = fs.statSync(tmp).size
+              if (!res.complete || (total > 0 && size !== total) || (part.expectedSize && size !== part.expectedSize)) {
+                reject(new Error('Неполная часть GGUF: размер не совпадает.')); return
+              }
+              fs.renameSync(tmp, dest)
+              resolve()
+            } catch (error) { reject(error) }
+          })
         })
 
-        res.on('error', (e) => reject(e))
-        file.on('error', (e) => reject(e))
+        res.on('aborted', () => { file.destroy(); reject(new Error('Загрузка части модели прервана.')) })
+        res.on('error', (e) => { file.destroy(); reject(e) })
+        file.on('error', (e) => { res.destroy(); reject(e) })
       }).on('error', reject)
     }
     doGet(url)
@@ -248,38 +200,39 @@ function downloadWithResume(
 }
 
 export async function download(win: BrowserWindow): Promise<string> {
-  emitProgress(win, { downloadedMb: 0, totalMb: 0, percent: 0, status: 'Поиск файла модели…' })
-
-  const filename = await findModelFilename()
-  const dest = path.join(modelsDir(), filename)
-
-  if (fs.existsSync(dest)) {
-    emitProgress(win, { downloadedMb: 1, totalMb: 1, percent: 100, status: 'Модель уже скачана' })
-    return dest
-  }
-
-  const repoId = getRepoId()
-  const url = `https://huggingface.co/${repoId}/resolve/main/${filename}`
-  emitProgress(win, { downloadedMb: 0, totalMb: 0, percent: 0, status: `Скачивание ${filename}…` })
-
-  let lastError: Error | null = null
-
-  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      await downloadWithResume(url, dest, win, attempt)
-      return dest
-    } catch (e: any) {
-      lastError = e
-      if (attempt < MAX_RETRIES) {
-        const delay = RETRY_BASE_MS * Math.pow(2, attempt - 1)
-        emitProgress(win, {
-          downloadedMb: 0, totalMb: 0, percent: 0,
-          status: `Ошибка: ${e.message}. Повтор через ${delay / 1000}с…`,
-        })
-        await sleep(delay)
+  const quant = selectedQuant
+  const repoId = getRepoId(quant)
+  emitProgress(win, { downloadedMb: 0, totalMb: 0, percent: 0, status: 'Поиск частей модели…' })
+  const { files, revision } = await findModelFilenames(quant)
+  const totalBytes = files.reduce((sum, f) => sum + (f.size ?? 0), 0)
+  let completedBytes = 0
+  let first = ''
+  for (const [index, file] of files.entries()) {
+    const dest = path.join(modelsDir(), path.basename(file.rfilename))
+    if (!first) first = dest
+    const part = { baseBytes: completedBytes, totalBytes, index: index + 1, count: files.length, expectedSize: file.size }
+    let already = false
+    try { const size = fs.statSync(dest).size; already = size > 0 && (!file.size || size === file.size) } catch {}
+    if (!already) {
+      const encodedPath = file.rfilename.split('/').map(encodeURIComponent).join('/')
+      const url = `https://huggingface.co/${repoId}/resolve/${revision}/${encodedPath}`
+      let lastError: Error | null = null
+      for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+        try { await downloadWithResume(url, dest, win, attempt, part); lastError = null; break }
+        catch (e: any) {
+          lastError = e
+          if (attempt < MAX_RETRIES) {
+            const delay = RETRY_BASE_MS * Math.pow(2, attempt - 1)
+            emitProgress(win, { downloadedMb: completedBytes / 1048576, totalMb: totalBytes / 1048576, percent: totalBytes ? completedBytes / totalBytes * 100 : 0,
+              status: `Часть ${index+1}/${files.length}: ${e.message}. Повтор через ${delay/1000}с…` })
+            await sleep(delay)
+          }
+        }
       }
+      if (lastError) throw lastError
     }
+    completedBytes += fs.statSync(dest).size
   }
-
-  throw lastError ?? new Error('Download failed')
+  emitProgress(win, { downloadedMb: completedBytes/1048576, totalMb: completedBytes/1048576, percent: 100, status: `Модель скачана: все части (${files.length}).` })
+  return first
 }

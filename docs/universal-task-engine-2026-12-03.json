@@ -1,0 +1,313 @@
+{
+  "date": "2026-12-03",
+  "scope": "Universal task lifecycle and UI implemented over existing AgentEngine; research remains a specialized protocol.",
+  "features": [
+    "durable session task/goal/steps/criteria/observations/checks",
+    "flat local-model verification schema: criterion_id/kind/target/expected",
+    "typed file, observed tool output and final-answer literal checks",
+    "completion recovery renews after progress and preserves global iteration budget",
+    "runtime input/blocker barrier before further tool effects",
+    "goal and criteria retained on clarification, continuation and recovery",
+    "auto/general/research protocol selection; old completed reports cannot satisfy new tasks",
+    "session-scoped task UI, activity filter and explicit research dashboard directory",
+    "headless task state/status exports and selected-case eval runner"
+  ],
+  "validation": {
+    "fullTests": {
+      "passed": 402,
+      "skipped": 3,
+      "newCasesFromPrevious375": 27,
+      "skipReason": "Existing live intake endpoint port 7863 unavailable; separate real model runs completed."
+    },
+    "electronNode20": {
+      "version": "20.19.1",
+      "passed": 82
+    },
+    "productionBuild": "passed",
+    "headlessBuild": "passed",
+    "headlessAbiSmoke": "9/9",
+    "evalHarnessChecks": "3/3",
+    "logs": ".research/engine-validation/2026-12-03/universal-validation"
+  },
+  "realModel": {
+    "latestRawResults": ".research/engine-validation/2026-12-03/universal-engine-final/results.json",
+    "suiteVersion": "headless-v5-task",
+    "generalTaskCasesPassed": 5,
+    "generalTaskCasesTotal": 5,
+    "generalTaskCases": [
+      {
+        "name": "production-agent-file-tools",
+        "passed": true,
+        "status": "completed",
+        "elapsedMs": 13299,
+        "taskCompletion": "unverified"
+      },
+      {
+        "name": "production-general-task-lifecycle",
+        "passed": true,
+        "status": "completed",
+        "elapsedMs": 10551,
+        "taskCompletion": "checks_passed"
+      },
+      {
+        "name": "production-general-task-review",
+        "passed": true,
+        "status": "awaiting_input",
+        "elapsedMs": 1082,
+        "taskCompletion": "partial"
+      },
+      {
+        "name": "production-general-task-resume",
+        "passed": true,
+        "status": "completed",
+        "elapsedMs": 8460,
+        "taskCompletion": "checks_passed"
+      },
+      {
+        "name": "production-completed-research-new-task",
+        "passed": true,
+        "status": "completed",
+        "elapsedMs": 19471,
+        "taskCompletion": "checks_passed"
+      }
+    ],
+    "overallProfileStatus": "failed",
+    "profilePassed": 6,
+    "profileTotal": 7,
+    "initialReportGates": "Quality gates: 18/19 passed.",
+    "dependentPhaseCaveat": "The raw phase case passed its assertions, but started after the report prerequisite failed and repaired/regenerated the report despite a narrow verification prompt. It is not treated as a clean isolated read-only managed-subtask success.",
+    "backend": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+    "model": "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+    "draft": ".research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+    "device": "CUDA1 / RTX 3090",
+    "contextCapacity": 131072,
+    "engineBundleSha256": "c4ac9345381a59869735495fb605340fe66dbd93e19474ccfa66d8f6c0ae1003",
+    "currentHeadlessBundleSha256": "c4ac9345381a59869735495fb605340fe66dbd93e19474ccfa66d8f6c0ae1003",
+    "bundleMatchesFinalGpuRun": true,
+    "scope": "Controlled protocol fixtures, not a general task success rate or semantic research-quality guarantee."
+  },
+  "retainedGpuRuns": [
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-task/results.json",
+      "finishedAt": "2026-12-03T09:40:25.838Z",
+      "selectedCases": null,
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "passed",
+          "passed": 18,
+          "total": 18,
+          "failed": []
+        }
+      ],
+      "engineBundleSha256": "75044f0425d2a8ee503f03acc84f8059aef563685fbbb335058ff803cc0de034"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-task-final/results.json",
+      "finishedAt": "2026-12-03T09:46:14.064Z",
+      "selectedCases": null,
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "passed",
+          "passed": 19,
+          "total": 19,
+          "failed": []
+        }
+      ],
+      "engineBundleSha256": "aaaff333e372e37f4ba366145ebf3fe36157381c26e2365a622d5ebb8a183488"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-task-release/results.json",
+      "finishedAt": "2026-12-03T09:50:23.563Z",
+      "selectedCases": null,
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "failed",
+          "passed": 19,
+          "total": 20,
+          "failed": [
+            "production-phase-tool-discovery"
+          ]
+        }
+      ],
+      "engineBundleSha256": "393c930042c9b2def476d9e717ddc4dd13317c8c86a08ed94db62c57a0a75c88"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-protocol-release/results.json",
+      "finishedAt": "2026-12-03T09:57:39.532Z",
+      "selectedCases": null,
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "failed",
+          "passed": 19,
+          "total": 21,
+          "failed": [
+            "production-phase-tool-discovery",
+            "production-completed-research-new-task"
+          ]
+        }
+      ],
+      "engineBundleSha256": "59ac7c39cfe4694834d77f3b49778e1c802a47851b1600a6f1c8469f68c3cb61"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-acceptance-release/results.json",
+      "finishedAt": "2026-12-03T10:02:48.399Z",
+      "selectedCases": null,
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "failed",
+          "passed": 15,
+          "total": 20,
+          "failed": [
+            "production-agent-file-tools",
+            "production-general-task-lifecycle",
+            "production-general-task-resume",
+            "production-phase-tool-discovery",
+            "production-completed-research-new-task"
+          ]
+        }
+      ],
+      "engineBundleSha256": "e15444af7e867d3c57602df9cc49dfe1344c67e401dbd8e66dc594dfdda32030"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-flat-release/results.json",
+      "finishedAt": "2026-12-03T10:06:42.641Z",
+      "selectedCases": null,
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "failed",
+          "passed": 19,
+          "total": 20,
+          "failed": [
+            "production-phase-tool-discovery"
+          ]
+        }
+      ],
+      "engineBundleSha256": "80c97fe8a3c6b7abfcea02ed5e5ff1bc14fbbf4ba78e005a89e36fd4277baa30"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-discovery-release/results.json",
+      "finishedAt": "2026-12-03T10:10:33.438Z",
+      "selectedCases": [
+        "production-managed-report-pipeline",
+        "production-phase-tool-discovery",
+        "production-completed-research-new-task"
+      ],
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "failed",
+          "passed": 2,
+          "total": 3,
+          "failed": [
+            "production-phase-tool-discovery"
+          ]
+        }
+      ],
+      "engineBundleSha256": "80c97fe8a3c6b7abfcea02ed5e5ff1bc14fbbf4ba78e005a89e36fd4277baa30"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-delivery-release/results.json",
+      "finishedAt": "2026-12-03T10:14:03.778Z",
+      "selectedCases": [
+        "production-managed-report-pipeline",
+        "production-phase-tool-discovery",
+        "production-completed-research-new-task"
+      ],
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "failed",
+          "passed": 2,
+          "total": 3,
+          "failed": [
+            "production-completed-research-new-task"
+          ]
+        }
+      ],
+      "engineBundleSha256": "72f89b298af6bde36e76fc704495c5fca952ee2011e03027fa05cf4cbeb22265"
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/universal-engine-final/results.json",
+      "finishedAt": "2026-12-03T10:18:01.077Z",
+      "selectedCases": [
+        "production-agent-file-tools",
+        "production-general-task-lifecycle",
+        "production-general-task-review",
+        "production-general-task-resume",
+        "production-managed-report-pipeline",
+        "production-phase-tool-discovery",
+        "production-completed-research-new-task"
+      ],
+      "profiles": [
+        {
+          "name": "dflash2",
+          "status": "failed",
+          "passed": 6,
+          "total": 7,
+          "failed": [
+            "production-managed-report-pipeline"
+          ]
+        }
+      ],
+      "engineBundleSha256": "c4ac9345381a59869735495fb605340fe66dbd93e19474ccfa66d8f6c0ae1003"
+    }
+  ],
+  "observedIssuesAndFixes": [
+    "short clarification answers used to start a new task: preserve awaiting_input identity",
+    "old report readiness overrode new jobs: route general tasks separately and enforce declared criteria in both protocols",
+    "conditional check schemas produced incomplete model arguments: flat schema with four required fields",
+    "failed old observations poisoned later checks: replace logical check target after repair",
+    "final answer omitted the requested token: response_contains evaluated on candidate output",
+    "pending final-answer checks caused needless task-tool loops: deferred state and output-specific completion feedback",
+    "phase discovery fixture leaked file name in project tree: opaque file below tree depth; assertions retained"
+  ],
+  "limits": [
+    "No native Windows/macOS execution in this session",
+    "Renderer preview used mock IPC and a real fixture task, not packaged Electron e2e",
+    "No independent general task/research semantic quality benchmark",
+    "Mechanical checks do not prove criterion completeness or factual truth",
+    "Research synthesis sometimes fails citation/JSON/structure gates and needs repair; first-generation failure is retained",
+    "Strict read-only managed subtasks require stronger scoped workflow controls; general protocol is available for separate tasks",
+    "No complete immutable transcript archive added; bounded task history and existing durable actions retained"
+  ],
+  "postRunGpu": {
+    "gpu1UsedMiB": 11,
+    "gpu1FreeMiB": 24363,
+    "gpu1TemperatureC": 47,
+    "settingsChanged": false
+  },
+  "screenshot": "docs/assets/universal-task-2026-12-03.jpg",
+  "sourceSha256": {
+    "electron/task-state.ts": "d59f78d4ac0ae176c826f2c2ec6e6780cdaa9736430a78dee352feebaae489ea",
+    "electron/task-tools.ts": "6187c7786826043bac72fc71da084dae4e33a6bf67c964de47fd1f97ff2d2344",
+    "electron/agent.ts": "63a8e5276324036dda7487218a31cc6c38dae6ba3eb773829fd8a5f39ae04846",
+    "electron/headless.ts": "522933b2f3a0135c3ac203b6efc336cd91a8afceb2b1191302f4762dc9b4de2e",
+    "electron/tool-loadouts.ts": "f08c128b3261e058c904ab47ff0946b82231759ffc9b2004310846b49d822077",
+    "electron/tool-registry.ts": "defbe718132fd34318279f703fb0c73001c9b7dd344291dd92c04a9f87612961",
+    "electron/types.ts": "32f78b1ed24ab9b87507126058f5a35b83039c6ae24a4c4ec10fd3cd21d39ed7",
+    "electron/main.ts": "34b723bf40504c38679fb93fb517dc5fb9e4b2415e0f187a7e7b49d54a137ae4",
+    "electron/preload.ts": "9704ae34b04e4f6fb1c004a99401a327cb81499d9d4e6257d32172172ed764da",
+    "src/App.tsx": "fa6472ffdb556f871e28abdd5fdcfb7f7cc48ed0e9a53c19f1dd0233028ee0e8",
+    "src/components/TaskDashboard.tsx": "0e8d0ffbe5e561227d220752248fd66b834d391742849a29e18de5462548653b",
+    "src/components/ResearchDashboard.tsx": "32096e25590183640346f1d56d5002acc9c8a6ab9e81a7a1b6fc070efa5bde54",
+    "src/components/Chat.tsx": "363d8cde61cc7c3c30ffe353521f2bfeb7a804e99fc8f053d595458ad03d09be",
+    "src/hooks/useAgentTask.ts": "4d6fad4ac9dd91c74d4918a7fd265b68ee1fd73b4a075892d06e1b8d7a708b53",
+    "src/hooks/useRunActivity.ts": "517d3e59f8bd89c2452f77844f148fef449569d35ee3ac3d9d9813f01e6e63ef",
+    "src/hooks/useAgent.ts": "d09e64463642815d97002ac95d4b32e9d645a39d54c3d713d6bf7d99eb62b518",
+    "src/env.d.ts": "55755046dc69efeb8e5a234812157f5a62f2d591492f6183827639491defc5b6",
+    "scripts/engine.mjs": "bb1a531f55923420e7291f8a1b8a570af5917f5be80a64a40bb9c359dbe14296",
+    "scripts/eval-engine.mjs": "8dcfa76c095104fd7c14cc4f9f9ddd778f909db544008ae3b25af5ed749b278b",
+    "prompts/system.default.md": "5905b7ded5f55f0fadf76d1c09753be80560d8c16870bb4819381749ec95fa19",
+    "prompts/system.compact.md": "9984b929c5c2efd7cf4c6acdbbe96f0feb4f8168f160b0accea34cf68a1d2ebe",
+    "research-presets.ts": "e385d4b7eb6eed7c3d01fdb6129641c47a168ae557187da15404ce854e7a6d9c",
+    "tests/task-state.test.ts": "7ae76cb06e0fb7ba2279a9c03bf9e0f3f6bdcec8e2b0d0e075c913d4e7d0c39f",
+    "tests/agent-runtime.test.ts": "d9e8528d68e3dd5dac9ce70ab8e881984349875c8e6adca5fc9e5b568468f4e6",
+    "tests/worker-inbox.test.ts": "b2162f222a863aa0faaac4be3c4cb3dfe67a7a7ef8cf8c851a8b29008637b906"
+  }
+}

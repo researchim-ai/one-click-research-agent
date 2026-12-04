@@ -1,3 +1,4 @@
+import { RESEARCH_NUMBER_LIMITS } from '../research-limits'
 // Pure, dependency-free parsing/sanitization for the LLM research-intake response.
 // Kept separate from main.ts (which pulls in Electron) so it can be unit-tested.
 
@@ -56,7 +57,10 @@ export function sanitizeResearchPatch(raw: Record<string, any> | null | undefine
   for (const key of PATCH_NUMBER_KEYS) {
     if (raw[key] === undefined || raw[key] === null || raw[key] === '') continue
     const n = Number(raw[key])
-    if (Number.isFinite(n)) out[key] = Math.trunc(n)
+    if (Number.isFinite(n)) {
+      const bounds = RESEARCH_NUMBER_LIMITS[key as keyof typeof RESEARCH_NUMBER_LIMITS]
+      out[key] = bounds ? Math.max(bounds[0], Math.min(bounds[1], Math.trunc(n))) : Math.trunc(n)
+    }
   }
   for (const key of PATCH_BOOLEAN_KEYS) {
     if (typeof raw[key] === 'boolean') out[key] = raw[key]
@@ -106,6 +110,7 @@ export function buildResearchIntakeRequestBody(input: ResearchIntakeInferInput):
     // response is the patch itself (not a <think> block we have to recover from).
     response_format: { type: 'json_object' },
     chat_template_kwargs: { enable_thinking: false },
+    reasoning_effort: 'none',
     messages: [
       { role: 'system', content: buildIntakeSystemPrompt(currentDate) },
       {

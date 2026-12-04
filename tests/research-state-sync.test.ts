@@ -4,6 +4,7 @@ import * as os from 'os'
 import * as path from 'path'
 import { ensureResearchRunSpec, updateResearchWorkflowAfterTool } from '../electron/research-workflow'
 import { updateResearchRunState } from '../electron/research-context'
+import { writeQualityGateSnapshot } from '../electron/quality-gates'
 
 let ws: string
 const OUT = '.research/run'
@@ -51,10 +52,25 @@ describe('generate_evidence_report never fakes REPORT_READY without a report on 
     expect(spec.state).not.toBe('REPORT_READY')
   })
 
-  it('advances to REPORT_READY only once report.md is written', () => {
+  it('advances to REPORT_READY only with a report and current passing checks', () => {
     ensureResearchRunSpec(ws, OUT, { state: 'GATES_FAILED' })
     fs.writeFileSync(path.join(ws, OUT, 'report.md'), '# Report\n')
+    writeQualityGateSnapshot(ws, OUT, [{ gate: 'claim_support', passed: true, blockers: [], warnings: [] }])
     const spec = updateResearchWorkflowAfterTool(ws, OUT, 'generate_evidence_report')
     expect(spec.state).toBe('REPORT_READY')
+  })
+})
+
+describe('phase refresh for direct CLI/SDK tool effects', () => {
+  it('replaces stale EVIDENCE with REPORT_READY only when report and fresh gates agree', async () => {
+    const { refreshResearchRunSpec } = await import('../electron/research-workflow')
+    ensureResearchRunSpec(ws, OUT, { state: 'EVIDENCE' })
+    fs.writeFileSync(path.join(ws, OUT, 'report.md'), '# Valid report\n')
+    writeQualityGateSnapshot(ws, OUT, [{ gate: 'claim_support', passed: true, blockers: [], warnings: [] }])
+    const refreshed = refreshResearchRunSpec(ws, OUT)
+    expect(refreshed.state).toBe('REPORT_READY')
+    expect(refreshed.allowedActions).toContain('export_report')
+    fs.appendFileSync(path.join(ws, OUT, 'report.md'), 'changed after gate check')
+    expect(refreshResearchRunSpec(ws, OUT).state).toBe('GATES_PENDING')
   })
 })

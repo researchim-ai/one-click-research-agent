@@ -1,0 +1,76 @@
+{
+  "date": "2026-12-03",
+  "tests": {
+    "passed": 471,
+    "skipped": 3,
+    "newCases": 16,
+    "node20SelectedPassed": 122,
+    "nodeVersion": "20.19.1",
+    "productionBuild": "passed",
+    "headlessBuild": "passed",
+    "diffCheck": "passed"
+  },
+  "coverage": [
+    "Nonblocking shell execution and exit code/stdout/stderr",
+    "Cancellation of ordinary descendant processes and isolation of a concurrent process group",
+    "Timeout, bounded output and retained final output summary",
+    "Canceled AgentEngine batch does not execute later tools",
+    "Custom shell tool cancellation and TOOL_* environment",
+    "Production worker crash cleans owned command processes",
+    "Cleanup callback failure still settles shutdown",
+    "Exact project command and cwd with before/after/current watched-input fingerprints",
+    "Nonzero result, changed inputs and unrelated output fail gates",
+    "Multiple independent command gates remain valid on unchanged inputs",
+    "Headless CLI default deny and explicit project-command authorization"
+  ],
+  "live": {
+    "case": "production-project-command-gates",
+    "passed": true,
+    "status": "passed",
+    "rawResults": ".research/engine-validation/2026-12-03/project-command-gates/results.json",
+    "engineBundleSha256": "59b0eb6188c0b85b6cf5ed394402beda6432563cd627ccd0154963c3f8b0449f",
+    "ctx": 32768,
+    "elapsedMs": 17304,
+    "outputMarker": "ENGINE_COMMAND_GATE_OK",
+    "verifierAndSettingsUnchanged": true,
+    "postRunChanges": "Subsequent CPU-verified cleanup error handling and worker-exit settlement; no repeated live-model assertion for that final bundle hash."
+  },
+  "limits": [
+    "Linux locally; native Windows/macOS not executed in this session",
+    "POSIX EPERM injection test explicitly skipped on Windows",
+    "Ordinary inherited descendants; intentionally detached or privileged services are not a sandbox guarantee",
+    "Cancellation does not roll back earlier command effects",
+    "Command gates prove the configured verifier result and explicit input snapshot, not semantic correctness of arbitrary tests",
+    "Fingerprint limits: 10000 entries, depth 40, 32 MiB; recursive .git/node_modules/.research skipped",
+    "One controlled real-model case, not an independent broad quality benchmark"
+  ],
+  "logs": ".research/engine-validation/2026-12-03/command-execution-validation",
+  "remaining": [
+    "Nested project instruction scopes",
+    "Managed long-lived background jobs",
+    "Independent broad agent quality benchmark"
+  ],
+  "sourceSha256": {
+    "electron/command-runner.ts": "aac0f9e3edc3d8a149490d6599dc1cea0eb362eaa9900b8b8467fb70f942a390",
+    "electron/project-command-checks.ts": "f4c912b5a93589935a7c278921a153f7ac54d9c5a35fc24c74b20061749429ed",
+    "electron/tools.ts": "7becb76cd002405d48b088e1ff09cc097eb75911e5b72df9453b74673f8107e1",
+    "electron/agent.ts": "da37faac019ad218dfb4cc370df7a126fa9cca3cd151b1696e13e57d4150e7fd",
+    "electron/durable-run.ts": "2323e6f613cbc7d5de1977b69ce37690f7eb6516e388b584d2e8c47f5acb82da",
+    "electron/desktop-agent-worker.ts": "1698c3f4c2dc2955fc1f63eb8738ebdbe6962e1277fcac7856b1f4e6b38ba180",
+    "electron/agent-worker.ts": "1531cc79585e1ad6561ba2f89c3bfb2b44a704447875416c95cd4fcc5af35309",
+    "electron/main.ts": "f69768bc8fe7a71bcf7b9d52c0eecac4b474132bf6d71441b6c65326d024cc38",
+    "electron/project-contract.ts": "77b1736e4e3074ef001da67ef481bd9aeb96550d50759b01420faf81e1b905b0",
+    "electron/task-state.ts": "7c72d5938ccc158d6add2d50e541e774139a9d5b691fbe7f81ac38884cd2395f",
+    "electron/headless.ts": "7ef00943d2ab7c827a62deeb5182c4ee573ffbcd815656efd4c0ec46533fc114",
+    "src/utils/task-presentation.ts": "58ed1a4883bb4655f7d1d449b0d56c2398923907b8f63965ef38be2f68c231fb",
+    "src/components/ProjectSettings.tsx": "39e76b5e6b720c152f11956aa0f74a9f13d8472d6695018ba996740b06e50fc7",
+    "scripts/engine.mjs": "5aa7f189688b0d354381cfa18b5fb048e1cc066eab6ea1dc15e173730d7a8e2d",
+    "scripts/eval-engine.mjs": "dc7d12f9de7c60f2f0bca0c6ab6bdc9cc422a6961b6b60c0cdd24a367b53be78",
+    "package.json": "652837891c008d2ce9cdf6ad16fadd983dc912873207e089ef48b08ed5c74692",
+    "tests/command-runner.test.ts": "00414d8b6d7048e25fe3c92f109a4c81f1959f277125c598de6513cd462b6b3a",
+    "tests/agent-runtime.test.ts": "6c61bb89cc519c54bc5a5cc3f1494e6b51d992a94efa8d886275d0d86febe906",
+    "tests/project-contract.test.ts": "8be2ecf833c753c651446dcf9231828cf81d8b84a1b77cc6162b7a7fc7aaa5ac",
+    "tests/desktop-project-workers.test.ts": "6c36f25dbb8f768b6efa30d03b2e54c6abba7d80397cbe19d04e2fde31a1f97c",
+    "tests/headless-engine.test.ts": "d5bc7fcbdd8426266262c5abfb14c9d95bc8b1d8008262d65b718af8f7ec121b"
+  }
+}

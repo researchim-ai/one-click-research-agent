@@ -1,3 +1,4 @@
+import { appDataRoot } from './data-dir'
 // Central prompt registry.
 //
 // Every LLM-facing prompt template lives as a plain text file under `prompts/`
@@ -12,6 +13,7 @@
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+import { createHash } from 'node:crypto'
 
 export interface PromptDef {
   /** Stable id == file name without `.md`. */
@@ -205,7 +207,7 @@ export function bundledPromptsDir(): string {
 
 /** Directory where user overrides live; created on demand. */
 export function userPromptsDir(): string {
-  return path.join(os.homedir(), '.one-click-agent', 'prompts')
+  return path.join(appDataRoot(), 'prompts')
 }
 
 interface CacheEntry {
@@ -214,6 +216,22 @@ interface CacheEntry {
 }
 
 const fileCache = new Map<string, CacheEntry>()
+
+const promptHash = (text: string) => createHash('sha256').update(normalize(text)).digest('hex')
+function seededDefaults(): Record<string, string> {
+  try {
+    const data = JSON.parse(readFileCached(path.join(userPromptsDir(), '.seeded-defaults.json')) ?? '{}')
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
+    return Object.fromEntries(Object.entries(data).filter(([id, hash]) => KNOWN_IDS.has(id) && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))) as Record<string, string>
+  } catch { return {} }
+}
+function writeSeededDefaults(manifest: Record<string, string>): void {
+  const file = path.join(userPromptsDir(), '.seeded-defaults.json')
+  fs.mkdirSync(userPromptsDir(), { recursive: true })
+  fs.writeFileSync(file + '.tmp', JSON.stringify(manifest, null, 2) + '\n')
+  fs.renameSync(file + '.tmp', file)
+  fileCache.delete(file)
+}
 
 /** Read a file with a mtime-keyed cache so manual edits hot-reload automatically. */
 function readFileCached(abs: string): string | null {
@@ -246,7 +264,7 @@ export function getRawPrompt(id: string): RawPrompt {
   const file = `${id}.md`
   const userPath = path.join(userPromptsDir(), file)
   const overriden = readFileCached(userPath)
-  if (overriden != null && overriden.trim()) {
+  if (overriden != null && overriden.trim() && seededDefaults()[id] !== promptHash(overriden)) {
     return { text: normalize(overriden), source: 'user', path: userPath }
   }
   const defPath = path.join(bundledPromptsDir(), file)
@@ -311,6 +329,8 @@ export function listPrompts(): PromptListItem[] {
 /** Write a user override (or delete it when `text` is null/blank to restore default). */
 export function savePromptOverride(id: string, text: string | null): void {
   assertKnown(id)
+  const seeded = seededDefaults()
+  if (id in seeded) { delete seeded[id]; writeSeededDefaults(seeded) }
   const file = path.join(userPromptsDir(), `${id}.md`)
   if (text == null || !text.trim() || normalize(text) === defaultPromptText(id)) {
     try {
@@ -333,6 +353,7 @@ export function resetAllPromptOverrides(): void {
     } catch {}
     fileCache.delete(file)
   }
+  writeSeededDefaults({})
 }
 
 /**
@@ -343,13 +364,20 @@ export function resetAllPromptOverrides(): void {
 export function seedUserPromptsDir(): string {
   const dir = userPromptsDir()
   fs.mkdirSync(dir, { recursive: true })
+  const seeded = seededDefaults()
   for (const d of PROMPT_DEFS) {
     const target = path.join(dir, `${d.id}.md`)
-    if (fs.existsSync(target)) continue
+    const existing = readFileCached(target)
+    // Refresh only copies whose provenance was recorded and which were never edited.
+    // Legacy files without a manifest remain explicit overrides.
+    if (existing != null && seeded[d.id] !== promptHash(existing)) continue
     try {
       fs.writeFileSync(target, defaultPromptText(d.id) + '\n')
+      seeded[d.id] = promptHash(defaultPromptText(d.id))
+      fileCache.delete(target)
     } catch {}
   }
+  writeSeededDefaults(seeded)
   try {
     fs.writeFileSync(path.join(dir, 'README.md'), buildReadme())
   } catch {}

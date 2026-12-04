@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-02",
+  "requirement": "Windows, Linux and macOS are mandatory target platforms",
+  "localPlatform": "linux",
+  "validation": {
+    "fullSuite": {
+      "passed": 326,
+      "skipped": 3,
+      "testFilesPassed": 46,
+      "testFilesSkipped": 1
+    },
+    "finalEngineSuite": {
+      "passed": 101,
+      "testFilesPassed": 17
+    },
+    "productionBuild": "passed",
+    "typecheck": "passed",
+    "standaloneEngineBuildAndExports": "passed",
+    "ciYaml": "parsed and matrix shape verified"
+  },
+  "ci": {
+    "workflow": ".github/workflows/engine-ci.yml",
+    "runners": [
+      "ubuntu-22.04",
+      "windows-2022",
+      "macos-14"
+    ],
+    "nodeVersions": [
+      "20.19.1",
+      "22"
+    ],
+    "combinations": 6,
+    "triggeredRemotely": false,
+    "windowsNativeResult": "pending CI",
+    "macosNativeResult": "pending CI"
+  },
+  "changes": [
+    "portable OS temporary directory in runtime fixtures",
+    "canonical physical workspace identity shared by journal, source scope, session lease and research directory lease",
+    "normalize Windows drive/namespace aliases while preserving directory case and volume namespace paths",
+    "bounded Windows sharing-error rename retries without deleting existing checkpoint",
+    "portable hard-termination assertions with effect and journal-state checks",
+    "junction-based Windows artifact protection fixtures",
+    "CI on push and PR for all three OS families; runtime tests, app build, standalone load and JUnit artifacts"
+  ],
+  "limits": [
+    "Linux branch simulations are not native Windows/macOS validation",
+    "No remote CI was run or claimed",
+    "CUDA/Metal/CPU and DFlash capability parity across platforms is not established by this change",
+    "Legacy session-storage directory hashing was not migrated"
+  ],
+  "rawArtifacts": ".research/engine-validation/2026-12-02/cross-platform-engine",
+  "primaryReferences": [
+    "https://nodejs.org/docs/latest-v20.x/api/process.html#signal-events",
+    "https://nodejs.org/docs/latest-v20.x/api/fs.html#fsrenameoldpath-newpath-callback"
+  ],
+  "sourceSha256": {
+    ".github/workflows/engine-ci.yml": "cdb2f931a737b55625b46ed79febb4e07b5d47e93d60d6d4e886e941c5ca804d",
+    "electron/workspace-identity.ts": "7a1fe7ad178f52dd71a485bef5adfe0b73d2a283d349118be8b0c9ba9f78b7dd",
+    "electron/atomic-file.ts": "0585481669f75c40e9323a4703fb978bbeed371aa8218fa7a9a19fe776fda1c6",
+    "electron/durable-run.ts": "fc5e42ee824217c79f339520b6c0ffcc933b88ee6103a1f18d5e0d0ee10d5388",
+    "electron/agent.ts": "e25c36408a4a150917c31e3f301705b945a5adf10326448022d341cb91f2de31",
+    "electron/sources.ts": "5913b37623de769cdc45ff5750b36a888adefad8aa8101de6557425db1779675",
+    "tests/workspace-identity.test.ts": "f9b93500b51ccda544ae104fa2d02fb1664da64103e1a117831d3ee43ff6a48b",
+    "tests/atomic-file.test.ts": "38e4aa6f0e9aaafae3e215732e4038249266762e4b5e2ae07482fcba215d10df",
+    "tests/agent-runtime.test.ts": "9f0e4b04844089f64feba5e7d87340e66056471b73dc8b3906e3452a464efed1",
+    "tests/durable-run.test.ts": "7d97e02f55b308d2a9ae6381686a1282ebdd18eb41582131941dc2ded84a0689",
+    "tests/research-integrity.test.ts": "5f981c6e843fd19fcfe4b3e3e1c224a42abbd56f030ad276947b42e962aba67c"
+  }
+}

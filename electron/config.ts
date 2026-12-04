@@ -1,8 +1,11 @@
+import { appDataRoot } from './data-dir'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import type { GpuMode } from './types'
 import type { ResearchPresetId } from '../research-presets'
+import type { ReasoningEffort } from './inference-options'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 export type WebSearchProvider = 'disabled' | 'managed-searxng' | 'custom-searxng'
 export type AppLanguage = 'ru' | 'en'
@@ -24,6 +27,8 @@ export interface CustomTool {
 }
 
 export interface AppConfig {
+  /** Managed research and small-context chats: defer unrelated schemas until discovered. */
+  phaseToolLoadouts: boolean
   lastQuant: string
   ctxSize: number | null
   gpuMode: GpuMode
@@ -44,6 +49,15 @@ export interface AppConfig {
    * template's reasoning trace. See GENERATION_PRESETS in electron/agent.ts.
    */
   generationMode: GenerationMode
+  reasoningEffort: ReasoningEffort
+  cudaGraphs: 'auto' | 'on' | 'off'
+  inferenceUbatch: number | null
+  speculativeDraftUbatch: number | null
+  speculativeDraftCache: 'f16' | 'q8_0'
+  speculativeDecoding: 'off' | 'mtp' | 'dflash2' | 'ngram'
+  speculativeDraftTokens: number
+  dflashDraftTokens: number
+  speculativeDraftModelPath: string | null
   idleTimeoutSec: number
   maxEmptyRetries: number
   /** @deprecated use approvalForFileOps/approvalForCommands */
@@ -83,6 +97,7 @@ export interface AppConfig {
 }
 
 const DEFAULT_CONFIG: AppConfig = {
+  phaseToolLoadouts: true,
   lastQuant: '27-UD-Q4_K_XL',
   ctxSize: null,
   gpuMode: 'single',
@@ -98,6 +113,15 @@ const DEFAULT_CONFIG: AppConfig = {
   maxIterations: 200,
   temperature: 0.3,
   generationMode: 'thinking',
+  reasoningEffort: 'default',
+  cudaGraphs: 'auto',
+  inferenceUbatch: null,
+  speculativeDraftUbatch: null,
+  speculativeDraftCache: 'f16',
+  speculativeDecoding: 'off',
+  speculativeDraftTokens: 2,
+  dflashDraftTokens: 7,
+  speculativeDraftModelPath: null,
   idleTimeoutSec: 60,
   maxEmptyRetries: 3,
   approvalForFileOps: true,
@@ -123,12 +147,20 @@ export function resetToDefaults(): AppConfig {
 }
 
 function configPath(): string {
-  return path.join(os.homedir(), '.one-click-agent', 'config.json')
+  return path.join(appDataRoot(), 'config.json')
 }
 
 let cached: AppConfig | null = null
+const runConfig = new AsyncLocalStorage<AppConfig>()
+
+/** Tools and auxiliary model calls see their run's snapshot, never another run's settings. */
+export function withRunConfig<T>(snapshot: AppConfig, operation: () => T): T {
+  return runConfig.run(structuredClone({ ...DEFAULT_CONFIG, ...snapshot }), operation)
+}
 
 export function load(): AppConfig {
+  const scoped = runConfig.getStore()
+  if (scoped) return scoped
   if (cached) return cached
   try {
     const raw = fs.readFileSync(configPath(), 'utf-8')

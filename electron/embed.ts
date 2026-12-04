@@ -1,3 +1,4 @@
+import { appDataRoot } from './data-dir'
 import { spawn, ChildProcess, execSync } from 'child_process'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -7,7 +8,7 @@ import * as https from 'https'
 const EMBED_HOST = '127.0.0.1'
 const EMBED_PORT = 18081
 
-const MODELS_DIR = path.join(os.homedir(), '.one-click-agent', 'models')
+const MODELS_DIR = path.join(appDataRoot(), 'models')
 const DEFAULT_MODEL_URL = 'https://huggingface.co/BAAI/bge-m3/resolve/main/gguf/bge-m3-Q4_K_M.gguf'
 const DEFAULT_MODEL_FILE = 'bge-m3-Q4_K_M.gguf'
 
@@ -24,7 +25,7 @@ function serverBinName(): string {
 }
 
 function dataDir(): string {
-  return path.join(os.homedir(), '.one-click-agent')
+  return appDataRoot()
 }
 
 function binDir(): string {

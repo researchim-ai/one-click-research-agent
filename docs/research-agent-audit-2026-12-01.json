@@ -1,0 +1,592 @@
+[
+  {
+    "id": "I01",
+    "priority": "P0",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "GGUF с большим словарём читался со сбитым смещением",
+    "file": "electron/gguf.ts",
+    "evidence": "readKV обрывал чтение массива на 100000; у Qwen словарь 248320. Следующий KV начинал читаться внутри массива.",
+    "action": "Всегда потреблять весь массив; ограничивать только сохранённую часть. Добавлен бинарный regression fixture."
+  },
+  {
+    "id": "I02",
+    "priority": "P0",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Обычные Qwen3 ошибочно считались гибридными",
+    "file": "electron/gguf.ts",
+    "evidence": "Overrides qwen3/qwen3moe приписывали им только четверть KV-слоёв.",
+    "action": "Оставить overrides только qwen35/qwen35moe; явные метаданные имеют приоритет."
+  },
+  {
+    "id": "I03",
+    "priority": "P0",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Оценки разных моделей использовали общую архитектуру",
+    "file": "electron/resources.ts",
+    "evidence": "evaluateVariants применял один getArch ко всему каталогу; fallback описывал 35B MoE. У 27B 64 слоя, у fallback было 40.",
+    "action": "Ввести fallback по семейству и передавать архитектуру через весь расчёт; сбрасывать устаревшие метаданные после ошибки загрузки."
+  },
+  {
+    "id": "I04",
+    "priority": "P0",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Резерв VRAM не вычитался из бюджета KV",
+    "file": "electron/resources.ts",
+    "evidence": "gpuReserveMb проверялся как порог, но остаток для KV включал его обратно.",
+    "action": "Вычитать резерв из доступной памяти; добавить резерв на дополнительные GPU. Это всё ещё оценка, нужна калибровка по аллокатору."
+  },
+  {
+    "id": "I05",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Занятая RAM считалась доступной",
+    "file": "electron/resources.ts",
+    "evidence": "Планировщик использовал ramTotalMb вместо ramAvailableMb.",
+    "action": "Использовать доступную RAM; на Linux брать MemAvailable с учётом освобождаемого файлового кэша."
+  },
+  {
+    "id": "I06",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Автоматический контекст вытеснял вычисления на CPU",
+    "file": "electron/resources.ts",
+    "evidence": "Hybrid-поиск максимизировал ctx независимо от числа GPU-слоёв.",
+    "action": "После достижения 32K предпочитать больше GPU-слоёв. Явный запрос большего контекста сохраняет право использовать CPU."
+  },
+  {
+    "id": "I07",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Выбор кванта предпочитал большой Q8 со spill на CPU",
+    "file": "electron/resources.ts",
+    "evidence": "Высокий quality имел приоритет, даже когда более компактный квант полностью помещался на GPU.",
+    "action": "Сначала искать полностью GPU-резидентный 27B от 4 бит с 32K. Окончательный выбор скорости/качества должен опираться на измерения."
+  },
+  {
+    "id": "I08",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Linux/NVIDIA автоматически выбирал Vulkan",
+    "file": "electron/resources.ts",
+    "evidence": "Linux-ветка всегда использовала ubuntu-vulkan-x64 для GPU.",
+    "action": "Предпочитать CUDA, разрешать текущие minor-версии; сохранять fallback Vulkan/CPU."
+  },
+  {
+    "id": "I09",
+    "priority": "P0",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "latest release может не содержать бинарников",
+    "file": "electron/server-manager.ts",
+    "evidence": "Проверенный GitHub latest v1.1.0 содержал nightly-tag.txt; прежний загрузчик искал в нём архивы.",
+    "action": "Если архивов нет, искать опубликованный релиз с бинарниками; не считать marker-only релиз рабочей сборкой."
+  },
+  {
+    "id": "I10",
+    "priority": "P0",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "getModelPath мог вернуть другую установленную модель",
+    "file": "electron/model-manager.ts",
+    "evidence": "После неуспешного поиска выбранного семейства метод возвращал первый GGUF в директории.",
+    "action": "Возвращать null, если выбранный квант/семейство отсутствует."
+  },
+  {
+    "id": "I11",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Добавлено",
+    "title": "MTP не был доступен",
+    "file": "electron/inference-options.ts",
+    "evidence": "В запуске не было speculative decoding.",
+    "action": "Добавлены opt-in draft-mtp и 1..6 draft-токенов, проверка --help, ограничение Qwen3.8-27B и дополнительный резерв памяти. Реальная совместимость конкретного GGUF проверяется запуском, ускорение пока не измерено."
+  },
+  {
+    "id": "I12",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Добавлено",
+    "title": "Глубина reasoning была неуправляемой",
+    "file": "electron/config.ts",
+    "evidence": "Были только thinking/instruct; не было low/medium/xhigh.",
+    "action": "Добавлены настройки в UI и запросах/шаблоне сервера. Для вспомогательных вызовов добавлено reasoning_effort=none. Нужна live-проверка на установленной сборке."
+  },
+  {
+    "id": "I13",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Добавлено",
+    "title": "Не было воспроизводимого замера prefill/decode",
+    "file": "scripts/benchmark-inference.mjs",
+    "evidence": "UI показывал оценку по символам и полному времени ответа.",
+    "action": "Добавлен benchmark: TTFT, wall time, usage, серверные timings, повторный prefix и continuation. В agent-debug добавлены usage/timings; live UI пока остаётся приблизительным."
+  },
+  {
+    "id": "I14",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Metal и AMD не представлены корректно в планировании памяти",
+    "file": "electron/resources.ts",
+    "evidence": "detectGpus использует nvidia-smi; AMD определяется булевым флагом. Apple Silicon не получает VRAM/Metal-представления и попадает в CPU-планировщик.",
+    "action": "Backend adapter для CUDA/Metal/Vulkan/ROCm/CPU. На Apple считать unified memory единым пулом; на AMD читать устройства и доступную VRAM. Проверять реальный offload по логам."
+  },
+  {
+    "id": "I15",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Статические размеры квантов и приближённая память",
+    "file": "electron/resources.ts",
+    "evidence": "Каталог хранит sizeMb; нет tensor-level allocation, размера recurrent-state/checkpoints и activation workspace.",
+    "action": "Читать фактические размеры весов/тензоров; dry-run и измерение KV/state/compute buffers. Сохранять измеренный профиль по GPU/backend/build/model hash."
+  },
+  {
+    "id": "I16",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Рекомендации ещё не учитывают стоимость decode",
+    "file": "electron/resources.ts",
+    "evidence": "Числовой quality — ручной рейтинг; модель пропускной способности памяти и шины отсутствует.",
+    "action": "Показывать Pareto-варианты: скорость, баланс, качество, большой контекст; не называть Q8 автоматически лучшим во всех задачах."
+  },
+  {
+    "id": "I17",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Исправлено",
+    "title": "Для multi-GPU CUDA graphs всегда отключены",
+    "file": "electron/server-manager.ts",
+    "evidence": "До изменения CUDA graphs всегда отключались на multi-GPU независимо от выбранного режима.",
+    "action": "Добавлены auto/on/off в config, Settings и launch env. На RTX 3090 Ti + RTX 3090 проверены graphs on/off; native 256K с graphs on прошёл synthetic retrieval. Универсального autotune по всем GPU ещё нет."
+  },
+  {
+    "id": "I18",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Вспомогательные LLM-запросы конкурируют с основной KV-историей",
+    "file": "electron/tools.ts",
+    "evidence": "screening, synthesis и review обращаются к тому же серверу с другими system prompts; один slot не гарантирует сохранность всех prefix.",
+    "action": "Общий scheduler: пакетировать вспомогательные задачи; проверить cache-ram/checkpoints для гибридной архитектуры. Отдельная малая модель — только если выигрыш покрывает расходы RAM/VRAM."
+  },
+  {
+    "id": "I19",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Preserved thinking теряется при сохранении истории",
+    "file": "electron/agent.ts",
+    "evidence": "stripThinking удаляет reasoning перед записью assistant history.",
+    "action": "Сделать ограниченный опциональный reasoning_content с правильным шаблоном, replay и бюджетом. Сравнить успешность длинных tool-цепочек и рост контекста."
+  },
+  {
+    "id": "I20",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Подсчёт контекста не соответствует chat template",
+    "file": "electron/agent.ts",
+    "evidence": "countContextTokensAccurate токенизирует искусственные role-теги; после 48000 символов вообще использует эвристику.",
+    "action": "Считать результат apply-template с tools и реальными special tokens. Бюджетировать одним объектом: system + history + tools + tail + output + safety."
+  },
+  {
+    "id": "I21",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Transient tail по умолчанию до 12000 токенов",
+    "file": "electron/config.ts",
+    "evidence": "Состояние пересобирается каждый ход; в append-only history прошлый transient tail не фиксируется. Это ограничивает prefix reuse.",
+    "action": "Адаптивные 2K/4K/8K с priority pack: blockers, новые evidence, следующий шаг. Не урезать без проверки recall и корректности; сначала измерить prefill."
+  },
+  {
+    "id": "I22",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "Обновления весов не версионируются",
+    "file": "electron/model-manager.ts",
+    "evidence": "Скачивание привязано к имени файла; нет manifest с HF revision/hash и профиля кванта.",
+    "action": "Хранить repo/revision/SHA256/размер/шаблон/MTP capabilities. Обновлённый файл с прежним именем должен обнаруживаться; не перекачивать десятки ГБ без необходимости."
+  },
+  {
+    "id": "I23",
+    "priority": "P2",
+    "area": "Инференс",
+    "status": "Нужно внедрить",
+    "title": "KV q8_0, batch/ubatch и threads фактически жёсткие",
+    "file": "electron/server-manager.ts",
+    "evidence": "q8_0 K/V в планировщике, GPU batch=2048/ubatch=512; threads — половина логических ядер.",
+    "action": "Профили по backend и архитектуре; CPU topology и отдельные prefill threads; сравнение f16/q8, batch/ubatch по TTFT и VRAM. Более агрессивный KV — только после long-context eval."
+  },
+  {
+    "id": "I24",
+    "priority": "P1",
+    "area": "Инференс",
+    "status": "Частично",
+    "title": "Установщик проверяет --version, а не GPU-инференс",
+    "file": "electron/server-manager.ts",
+    "evidence": "verifyBinary может пройти и при нерабочем offload; обновление распаковывается в существующий каталог.",
+    "action": "Добавлены staging, отдельная проверка нового бинарника и атомарный active-install manifest; исправлен выбор старой версии вместо новой. Изолированные реальные GPU-тесты выполнены. Автоматический GPU smoke перед promotion и checksum verification в установщике ещё нужны."
+  },
+  {
+    "id": "R01",
+    "priority": "P0",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "supported не означает, что источник подтверждает claim",
+    "file": "electron/evidence.ts",
+    "evidence": "supportedStatus принимает любое непустое sourceIdxs/corpusIds/sourceUrls. verifyClaims проверяет ссылки и confidence, не семантическое следование.",
+    "action": "Разделить linked/extracted/verified/contested; разрешать verified только после проверки существования источника, passage и entailment. Финальные выводы должны ссылаться на verified evidence."
+  },
+  {
+    "id": "R02",
+    "priority": "P0",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Цитата может пройти без проверки присутствия в источнике",
+    "file": "electron/evidence.ts",
+    "evidence": "recordEvidence сохраняет произвольный quote; repairEvidenceQuotes пропускает строки с уже заданной цитатой.",
+    "action": "Проверять нормализованное точное совпадение, страницу/абзац/offset и source hash. Автоподобранный passage — кандидат, не подтверждение вывода."
+  },
+  {
+    "id": "R03",
+    "priority": "P0",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Abstract-only может засчитываться как full-text read",
+    "file": "electron/tools.ts",
+    "evidence": "В Europe PMC fallback oa.kind=abstract также вызывает markCorpusItemRead(...,read); gates считают read как полный текст.",
+    "action": "Хранить accessLevel=metadata/abstract/fulltext и проверять его в coverage/report. Нельзя засчитывать длинную аннотацию за прочитанную статью."
+  },
+  {
+    "id": "R04",
+    "priority": "P1",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Порог длины не распознаёт настоящий полный текст",
+    "file": "electron/tools.ts",
+    "evidence": "Direct fetch с достаточным числом символов становится read; это может быть landing page/меню/anti-bot.",
+    "action": "Оценка структуры документа, boilerplate ratio, DOI/title match, sections и extraction confidence. Подозрительное содержимое отправлять на fallback."
+  },
+  {
+    "id": "R05",
+    "priority": "P1",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Contradictions не обрабатываются как самостоятельный результат",
+    "file": "electron/quality-gates.ts",
+    "evidence": "claim_support трактует status!=supported как blocker, включая contested.",
+    "action": "Разрешать честные conflicting findings с двумя источниками и описанием различий методов/популяций. Не заставлять агента превращать противоречие в support ради gate."
+  },
+  {
+    "id": "R06",
+    "priority": "P1",
+    "area": "Доказательства",
+    "status": "Исправлено",
+    "title": "Генератор мог использовать устаревшие gates",
+    "file": "electron/tools.ts",
+    "evidence": "Наличие snapshot проверялось, но latestQualityGateFailure возвращал null для stale snapshot, пропуская генерацию.",
+    "action": "Требовать свежий snapshot до generate_evidence_report; regression проверяет изменение evidence после gates."
+  },
+  {
+    "id": "R07",
+    "priority": "P1",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Свежесть gates не охватывает все входы",
+    "file": "electron/quality-gates.ts",
+    "evidence": "isQualityGateSnapshotFresh сравнивает только corpus и evidence, не plan/report/thresholds.",
+    "action": "Ввести fingerprint всех входов, версии правил и run spec. Gate snapshot должен быть связан с конкретной ревизией report."
+  },
+  {
+    "id": "R08",
+    "priority": "P1",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Проверки формы отчёта подменяют проверку содержания",
+    "file": "electron/quality-gates.ts",
+    "evidence": "final_report_structure считает длину, заголовки, строки таблиц и наличие слов limitations; report_citation_coverage считает evidence quotes, не реальные claims в report.",
+    "action": "Claim extraction из финального отчёта → evidence graph, проверка чисел/единиц/ссылок, unsupported-claim rate и citation entailment. Форматные проверки оставить вспомогательными."
+  },
+  {
+    "id": "R09",
+    "priority": "P1",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Автоматическая отметка плана может не соответствовать источникам claim",
+    "file": "electron/quality-gates.ts",
+    "evidence": "reconcilePlanFromEvidence требует существования assignedRead и числа supported claims по item, но не гарантирует, что claims относятся именно к этому прочитанному источнику.",
+    "action": "Вычислять coverage по join planItem → verified claim → выбранный/read corpus item. Пересчитывать и регрессии, а не только монотонно ставить done."
+  },
+  {
+    "id": "R10",
+    "priority": "P1",
+    "area": "Доказательства",
+    "status": "Нужно внедрить",
+    "title": "Проверка URL смешивает недоступность и отсутствие источника",
+    "file": "electron/url-health.ts",
+    "evidence": "Timeout/403/429 становятся dead; healthCache не имеет TTL.",
+    "action": "Отдельные unavailable/rate_limited/blocked/not_found; Retry-After и TTL. Ссылка жива не означает, что её содержание поддерживает вывод."
+  },
+  {
+    "id": "A01",
+    "priority": "P1",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Runtime разделяет состояние между module globals",
+    "file": "electron/agent.ts",
+    "evidence": "currentBridge, workspace, activeSessionId, cancellation и policy глобальны. Main разрешает только один run; этот инвариант легко нарушить при развитии.",
+    "action": "Объект AgentRunContext, runId/sessionId во всех events и callbacks, отдельный scheduler, запрет реентерабельности на уровне worker."
+  },
+  {
+    "id": "A02",
+    "priority": "P1",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Нет общей отмены для всей работы",
+    "file": "electron/tools.ts",
+    "evidence": "Синхронные subprocess, sleepSync и sync network wrappers блокируют worker; AbortSignal основного stream их не останавливает.",
+    "action": "Передавать общий AbortSignal во все tools и дочерние процессы; async spawn/fetch; завершать дерево процессов и pending approvals."
+  },
+  {
+    "id": "A03",
+    "priority": "P1",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Многие независимые загрузки идут последовательно",
+    "file": "electron/tools.ts",
+    "evidence": "readFullTextBatchTool перебирает selected источники с await по одному; smartSearch также обходит источники последовательно.",
+    "action": "Ограниченный пул 2..4 сетевых запросов, host-aware throttling и shared rate limiter; отдельно сериализовать LLM, чтобы не разрушать KV prefix."
+  },
+  {
+    "id": "A04",
+    "priority": "P1",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Sub-researcher имеет собственный неполный протокол",
+    "file": "electron/sub-researcher.ts",
+    "evidence": "budgetTokens объявлен, но не используется; нет AbortSignal/timeout и общий query schema не отражает все инструменты.",
+    "action": "Общий LLM client/tool registry/budget; вынести поиск в async tools; не увеличивать число LLM slots вслепую."
+  },
+  {
+    "id": "A05",
+    "priority": "P1",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Search recovery может расширять оговорённые пользователем даты",
+    "file": "electron/quality-gates.ts",
+    "evidence": "Инструкция в selected_corpus_minimum предлагает widen/shift/drop strict_date_range при недостатке источников.",
+    "action": "Никогда автоматически не ослаблять явный scope. Дополнительный исторический контекст хранить отдельно и не учитывать в target corpus."
+  },
+  {
+    "id": "A06",
+    "priority": "P1",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Дата 2024–2026 жёстко прописана в checkpoint",
+    "file": "electron/agent.ts",
+    "evidence": "planApproved inject требует search с 2024-2026 date range независимо от пользовательского запроса.",
+    "action": "Брать даты из ResearchRunSpec; relative windows вычислять по пользовательскому часовому поясу и текущей дате."
+  },
+  {
+    "id": "A07",
+    "priority": "P1",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Много prompt nudges вместо единого исполнителя workflow",
+    "file": "electron/agent.ts",
+    "evidence": "forceScreenBacklog, duplicate guards, supervisor directives и state guidance частично дублируют управление стадиями.",
+    "action": "Детерминированные transitions с предусловиями и структурированными tool results. LLM решает содержательные подзадачи; stage scheduler выбирает допустимое действие."
+  },
+  {
+    "id": "A08",
+    "priority": "P2",
+    "area": "Оркестрация",
+    "status": "Нужно внедрить",
+    "title": "Критик и синтез получают усечённый материал",
+    "file": "electron/tools.ts",
+    "evidence": "llmReportSynthesis берёт первые 60 claims и максимум 8000 символов; source summaries также используют короткие выдержки.",
+    "action": "Иерархический синтез по вопросам/claims с отбором passage, проверкой полноты и последующим cross-section review. Не заменять простым увеличением окна."
+  },
+  {
+    "id": "D01",
+    "priority": "P1",
+    "area": "Хранение и поиск",
+    "status": "Нужно внедрить",
+    "title": "JSON/JSONL перезаписываются неатомарно",
+    "file": "electron/agent.ts",
+    "evidence": "saveSession использует writeFileSync и проглатывает ошибки; корпус/план/evidence также имеют отдельные записи.",
+    "action": "Atomic temp+rename, версионирование, контроль ревизий или SQLite transactions. Сбой записи должен стать видимой ошибкой, а не потерей памяти."
+  },
+  {
+    "id": "D02",
+    "priority": "P1",
+    "area": "Хранение и поиск",
+    "status": "Нужно внедрить",
+    "title": "Повторная индексация добавляет дубли и устаревшие chunks",
+    "file": "electron/knowledge-index.ts",
+    "evidence": "indexText вызывает appendChunks без удаления прежних chunks того же docId.",
+    "action": "Upsert по docId + content hash; удалять прежние версии. Привязать vector к embed model/version и tokenizer."
+  },
+  {
+    "id": "D03",
+    "priority": "P2",
+    "area": "Хранение и поиск",
+    "status": "Нужно внедрить",
+    "title": "Каждый retrieval перечитывает и ранжирует весь индекс",
+    "file": "electron/knowledge-index.ts",
+    "evidence": "searchHybrid читает JSONL, пересчитывает BM25 stats, cosine для всех vectors и сортировки.",
+    "action": "Incremental BM25 + vector index/SQLite; reranker, multilingual retrieval и отдельная оценка recall. Хранить source offsets и версию документов."
+  },
+  {
+    "id": "D04",
+    "priority": "P1",
+    "area": "Хранение и поиск",
+    "status": "Нужно внедрить",
+    "title": "Память хранит выводы без обязательной provenance",
+    "file": "electron/memory.ts",
+    "evidence": "Finding не требует source IDs, дат применимости, confidence или версии источника; loadPriorKnowledge берёт последние символы.",
+    "action": "Provenance-bearing memory, query-relevant retrieval, TTL для временных фактов, invalidation при опровержениях. Разделить факты, гипотезы и пожелания пользователя."
+  },
+  {
+    "id": "D05",
+    "priority": "P1",
+    "area": "Хранение и поиск",
+    "status": "Исправлено",
+    "title": "Cache key объединял разные case-sensitive URL",
+    "file": "electron/search-cache.ts",
+    "evidence": "makeKey переводил все строковые параметры в lowercase, включая path/query URL.",
+    "action": "Сохранять регистр строк; нормализацию выполнять по конкретному типу параметра."
+  },
+  {
+    "id": "D06",
+    "priority": "P2",
+    "area": "Хранение и поиск",
+    "status": "Нужно внедрить",
+    "title": "Дисковый search cache растёт без compaction",
+    "file": "electron/search-cache.ts",
+    "evidence": "MAX_ENTRIES ограничивает Map, persist всегда append JSONL.",
+    "action": "Периодическая атомарная compaction, лимит байтов, LRU/TTL и invalidation по fetch parser/schema version."
+  },
+  {
+    "id": "S01",
+    "priority": "P0",
+    "area": "Безопасность",
+    "status": "Исправлено",
+    "title": "Файловая граница допускала соседний каталог с общим префиксом",
+    "file": "electron/tools.ts",
+    "evidence": "assertInWorkspace проверял startsWith(ws), что разрешало workspace-outside; realpath не проверялся.",
+    "action": "Path.relative boundary + realpath существующего родителя; регрессионные проверки sibling и symlink. Это исправляет данный guard, но не заменяет OS sandbox."
+  },
+  {
+    "id": "S02",
+    "priority": "P1",
+    "area": "Безопасность",
+    "status": "Нужно внедрить",
+    "title": "Research-модули имеют свои неполные файловые проверки",
+    "file": "research-paths.ts",
+    "evidence": "resolveResearchDir проверяет lexical path; другие чтения localPath не используют общий realpath guard.",
+    "action": "Единый filesystem capability layer для всех модулей, IPC, parsing/export и download destinations; adversarial tests на symlink/TOCTOU."
+  },
+  {
+    "id": "S03",
+    "priority": "P1",
+    "area": "Безопасность",
+    "status": "Нужно внедрить",
+    "title": "Shell и custom tools не изолированы от ОС",
+    "file": "electron/tools.ts",
+    "evidence": "execSync выполняет shell, regex blacklist не даёт sandbox; customTool подставляет args прямо в командную строку.",
+    "action": "Argv-based command templates, per-tool capabilities и OS sandbox. Сетевой контент не должен приобретать право запускать команды."
+  },
+  {
+    "id": "S04",
+    "priority": "P1",
+    "area": "Безопасность",
+    "status": "Нужно внедрить",
+    "title": "Fetch и screenshot не ограничивают private-network destinations",
+    "file": "electron/url-fetch.ts",
+    "evidence": "Есть произвольные HTTP URL и redirects; не обнаружена общая destination policy для всех redirect hops.",
+    "action": "Политика http/https, localhost/private ranges и редиректов; лимит потоковых байтов до полной загрузки и отмена. Local sources должны разрешаться явно."
+  },
+  {
+    "id": "S05",
+    "priority": "P1",
+    "area": "Безопасность",
+    "status": "Нужно внедрить",
+    "title": "Источник может содержать инструкции для агента",
+    "file": "prompts/system.default.md",
+    "evidence": "Сетевой текст возвращается как tool content; shell/write tools доступны в том же agent loop. Одних prompt инструкций для изоляции недостаточно.",
+    "action": "Метка untrusted provenance, разделение read-only researcher и executor, запрет изменения task policy из источника, red-team fixtures с injected tool calls."
+  },
+  {
+    "id": "U01",
+    "priority": "P1",
+    "area": "Продукт и проверка",
+    "status": "Нужно внедрить",
+    "title": "Events не привязаны к run/session",
+    "file": "electron/types.ts",
+    "evidence": "AgentEvent не имеет runId/sessionId; useAgent обновляет текущий assistantRef по общему event stream.",
+    "action": "Идентификаторы в каждом событии, отбрасывание устаревших событий при переключении сессии, тесты cancel/switch/restart."
+  },
+  {
+    "id": "U02",
+    "priority": "P2",
+    "area": "Продукт и проверка",
+    "status": "Нужно внедрить",
+    "title": "Экспорт теряет часть структуры отчёта",
+    "file": "electron/export-report.ts",
+    "evidence": "Самописный Markdown→HTML не разбирает GFM-таблицы, а DOCX строится из простых paragraphs.",
+    "action": "Общий Markdown AST для UI/PDF/DOCX с tables, links, citations, math; визуальные regression fixtures."
+  },
+  {
+    "id": "U03",
+    "priority": "P1",
+    "area": "Продукт и проверка",
+    "status": "Частично исправлено",
+    "title": "Release pipeline не запускал unit tests",
+    "file": ".github/workflows/release.yml",
+    "evidence": "Workflow собирал и публиковал пакеты после npm ci без npm test.",
+    "action": "Добавлен npm test во все три platform build jobs. Ещё нужны PR CI, installed-app smoke tests и тесты реального GPU backend."
+  },
+  {
+    "id": "U04",
+    "priority": "P1",
+    "area": "Продукт и проверка",
+    "status": "Нужно внедрить",
+    "title": "Нет eval-набора исследовательской достоверности",
+    "file": "tests/",
+    "evidence": "Большинство тестов проверяет чистую логику; live intake skipped без сервера. Нет измеренного citation entailment, factuality, recall и task success.",
+    "action": "Фиксированный multilingual набор scientific/web/reproducibility задач с эталонными passages. Отчёт по quality/time/VRAM на каждой комбинации model/build/quant."
+  },
+  {
+    "id": "U05",
+    "priority": "P2",
+    "area": "Продукт и проверка",
+    "status": "Нужно внедрить",
+    "title": "Idea Scout выдаёт ручные оценки как численные рейтинги",
+    "file": "electron/idea-scout.ts",
+    "evidence": "novelty=85-i*6, feasibility=80-i*4, impact=75-i*3; это формулы по позиции, не анализ новизны.",
+    "action": "Явно показывать heuristic status либо оценивать по рубрике с источниками, novelty search и confidence; не выдавать число за измерение."
+  },
+  {
+    "id": "U06",
+    "priority": "P2",
+    "area": "Продукт и проверка",
+    "status": "Нужно внедрить",
+    "title": "Крупные модули и устаревшая карта затрудняют развитие",
+    "file": "docs/PROJECT_MAP.md",
+    "evidence": "agent.ts ~4200 строк, tools.ts ~4800; карта говорит о ~2800 строках agent и 49 tools, текущие declarations больше.",
+    "action": "Разделить llm client, context manager, scheduler, tool registry и connectors; генерировать inventory из registry. Добавить контрактные тесты IPC/tool schemas."
+  }
+]

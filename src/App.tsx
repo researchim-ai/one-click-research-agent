@@ -1,3 +1,7 @@
+import { ProjectSettings } from './components/ProjectSettings'
+import { TaskDashboard } from './components/TaskDashboard'
+import { TaskStrip } from './components/TaskStrip'
+import { useAgentTask } from './hooks/useAgentTask'
 import { useAgent } from './hooks/useAgent'
 import { useEditor } from './hooks/useEditor'
 import { useResizable } from './hooks/useResizable'
@@ -29,6 +33,9 @@ import { makeResearchRunDirFromTopic } from '../research-slug'
 import { normalizeAllowedSearchTools, searchSourceLabel } from '../search-sources'
 
 export function App() {
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
+  const [taskOverview, setTaskOverview] = useState(false)
+  const [composeRequest, setComposeRequest] = useState<{ id: number; text?: string; scope: string; target?: 'approval' }>()
   const {
     messages, busy, status, downloadProgress, buildStatus,
     workspace, setWorkspace, contextUsage, tokensPerSecond, autoOpenFile,
@@ -36,8 +43,9 @@ export function App() {
     sendMessage, startResearchRun, resetChat, pollStatus, respondApproval, cancel,
     queuedMessages, removeQueuedMessage,
     sessions, activeSessionId,
-    newSession, switchToSession, removeSession,
+    newSession, switchToSession, removeSession, runningProjects, openRunningProject,
   } = useAgent()
+  const awaitingApproval = messages.some(m => m.toolCalls?.some(t => t.approvalStatus === 'pending'))
 
   const {
     openFiles, activeFile, activeFilePath,
@@ -47,13 +55,18 @@ export function App() {
   const [setupDone, setSetupDone] = useState(false)
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [codeRefs, setCodeRefs] = useState<CodeReference[]>([])
+  const codeRefScope = useRef('')
+  const scope = JSON.stringify([workspace, activeSessionId])
+  const visibleCodeRefs = codeRefScope.current === scope ? codeRefs : []
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<string | undefined>(undefined)
   const [newResearchOpen, setNewResearchOpen] = useState(false)
   const [newResearchSeq, setNewResearchSeq] = useState(0)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [runActivityOpen, setRunActivityOpen] = useState(false)
-  const runActivity = useRunActivity()
+  const runActivity = useRunActivity(activeSessionId, workspace)
+  const taskState = useAgentTask(workspace, activeSessionId)
+  const activeResearchDir = taskState.task?.protocol === 'general' ? null : sessions.find(s => s.id === activeSessionId)?.researchOutputDir ?? null
   const [diffView, setDiffView] = useState<{ filePath: string; original: string; modified: string } | null>(null)
   const [externalLinksEnabled, setExternalLinksEnabled] = useState(true)
   const [appLanguage, setAppLanguage] = useState<'ru' | 'en'>('ru')
@@ -282,12 +295,15 @@ export function App() {
   }, [buildResearchPrompt, presetForResearch, startResearchRun, closeAll])
 
   const addCodeRef = useCallback((ref: CodeReference) => {
+    const sameScope = codeRefScope.current === scope
+    codeRefScope.current = scope
     setCodeRefs((prev) => {
+      if (!sameScope) return [ref]
       const key = `${ref.filePath}:${ref.startLine}:${ref.endLine}`
       if (prev.some((r) => `${r.filePath}:${r.startLine}:${r.endLine}` === key)) return prev
       return [...prev, ref]
     })
-  }, [])
+  }, [scope])
 
   const removeCodeRef = useCallback((index: number) => {
     setCodeRefs((prev) => prev.filter((_, i) => i !== index))
@@ -310,6 +326,12 @@ export function App() {
     collapsedSize: 40,
     collapseThreshold: 180,
   })
+
+  const focusConversation = useCallback((text?: string, target?: 'approval') => {
+    chat.setCollapsed(false)
+    setComposeRequest(previous => ({ id: (previous?.id ?? 0) + 1, text, scope, target }))
+  }, [scope, chat.setCollapsed])
+  useEffect(() => { setTaskOverview(false) }, [scope])
 
   const onBottomDragStart = useCallback(() => {
     setTerminalOpen(true)
@@ -339,6 +361,8 @@ export function App() {
 
   const serverOnline = status?.serverRunning === true && status?.serverHealth?.status === 'ok'
   const showSetup = !setupDone && !serverOnline
+  // Setup is a launch flow, not an overlay for every idle unload/restart.
+  useEffect(() => { if (serverOnline) setSetupDone(true) }, [serverOnline])
 
   const handleSetupComplete = () => {
     setSetupDone(true)
@@ -378,6 +402,7 @@ export function App() {
   }
 
   const showTerminal = terminalOpen && !bottomPanel.collapsed
+  const showResultPanel = Boolean(taskOverview || activeFile || diffView || activeResearchDir || showTerminal)
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -414,6 +439,9 @@ export function App() {
     if (!window.api?.onMenuAction) return
     const unsub = window.api.onMenuAction((action, payload) => {
       switch (action) {
+        case 'cancel-agent':
+          void cancel()
+          break
         case 'open-recent':
           if (typeof payload === 'string' && payload.trim()) {
             setWorkspace(payload.trim())
@@ -530,8 +558,8 @@ export function App() {
                 : 'Generation mode: Instruct. Click to switch to Thinking. Switching reloads the model (~30–60s). Qwen3.8 sampling: temp 0.7 · top_p 0.80 · top_k 20 · presence 0.5')}
           >
             {generationMode === 'thinking'
-              ? (<><span aria-hidden>🧠</span>Thinking</>)
-              : (<><span aria-hidden>⚡</span>Instruct</>)}
+              ? (<><span aria-hidden>🧠</span>{appLanguage === 'ru' ? 'С рассуждением' : 'Thinking'}</>)
+              : (<><span aria-hidden>⚡</span>{appLanguage === 'ru' ? 'Быстрый ответ' : 'Instruct'}</>)}
           </button>
           <button
             onClick={openNewResearch}
@@ -540,7 +568,7 @@ export function App() {
             style={{ WebkitAppRegion: 'no-drag' } as any}
             title={appLanguage === 'ru' ? 'Начать управляемое исследование' : 'Start managed research'}
           >
-            {appLanguage === 'ru' ? 'New Research' : 'New Research'}
+            {appLanguage === 'ru' ? 'Исследование' : 'New Research'}
           </button>
           <button
             onClick={() => setLibraryOpen(true)}
@@ -647,8 +675,12 @@ export function App() {
         </div>
       )}
 
+      {!showSetup && <TaskStrip task={taskState.task} error={taskState.error} busy={busy} language={appLanguage}
+        awaitingApproval={awaitingApproval}
+        onDetails={() => setTaskOverview(v => !v)} onChat={() => focusConversation(undefined, awaitingApproval ? 'approval' : undefined)} onCancel={cancel} />}
       <div className="flex flex-1 overflow-hidden">
         {/* File tree sidebar */}
+        {!showSetup && <>
         {sidebar.collapsed ? (
           <button
             onClick={() => sidebar.setCollapsed(false)}
@@ -676,6 +708,7 @@ export function App() {
         )}
 
         <div className="resize-handle" onMouseDown={sidebar.onMouseDown} />
+        </>}
 
         {showSetup ? (
           <main className="flex-1 flex flex-col overflow-hidden">
@@ -691,10 +724,10 @@ export function App() {
         ) : (
           <>
             {/* Center: editor + bottom terminal */}
-            <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+            <div className={showResultPanel ? 'flex-1 flex flex-col overflow-hidden min-w-0' : 'hidden'}>
               {/* Editor */}
               <div className="flex-1 flex flex-col overflow-hidden bg-[#0d1117]">
-                {diffView ? (
+                {taskOverview ? <TaskDashboard task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} onSend={sendMessage} onResearch={openNewResearch} workspace={workspace} onOpenFile={path => { setTaskOverview(false); openFile(path) }} onCompose={focusConversation} /> : diffView ? (
                   <DiffViewer
                     filePath={diffView.filePath}
                     original={diffView.original}
@@ -745,9 +778,10 @@ export function App() {
                         onBreadcrumbClick={(dirPath) => setBreadcrumbExpandTo(dirPath)}
                         appLanguage={appLanguage}
                       />
-                    ) : (
+                    ) : activeResearchDir ? (
                       <ResearchDashboard
                         workspace={workspace}
+                        outputDir={activeResearchDir}
                         appLanguage={appLanguage}
                         onNewResearch={openNewResearch}
                         onOpenReport={openFile}
@@ -756,7 +790,7 @@ export function App() {
                           setSettingsOpen(true)
                         }}
                       />
-                    )}
+                    ) : <TaskDashboard task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} onSend={sendMessage} onResearch={openNewResearch} workspace={workspace} onOpenFile={openFile} onCompose={focusConversation} />}
                   </>
                 )}
               </div>
@@ -787,10 +821,10 @@ export function App() {
               )}
             </div>
 
-            <div className="resize-handle" onMouseDown={chat.onMouseDown} />
+            {showResultPanel && <div className="resize-handle" onMouseDown={chat.onMouseDown} />}
 
             {/* Chat panel */}
-            {chat.collapsed ? (
+            {chat.collapsed && showResultPanel ? (
               <button
                 onClick={() => chat.setCollapsed(false)}
                 className="w-10 bg-[#0d1117] border-l border-zinc-800/60 flex flex-col items-center pt-3 gap-2 shrink-0 cursor-pointer hover:bg-zinc-900/50 transition-colors"
@@ -801,28 +835,35 @@ export function App() {
               </button>
             ) : (
               <div
-                style={{ width: chat.size }}
-                className="border-l border-zinc-800/60 flex flex-col shrink-0 overflow-hidden panel-contain"
+                style={showResultPanel ? { width: chat.size, maxWidth: '60%' } : undefined}
+                className={`border-l border-zinc-800/60 flex min-w-0 flex-col overflow-hidden panel-contain ${showResultPanel ? 'shrink-0' : 'flex-1'}`}
               >
+                {runningProjects.length > 0 && <div className="flex flex-wrap gap-2 border-b border-zinc-800 p-2 text-xs text-zinc-400"><span>{appLanguage === 'ru' ? 'Проекты в работе:' : 'Running projects:'}</span>{runningProjects.map(run => <button key={run.workspace + run.sessionId} title={run.workspace} className="max-w-40 truncate text-blue-300" onClick={() => void openRunningProject(run)}>● {run.workspace.split(/[/\\]/).filter(Boolean).pop()}{run.needsApproval ? (appLanguage === 'ru' ? ' · нужно одобрение' : ' · approval needed') : ''}</button>)}</div>}
+                {workspace && <button className="border-b border-zinc-800 px-3 py-1 text-left text-xs text-zinc-400 hover:text-zinc-200" onClick={() => setProjectSettingsOpen(true)}>{appLanguage === 'ru' ? 'Правила и проверки проекта…' : 'Project instructions and checks…'}</button>}
+                {projectSettingsOpen && <ProjectSettings key={workspace} workspace={workspace} language={appLanguage} onClose={() => setProjectSettingsOpen(false)} />}
                 <SessionTabs
                   sessions={sessions}
                   activeSessionId={activeSessionId}
-                  busy={busy}
+                  busy={false}
+                  runningSessionIds={runningProjects.filter(r => r.workspace === workspace).map(r => r.sessionId)}
                   onNew={newSession}
                   onNewResearch={openNewResearch}
                   onSwitch={switchToSession}
                   onDelete={removeSession}
                   appLanguage={appLanguage}
-                  onCollapse={() => chat.setCollapsed(true)}
+                  onCollapse={showResultPanel ? () => chat.setCollapsed(true) : undefined}
                 />
                 <Chat
+                  key={scope}
+                  composeRequest={composeRequest?.scope === scope ? composeRequest : undefined}
+                  sessionId={activeSessionId}
                   messages={messages}
                   busy={busy}
                   workspace={workspace}
                   onSend={sendMessage}
                   onCancel={cancel}
                   onApproval={(id, approved) => respondApproval(id, approved)}
-                  codeRefs={codeRefs}
+                  codeRefs={visibleCodeRefs}
                   onRemoveCodeRef={removeCodeRef}
                   contextUsage={contextUsage}
                   agentActivity={agentActivity}
@@ -836,11 +877,11 @@ export function App() {
                   queuedMessages={queuedMessages}
                   onRemoveQueued={removeQueuedMessage}
                 />
-                <ResearchArtifacts
+                {activeResearchDir && <ResearchArtifacts
                   workspace={workspace}
                   appLanguage={appLanguage}
                   onOpenFile={openFile}
-                />
+                />}
                 <SourcesPanel
                   sessionId={activeSessionId}
                   workspace={workspace}
@@ -856,9 +897,9 @@ export function App() {
       </div>
 
       {/* Status bar */}
-      <div className="flex items-center shrink-0">
+      {!showSetup && <div className="flex items-center shrink-0">
         <div className="flex-1">
-          <StatusBar status={status} tokensPerSecond={tokensPerSecond} />
+          <StatusBar appLanguage={appLanguage} status={status} tokensPerSecond={tokensPerSecond} />
         </div>
         {!showSetup && (
           <button
@@ -874,7 +915,7 @@ export function App() {
             {appLanguage === 'ru' ? 'Терминал' : 'Terminal'}
           </button>
         )}
-      </div>
+      </div>}
     </div>
   )
 }

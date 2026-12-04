@@ -7,10 +7,9 @@
  * visible content empty. This module recovers both shapes.
  *
  * Policy (enforced by the caller in agent.ts, not here): visible tool-call markup is
- * always recovered; reasoning-channel markup is recovered only as a bounded fallback —
- * the caller takes the single LAST call (the model's final decision, not speculative
- * intermediate ones) and relies on the loop guard to short-circuit repeats. This
- * function itself just parses; it returns every match in document order.
+ * recovered; reasoning-channel markup is a bounded fallback managed by the caller.
+ * This function parses committed shapes in document order and never interprets
+ * tool-shaped JSON inside another call's XML/JSON arguments as a separate action.
  */
 
 export interface ParsedToolCall {
@@ -34,32 +33,62 @@ export function coerceRecoveredToolValue(value: string): any {
  *  1. XML:  <tool_call><function=NAME><parameter=KEY>VALUE</parameter>...</function></tool_call>
  *  2. JSON: {"name": "tool_name", "arguments": {...}}
  */
-export function extractTextToolCalls(content: string): ParsedToolCall[] {
-  const results: ParsedToolCall[] = []
-  if (!content) return results
+export function extractTextToolCalls(content: string,
+  parameterType?: (tool: string, parameter: string) => string | undefined): ParsedToolCall[] {
+  const results: { offset: number; end: number; call: ParsedToolCall }[] = []
+  const xmlRanges: { start: number; end: number }[] = []
+  if (!content) return []
 
   const xmlPattern = /<tool_call>\s*<function=(\w+)>([\s\S]*?)<\/function>\s*<\/tool_call>/g
   let match: RegExpExecArray | null
   while ((match = xmlPattern.exec(content)) !== null) {
     const name = match[1]
     const body = match[2]
-    const args: Record<string, any> = {}
+    const args: Record<string, any> = Object.create(null)
     const paramRe = /<parameter=(\w+)>\s*([\s\S]*?)\s*<\/parameter>/g
     let pm: RegExpExecArray | null
     while ((pm = paramRe.exec(body)) !== null) {
-      args[pm[1]] = coerceRecoveredToolValue(pm[2].trim())
+      const value = pm[2].trim()
+      // XML has no JSON scalar types. Respect the tool schema so paths/IDs/content
+      // such as "0012", "true" or JSON document text remain strings.
+      args[pm[1]] = parameterType?.(name, pm[1]) === 'string' ? value : coerceRecoveredToolValue(value)
     }
-    if (name) results.push({ name, args })
+    if (name) {
+      results.push({ offset: match.index, end: xmlPattern.lastIndex, call: { name, args } })
+      xmlRanges.push({ start: match.index, end: xmlPattern.lastIndex })
+    }
   }
 
-  const jsonPattern = /\{\s*"name"\s*:\s*"(\w+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}/g
-  while ((match = jsonPattern.exec(content)) !== null) {
+  // A regex cannot balance nested arguments or distinguish braces inside strings.
+  const jsonStart = /\{(?=\s*"(?:name|arguments)"\s*:)/g
+  while ((match = jsonStart.exec(content)) !== null) {
+    const start = match.index
+    const xml = xmlRanges.find(range => start >= range.start && start < range.end)
+    if (xml) { jsonStart.lastIndex = xml.end; continue }
+    let depth = 0, quoted = false, escaped = false, end = -1
+    for (let i = start; i < content.length; i++) {
+      const ch = content[i]
+      if (quoted) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') quoted = false
+      } else if (ch === '"') quoted = true
+      else if (ch === '{') depth++
+      else if (ch === '}' && --depth === 0) { end = i + 1; break }
+    }
+    if (end < 0) continue
+    jsonStart.lastIndex = end
     try {
-      const name = match[1]
-      const args = JSON.parse(match[2])
-      if (name && typeof args === 'object') results.push({ name, args })
-    } catch {}
+      const value = JSON.parse(content.slice(start, end))
+      if (typeof value.name === 'string' && value.name && value.arguments && typeof value.arguments === 'object' && !Array.isArray(value.arguments)) {
+        results.push({ offset: start, end, call: { name: value.name, args: value.arguments } })
+      }
+    } catch { /* malformed candidates are not executable */ }
   }
-
-  return results
+  let coveredUntil = -1
+  return results.sort((a, b) => a.offset - b.offset).filter(result => {
+    if (result.offset < coveredUntil) return false
+    coveredUntil = result.end
+    return true
+  }).map(result => result.call)
 }

@@ -667,6 +667,18 @@ function outsideRequestedWindow(entry: CorpusEntry, opts: CorpusScreenOptions): 
   return false
 }
 
+/** Recheck actual source dates rather than trusting a model-written screening reason. */
+export function violatesStrictCorpusDateWindow(entry: CorpusEntry, opts: Partial<CorpusScreenOptions>): boolean {
+  if (!opts.strictDateRange) return false
+  const bounds = { question: '', ...opts,
+    yearFrom: opts.yearFrom ?? (opts.fromDate ? Number(opts.fromDate.slice(0, 4)) : undefined),
+    yearTo: opts.yearTo ?? (opts.toDate ? Number(opts.toDate.slice(0, 4)) : undefined),
+  }
+  return outsideRequestedWindow(entry, bounds)
+    || (hasDayWindow(bounds) && !entryIsoDate(entry))
+    || Boolean((bounds.yearFrom || bounds.yearTo) && !entry.year && !entryIsoDate(entry))
+}
+
 /** Publisher hosts whose landing pages are typically paywalled AND often carry no clean
  * date — for the science pipeline we prefer open, dated indexes (arXiv/OpenAlex/…). */
 const CLOSED_PUBLISHER_RE = /(?:springer|sciencedirect|elsevier|ieeexplore|ieee\.org|dl\.acm\.org|onlinelibrary\.wiley|tandfonline|jstor|sagepub|cambridge\.org|academic\.oup|oup\.com|researchgate|annualreviews)/i

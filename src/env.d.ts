@@ -33,9 +33,12 @@ interface ElectronAPI {
   updateLlama(): Promise<{ previousTag: string | null; tag: string | null; updated: boolean; restarted: boolean; wasRunning: boolean }>
   startServer(): Promise<void>
   stopServer(): Promise<void>
-  sendMessage(msg: string, workspace: string): Promise<string>
+  sendMessage(msg: string, workspace: string, sessionId?: string, requestId?: string): Promise<string>
+  getProjectSettings(workspace: string): Promise<{ instructionFile: string; instructions: string; settings: string }>
+  saveProjectSettings(workspace: string, instructions: string, settings: string): Promise<{ instructionFile: string; instructions: string; settings: string }>
   resetAgent(workspace: string): Promise<void>
-  cancelAgent(): Promise<void>
+  cancelAgent(workspace: string, sessionId: string): Promise<void>
+  listAgentRuns(): Promise<import('../electron/types').DesktopRunSnapshot[]>
   setWorkspace(ws: string): Promise<void>
   getRecentWorkspaces(): Promise<string[]>
   pickDirectory(): Promise<string | null>
@@ -44,6 +47,7 @@ interface ElectronAPI {
   getGitNumstat(workspace: string): Promise<import('../electron/git').GitNumstatEntry[]>
   getGitFileAtHead(workspace: string, relativePath: string): Promise<string | null>
   readFileContent(filePath: string): Promise<{ content: string; size: number; lines: number }>
+  prepareChatAttachments(workspace: string, paths: string[]): Promise<import('../electron/chat-attachments').ChatAttachmentResult[]>
   readFileDataUrl(filePath: string): Promise<{ dataUrl: string | null; size: number; mime: string; tooLarge: boolean }>
   openPath(targetPath: string): Promise<string>
   writeFile(filePath: string, content: string): Promise<void>
@@ -87,10 +91,15 @@ interface ElectronAPI {
   openInTerminalPath(dirPath: string): Promise<string>
 
   // Research features
-  getSessionSources(sessionId: string): Promise<any[]>
+  getSessionSources(workspace: string, sessionId: string): Promise<import('../electron/sources').Source[]>
+  enqueueAgentInput(workspace: string, sessionId: string, text: string, mode: 'steer' | 'followup', id: string): Promise<string>
+  getAgentTask(workspace: string, sessionId: string): Promise<import('../electron/task-state').AgentTask | null>
+  getAgentRecovery(workspace: string, sessionId: string): Promise<{ active: { id: string; recovering: boolean; actions: import('../electron/durable-run').JournalAction[] } | null; inbox: import('../electron/durable-run').InboxMessage[]; acceptedInputIds: string[]; canReview: boolean }>
+  resolveAgentAction(workspace: string, sessionId: string, id: string, status: 'completed' | 'not_executed', explanation: string): Promise<void>
+  removeAgentInput(workspace: string, sessionId: string, id: string): Promise<void>
   getResearchPlan(workspace: string): Promise<{ items: { text: string; done: boolean; line: number }[]; progress: { total: number; done: number; pct: number } }>
   getResearchProfiles(): Promise<import('../research-profiles').ResearchProfile[]>
-  getResearchDashboard(workspace: string): Promise<{
+  getResearchDashboard(workspace: string, outputDir?: string): Promise<{
     profile: import('../research-profiles').ResearchProfile
     run: {
       outputDir: string

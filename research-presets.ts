@@ -22,16 +22,16 @@ export const DEFAULT_PRESET_ID: ResearchPresetId = 'universal'
 export const RESEARCH_PRESETS: ResearchPresetDefinition[] = [
   {
     id: 'universal',
-    label: 'Universal Research',
-    summary: 'Универсальный исследовательский агент для тем, документов, файлов, репозиториев и открытых вопросов.',
+    label: 'Universal Agent',
+    summary: 'Универсальный агент для задач, файлов, данных, проектов и исследований.',
     examples: [
       'Изучи тему и собери краткий research brief',
       'Сравни несколько источников и выдели противоречия',
       'Проанализируй локальные файлы и подготовь выводы',
     ],
-    promptAddon: `## Active preset: Universal Research
+    promptAddon: `## Active preset: Universal Agent
 
-You are operating in the default universal research mode.
+Solve the user task with the appropriate tools and verify the outcome. Research is an optional capability; use its protocol when the task needs it. For multi-step general tasks track work with update_task and verify_task.
 
 Priorities:
 - clarify the user goal;
@@ -46,7 +46,7 @@ When a SearXNG backend is configured:
 - when unsure which engine fits best, call \`smart_search\` and let the query router pick the right backends.
 
 Context-aware tools available to you:
-- \`plan_research\` — create a structured checklist in \`.research/plan.md\` and then call \`update_plan_status\` as items are completed.
+- For a research task, \`plan_research\` — create a structured checklist in \`.research/plan.md\` and then call \`update_plan_status\` as items are completed.
 - \`fetch_url\` — fetch any URL and convert to clean markdown (with automatic arXiv / PDF handling).
 - \`parse_document\` — read PDF/DOCX files the user attaches.
 - \`verify_sources\` — check that all cited URLs are still live (Wayback fallback when needed).
@@ -86,7 +86,7 @@ tools, and the report rules — follow them. This preset adds the research minds
   \`search_semantic_scholar\` (citation-aware), \`search_pubmed\` (biomedical),
   \`search_huggingface_papers\` (ML), \`search_web\` (docs/repos/benchmarks).
 - Use \`fetch_url\`, \`download_arxiv_html\`, \`parse_document\` to obtain full text of the most relevant sources.
-- For independent branches you may run up to 3 \`spawn_sub_researcher\` in parallel.
+- Use \`spawn_sub_researcher\` for focused discovery leads when the live workflow allows it. Do not equate independent network searches with parallel inference on the same local model.
 
 ### Reason about evidence
 - Aggregate across sub-questions: common themes, contradictions, consensus vs. minority view vs. speculation.

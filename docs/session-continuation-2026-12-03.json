@@ -1,0 +1,106 @@
+{
+  "date": "2026-12-03",
+  "tests": {
+    "passed": 455,
+    "skipped": 3,
+    "newCases": 13,
+    "node20SelectedPassed": 94,
+    "nodeVersion": "20.19.1",
+    "productionBuild": "passed",
+    "headlessBuild": "passed",
+    "diffCheck": "passed"
+  },
+  "liveCase": "production-source-session-resume",
+  "liveRuns": [
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/source-session-resume/results.json",
+      "status": "failed",
+      "passed": null,
+      "engineBundleSha256": "6d83dd3d8bc63f797b66d689d4ad15aed0a6f4113ef2b220322de5a99bb74a19",
+      "ctx": 32768,
+      "stages": {
+        "source-first": {
+          "status": "iteration_limit",
+          "elapsedMs": 33164,
+          "taskStatus": "iteration_limit"
+        }
+      }
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/source-session-resume-fixed/results.json",
+      "status": "failed",
+      "passed": null,
+      "engineBundleSha256": "b037d695ce653d36a432b16604e726a14e0ae87a83b3674d626c9544a9bd524b",
+      "ctx": 32768,
+      "stages": {
+        "source-first": {
+          "status": "completed",
+          "elapsedMs": 15503,
+          "taskStatus": "completed"
+        },
+        "source-resumed": {
+          "status": "failed",
+          "elapsedMs": 17005,
+          "taskStatus": "failed"
+        }
+      }
+    },
+    {
+      "rawResults": ".research/engine-validation/2026-12-03/source-session-resume-final/results.json",
+      "status": "passed",
+      "passed": true,
+      "engineBundleSha256": "2f4b0f2b76a4ce75f04eb66622ccc459dd41c84ab29791f544aa7fde7293c1ef",
+      "ctx": 32768,
+      "stages": {
+        "source-first": {
+          "status": "completed",
+          "elapsedMs": 17662,
+          "taskStatus": "completed"
+        },
+        "source-resumed": {
+          "status": "completed",
+          "elapsedMs": 14650,
+          "taskStatus": "completed"
+        }
+      }
+    }
+  ],
+  "liveScope": "Controlled source fixture, real model/server/GPU and two production headless CLI processes; no live external-provider assertion",
+  "logs": ".research/engine-validation/2026-12-03/session-continuation-validation",
+  "remaining": [
+    "Cancellation of synchronous command process trees",
+    "Nested folder-scoped AGENTS.md",
+    "Mandatory command-result gates",
+    "Independent broad agent quality benchmark"
+  ],
+  "limits": [
+    "Linux locally; no native Windows/macOS run",
+    "UI exercised through React DOM, not packaged Electron e2e",
+    "Historical unsaved sources cannot be recovered automatically",
+    "Pending approvals survive renderer reload while main/worker remain alive; no persisted approval grant"
+  ],
+  "sourceSha256": {
+    "electron/sources.ts": "b9b4d12066198d7d2a29b493b0de56b40a129dfd8870684ddf446d927000681f",
+    "electron/agent.ts": "2ae62128a475af250fc02863ff054c18e93b4885098fbd5207f71e67cd027086",
+    "electron/main.ts": "9bffa84f755f4ed506b6dfe8bb951536e9737fa944e430b1e530b68044a3a5d8",
+    "electron/desktop-agent-worker.ts": "3666a582be2e579a287d04cb749046ffe8dabb9a369361478aa934cc997b0a8a",
+    "electron/preload.ts": "ed58078a34bcb1d29e169f3ae0d70c44617dce4673a1a985d4f70b4c72f71aea",
+    "electron/types.ts": "562e718e756c373837aa946251048eed83cd64356fd5facf807f68a7ca79cdd1",
+    "electron/task-state.ts": "2dcccde902bcc487a12840b181dd825b34051b99c7237eca6c8e69058b65598b",
+    "electron/task-language.ts": "486d4a610e7acb3cef2206752f0a7e2e25c9bed393b60306a3b2c1f7e081ad27",
+    "src/hooks/useAgent.ts": "9d1997791cf5f20eebe0acf06972ba243322778baf81cbf9e0821222d165be4c",
+    "src/utils/agent-chat-state.ts": "b0ab3116f53902ba2f20cf30580b5e82890f1b17561327fd9bad5809585bc08d",
+    "src/components/SourcesPanel.tsx": "75794f36e19e9440c6d50820f61e4c5540c5f22b9cec63138c7745768d8fa74b",
+    "src/env.d.ts": "b254d0ca321b2f2c15128813f56957a63234224a2954422456d2d3bca7ac6e9b",
+    "scripts/eval-engine.mjs": "6c4f4535b5babc8bb4137800a8ea166635957a323bd1b5af2a34590bba9e3d0a",
+    "package.json": "a2881cc5be904c26b96cdcca2a70dc6bb9e52843d7676bbc191c5072a0f4860b",
+    "tests/agent-runtime.test.ts": "e44e3a92eb6c111a23a4f66ffef5a494952b9d1cb90429b64b7cb333516494a6",
+    "tests/agent-chat-state.test.ts": "6ebb243b46b1270637abc0c1093d387486b312cc08cce86fc80737560a74c60c",
+    "tests/multi-project-ui.test.ts": "309cf7fa745c7ef49c8cd19f18ceba1afc9e08d5de99af960ea2b93ace71a17e",
+    "tests/desktop-project-workers.test.ts": "a1fe4aa3c0bbde64801c976aea73b067e565cae13d708af32a65019d38098ca6",
+    "tests/source-snapshot.test.ts": "a266773d0a6b9a0ce3ecd7573ba2b8dbe566ec85b75f1b9c01e1e5ab84e31ef7",
+    "tests/sources-panel.test.ts": "ae3e9ce805fae8ea9f6dec5b23bc0c6087d7933415e1f185cd1929da372fd132",
+    "tests/task-state.test.ts": "5cf73eb41aec77262742772e79b8ad77b9d9507b0c05557cce31552cc9b204fe",
+    "tests/task-language.test.ts": "be69fab4067550fb678df8cc1724dc809d78547891258cd65e579f3276453bb1"
+  }
+}

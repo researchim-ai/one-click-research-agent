@@ -1,6 +1,6 @@
 {
   "name": "one-click-research-agent",
-  "version": "0.1.4",
+  "version": "0.1.8",
   "description": "Fully local research agent powered by open-source models via llama.cpp",
   "author": {
     "name": "researchim-ai",
@@ -25,7 +25,12 @@
     "package:linux": "npm run build && electron-builder --linux",
     "package:mac": "npm run build && electron-builder --mac",
     "package:win": "npm run build && electron-builder --win",
-    "package:all": "npm run build && electron-builder --linux --mac --win"
+    "package:all": "npm run build && electron-builder --linux --mac --win",
+    "engine": "node scripts/engine.mjs",
+    "build:engine": "node scripts/build-headless.mjs",
+    "eval:engine": "node scripts/eval-engine.mjs",
+    "eval:summary": "node scripts/summarize-engine-evals.mjs",
+    "test:engine": "vitest run tests/headless-engine.test.ts tests/inference-client.test.ts tests/inference.test.ts tests/llm-endpoint.test.ts tests/gpu-safety.test.ts tests/server-safety.test.ts tests/eval-safety.test.ts tests/llama-install.test.ts tests/critic-headless.test.ts tests/engine-summary.test.ts tests/agent-runtime.test.ts tests/tool-registry.test.ts tests/atomic-file.test.ts tests/durable-run.test.ts tests/worker-inbox.test.ts tests/research-integrity.test.ts tests/workspace-identity.test.ts tests/tool-loadouts.test.ts tests/context-projection.test.ts tests/context-summary.test.ts tests/task-state.test.ts tests/task-language.test.ts tests/project-contract.test.ts tests/desktop-project-workers.test.ts tests/agent-chat-state.test.ts tests/multi-project-ui.test.ts tests/file-search.test.ts tests/source-snapshot.test.ts tests/sources-panel.test.ts tests/command-runner.test.ts"
   },
   "dependencies": {
     "@monaco-editor/loader": "^1.7.0",
@@ -33,6 +38,7 @@
     "@mozilla/readability": "^0.6.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "ajv": "6.14.0",
     "docx": "^9.6.1",
     "highlight.js": "^11.11.1",
     "jsdom": "^29.0.2",
@@ -57,6 +63,7 @@
     "@vitest/coverage-v8": "^4.1.8",
     "electron": "^34.0.0",
     "electron-builder": "^25.0.0",
+    "esbuild": "^0.25.12",
     "tailwindcss": "^4.0.0",
     "vite": "^6.0.0",
     "vite-plugin-electron": "^0.28.0",

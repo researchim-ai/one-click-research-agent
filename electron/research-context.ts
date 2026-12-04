@@ -14,7 +14,7 @@ import * as path from 'path'
 import { corpusStats, loadCorpus } from './corpus'
 import { evidenceStats, loadEvidence } from './evidence'
 import { parsePlan, planProgress, type PlanItem } from './planner'
-import { latestQualityGateFailure, readQualityGateSnapshot } from './quality-gates'
+import { latestQualityGateFailure, readQualityGateSnapshot, isResearchReportReady } from './quality-gates'
 import {
   extractResearchOutputDirFromMessages,
   extractResearchOutputDirFromText,
@@ -200,7 +200,7 @@ function recommendNextSteps(
   if (onlyReportStructureFailed) {
     steps.push('Regenerate report.md with generate_evidence_report; data gates are ready but final_report_structure failed.')
   } else if (blockers) {
-    if (/quote|citation|цит/i.test(blockers)) {
+    if (/quot(?:e|ation)|citation|цит/i.test(blockers)) {
       steps.push('Repair missing evidence quotes/citation coverage with repair_evidence_quotes, then verify_claims and run_quality_gates again.')
     } else {
       steps.push('Fix quality gate blockers, then run_quality_gates again.')
@@ -242,11 +242,11 @@ export function primaryNextAction(a: {
     return 'The run is complete — report.md exists and gates are satisfied. Give the user a short final summary and stop; do not call more tools.'
   }
   if (a.blockers) {
-    if (/quote|citation|цит/i.test(a.blockers)) {
+    if (/quot(?:e|ation)|citation|цит/i.test(a.blockers)) {
       return 'Repair missing evidence quotes/citations with repair_evidence_quotes, then run_quality_gates once.'
     }
     if (/evidence row|needs selected\+read|per section|plan item|only \d+\/|Q\d+:/i.test(a.blockers)) {
-      return 'Some plan subtopics are short on evidence. The blocker below lists EACH short subtopic with the exact source IDs to use — go through them ALL: for each, call extract_evidence_from_corpus_item on the already-read source(s) named for it (read them first if it says "not read"). Extract the missing claim(s) for every listed subtopic, not just one, then run_quality_gates once. If a subtopic genuinely has no source that supports it, do NOT pad or fake it, and never call update_plan_status to satisfy this gate — just run_quality_gates and it will be downgraded to a documented limitation.'
+      return 'Some plan subtopics are short on evidence. The blocker below lists EACH short subtopic with the exact source IDs to use — go through them ALL: for each, call extract_evidence_from_corpus_item on the already-read source(s) named for it (read them first if it says "not read"). Extract the missing claim(s) for every listed subtopic, not just one, then run_quality_gates once. If a subtopic genuinely has no source that supports it, do NOT pad or fake it, and never call update_plan_status to satisfy this gate — just run_quality_gates and a coverage gap may be documented only when the quality policy allows; integrity failures must still be repaired.'
     }
     return 'Fix the failing quality-gate blocker(s) listed below with the recommended repair tool, then run_quality_gates once.'
   }
@@ -284,8 +284,9 @@ export function buildResearchWorkingSet(workspace: string, outputDir: string, ma
   const evidence = evidenceStats(workspace, outputDir)
   const plan = parsePlan(workspace, outputDir)
   const progress = planProgress(plan)
-  const blockers = latestQualityGateFailure(workspace, outputDir)
   const reportExists = fs.existsSync(path.join(abs, 'report.md'))
+  const blockers = latestQualityGateFailure(workspace, outputDir)
+    || (reportExists && !isResearchReportReady(workspace, outputDir) ? 'Report is a draft: quality checks are missing or stale. Run run_quality_gates.' : null)
   const pending = pendingPlanItems(plan)
 
   const corpus = loadCorpus(workspace, outputDir)
@@ -506,9 +507,9 @@ export function compressResearchToolResult(toolName: string, result: string, max
     }
     case 'run_quality_gates':
     case 'gate_report': {
-      const blockers = result.includes('blocker') || result.includes('FAIL') || result.includes('failed')
-      const pass = result.includes('passed') || result.includes('PASS') || result.includes('13/13')
-      return `${header}\n…[gates: ${pass ? 'check output above' : blockers ? 'has blockers' : 'see quality-gates.json'}]${outputHint}${reloadHint}`.slice(0, maxChars)
+      const failures = result.split('\n').filter(line => /^## FAIL|^- Blocker:/.test(line))
+      const compact = `${header}\n${failures.join('\n')}${outputHint}\n[Repair these blockers before rerunning gates; full detail: quality-gates.json.]`
+      return compact.slice(0, maxChars)
     }
     case 'read_corpus_item':
     case 'read_full_text_batch':

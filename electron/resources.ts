@@ -1,7 +1,10 @@
 import { execSync } from 'child_process'
 import os from 'os'
+import fs from 'fs'
+import path from 'path'
 import type { GpuInfo, SystemResources, ServerLaunchArgs, BinarySelection, ModelVariant, ModelVariantInfo, ModelFamily, GpuMode } from './types'
 import { readGGUFMetadata, deriveArchInfo, defaultArchInfo, type ModelArchInfo } from './gguf'
+import { readQwen4MemoryProfile, type ModelMemoryProfile } from './model-memory'
 
 export function detectGpus(): GpuInfo[] {
   try {
@@ -60,7 +63,13 @@ export function detect(): SystemResources {
   const gpus = detectGpus()
   const cpus = os.cpus()
   const totalRam = os.totalmem()
-  const freeRam = os.freemem()
+  let freeRam = os.freemem()
+  if (process.platform === 'linux') {
+    try {
+      const available = fs.readFileSync('/proc/meminfo', 'utf-8').match(/^MemAvailable:\s+(\d+) kB/m)
+      if (available) freeRam = Number(available[1]) * 1024
+    } catch {}
+  }
 
   return {
     gpus,
@@ -134,7 +143,11 @@ export function pickBinaryVariant(res: SystemResources): BinarySelection {
     return { primary: cpuVariant, fallbacks: [], needsCudart: false }
   }
 
-  // Linux with GPU: Vulkan works with both NVIDIA and AMD via drivers
+  // Prefer CUDA on NVIDIA; keep Vulkan and CPU as portable fallbacks.
+  if (hasNvidia && arch === 'x64') {
+    const major = cudaVersion && parseFloat(cudaVersion) >= 13 ? 13 : 12
+    return { primary: `ubuntu-cuda-${major}-x64`, fallbacks: [`ubuntu-cuda-${major === 13 ? 12 : 13}-x64`, 'ubuntu-vulkan-x64', 'ubuntu-x64'], needsCudart: true }
+  }
   if (hasNvidia || hasAmdGpu) {
     return { primary: 'ubuntu-vulkan-x64', fallbacks: ['ubuntu-x64'], needsCudart: false }
   }
@@ -144,24 +157,38 @@ export function pickBinaryVariant(res: SystemResources): BinarySelection {
 
 // ---------------------------------------------------------------------------
 // Model architecture — read dynamically from GGUF file, with fallback to
-// hardcoded defaults for Qwen3.5-35B-A3B when no file is available.
+// family-specific defaults when no file is available.
 // ---------------------------------------------------------------------------
 
 let cachedArch: ModelArchInfo | null = null
+let cachedFamily: string | null = null
+let cachedMemory: { quant: string; profile: ModelMemoryProfile } | null = null
 
 export function loadModelArch(modelPath: string): ModelArchInfo {
+  cachedMemory = null
   try {
     const meta = readGGUFMetadata(modelPath)
     cachedArch = deriveArchInfo(meta)
+    cachedFamily = MODEL_FAMILIES.find((f) => `${meta['general.name'] ?? ''} ${path.basename(modelPath)}`.toLowerCase().includes(f.filenameTag))?.id ?? null
+    if (cachedFamily === FAMILY_QWEN4_35B) {
+      const basename = path.basename(modelPath).replace(/-\d{5}-of-\d{5}(?=\.gguf$)/i, '').toLowerCase()
+      const variant = MODEL_VARIANTS.find(v => v.family === cachedFamily && basename.endsWith(`-${v.quant.slice(2)}.gguf`.toLowerCase()))
+      if (variant) {
+        try { cachedMemory = { quant: variant.quant, profile: readQwen4MemoryProfile(modelPath, cachedArch.blockCount) } }
+        catch (error) { console.warn('[resources] Qwen4 tensor sizing unavailable; using conservative fallback:', error) }
+      }
+    }
     return cachedArch
   } catch {
+    cachedArch = null
+    cachedFamily = null
     return getArch()
   }
 }
 
-export function getArch(): ModelArchInfo {
-  if (cachedArch) return cachedArch
-  return defaultArchInfo()
+export function getArch(family?: string): ModelArchInfo {
+  if (cachedArch && (!family || family === cachedFamily)) return cachedArch
+  return defaultArchInfo(family)
 }
 
 // ---------------------------------------------------------------------------
@@ -170,13 +197,11 @@ export function getArch(): ModelArchInfo {
 
 const REPO_9B   = 'unsloth/Qwen3.5-9B-GGUF'
 const REPO_27B  = 'unsloth/Qwen3.8-27B-GGUF'
-const REPO_35B  = 'unsloth/Qwen3.5-35B-A3B-GGUF'
-const REPO_36B  = 'unsloth/Qwen3.6-35B-A3B-GGUF'
+const REPO_4_35B = 'unsloth/Qwen4-35B-A3B-GGUF'
 
 export const FAMILY_QWEN35_9B  = 'qwen3.5-9b'
 export const FAMILY_QWEN38_27B = 'qwen3.8-27b'
-export const FAMILY_QWEN35_35B = 'qwen3.5-35b'
-export const FAMILY_QWEN36_35B = 'qwen3.6-35b'
+export const FAMILY_QWEN4_35B = 'qwen4-35b-a3b'
 
 export const MODEL_FAMILIES: ModelFamily[] = [
   {
@@ -188,24 +213,15 @@ export const MODEL_FAMILIES: ModelFamily[] = [
     filenameTag: '9b',
   },
   {
-    id: FAMILY_QWEN35_35B,
-    label: 'Qwen3.5-35B-A3B',
-    description: 'MoE 35B (A3B) — баланс качества и скорости',
-    repoId: REPO_35B,
-    defaultQuant: 'UD-Q3_K_XL',
-    filenameTag: '3.5-35b',
+    id: FAMILY_QWEN4_35B,
+    label: 'Qwen4-35B-A3B',
+    description: 'MoE 35B (A3B) + n-gram-веса; нужен llama.cpp с qwen4exp. Размер включает все части.',
+    repoId: REPO_4_35B,
+    defaultQuant: '4-UD-Q3_K_XL',
+    filenameTag: 'qwen4-35b-a3b',
   },
-  {
-    id: FAMILY_QWEN36_35B,
-    label: 'Qwen3.6-35B-A3B',
-    description: 'MoE 35B (A3B) — новая ревизия Qwen3.6',
-    repoId: REPO_36B,
-    defaultQuant: '36-UD-Q3_K_XL',
-    filenameTag: '3.6-35b',
-  },
-  // Listed last on purpose: it's the newest / most powerful model, so it sits at the bottom of
-  // the family list even though it's the recommended default (recommended flag drives selection,
-  // not list position).
+  // Keep the measured dense-27B profile as the default. Adding Qwen4 must not
+  // silently change the user's model before its inference quality is measured.
   {
     id: FAMILY_QWEN38_27B,
     label: 'Qwen3.8-27B',
@@ -237,33 +253,29 @@ export const MODEL_VARIANTS: ModelVariant[] = [
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q6_K_XL',  bits: 6, label: '9B  Q6_K_XL — высокое',    sizeMb: 8971,  quality: 9,  repoId: REPO_9B },
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q8_K_XL',  bits: 8, label: '9B  Q8_K_XL — максимум',   sizeMb: 11500, quality: 10, repoId: REPO_9B },
 
-  // --- Qwen3.5-35B-A3B (MoE, мощнее, нужно больше RAM) ---
-  { family: FAMILY_QWEN35_35B, quant: 'UD-IQ2_XXS',     bits: 2, label: '35B IQ2_XXS — минимальный', sizeMb: 9994,  quality: 11, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q2_K_XL',     bits: 2, label: '35B Q2_K_XL',              sizeMb: 13210, quality: 12, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-IQ3_XXS',     bits: 3, label: '35B IQ3_XXS',              sizeMb: 14438, quality: 13, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-IQ3_S',       bits: 3, label: '35B IQ3_S',                sizeMb: 15565, quality: 14, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q3_K_M',      bits: 3, label: '35B Q3_K_M',               sizeMb: 17101, quality: 15, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q3_K_XL',     bits: 3, label: '35B Q3_K_XL — рекоменд.',  sizeMb: 17613, quality: 15, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q4_K_M',      bits: 4, label: '35B Q4_K_M — баланс',      sizeMb: 20378, quality: 17, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q4_K_XL',     bits: 4, label: '35B Q4_K_XL',               sizeMb: 21094, quality: 18, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q5_K_XL',     bits: 5, label: '35B Q5_K_XL — высокое',     sizeMb: 25498, quality: 19, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q6_K_XL',     bits: 6, label: '35B Q6_K_XL',              sizeMb: 31027, quality: 20, repoId: REPO_35B },
-  { family: FAMILY_QWEN35_35B, quant: 'UD-Q8_K_XL',     bits: 8, label: '35B Q8_K_XL — максимум',    sizeMb: 39629, quality: 21, repoId: REPO_35B },
-
-  // --- Qwen3.6-35B-A3B (новая ревизия той же MoE архитектуры) ---
-  // Sizes are ~identical к соответствующим квантам Qwen3.5-35B-A3B.
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-IQ2_XXS',  bits: 2, label: '35B 3.6 IQ2_XXS — минимальный', sizeMb: 9994,  quality: 11, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-IQ2_M',    bits: 2, label: '35B 3.6 IQ2_M',                 sizeMb: 11600, quality: 12, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q2_K_XL',  bits: 2, label: '35B 3.6 Q2_K_XL',              sizeMb: 13210, quality: 12, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-IQ3_XXS',  bits: 3, label: '35B 3.6 IQ3_XXS',              sizeMb: 14438, quality: 13, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-IQ3_S',    bits: 3, label: '35B 3.6 IQ3_S',                sizeMb: 15565, quality: 14, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q3_K_M',   bits: 3, label: '35B 3.6 Q3_K_M',               sizeMb: 17101, quality: 15, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q3_K_XL',  bits: 3, label: '35B 3.6 Q3_K_XL — рекоменд.',  sizeMb: 17613, quality: 15, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q4_K_M',   bits: 4, label: '35B 3.6 Q4_K_M — баланс',      sizeMb: 20378, quality: 17, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q4_K_XL',  bits: 4, label: '35B 3.6 Q4_K_XL',               sizeMb: 21094, quality: 18, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q5_K_XL',  bits: 5, label: '35B 3.6 Q5_K_XL — высокое',     sizeMb: 25498, quality: 19, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q6_K_XL',  bits: 6, label: '35B 3.6 Q6_K_XL',              sizeMb: 31027, quality: 20, repoId: REPO_36B },
-  { family: FAMILY_QWEN36_35B, quant: '36-UD-Q8_K_XL',  bits: 8, label: '35B 3.6 Q8_K_XL — максимум',    sizeMb: 39629, quality: 21, repoId: REPO_36B },
+  // Qwen4: exact aggregate shard sizes, HF revision 85a51187d937d87d799be9a10fa30732ee31432c.
+  { family: FAMILY_QWEN4_35B, quant: '4-Q8_0', bits: 8, label: '35B A3B Q8_0', sizeMb: 57215, quality: 18, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ1_M', bits: 1, label: '35B A3B IQ1_M', sizeMb: 21311, quality: 11, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ1_S', bits: 1, label: '35B A3B IQ1_S', sizeMb: 20287, quality: 11, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ2_M', bits: 2, label: '35B A3B IQ2_M', sizeMb: 25381, quality: 12, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ2_S', bits: 2, label: '35B A3B IQ2_S', sizeMb: 24358, quality: 12, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ2_XS', bits: 2, label: '35B A3B IQ2_XS', sizeMb: 23341, quality: 12, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ2_XXS', bits: 2, label: '35B A3B IQ2_XXS', sizeMb: 22313, quality: 12, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ3_S', bits: 3, label: '35B A3B IQ3_S', sizeMb: 28429, quality: 13, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ3_XXS', bits: 3, label: '35B A3B IQ3_XXS', sizeMb: 27405, quality: 13, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ4_NL', bits: 4, label: '35B A3B IQ4_NL', sizeMb: 31569, quality: 14, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ4_XS', bits: 4, label: '35B A3B IQ4_XS', sizeMb: 30553, quality: 14, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q2_K_XL', bits: 2, label: '35B A3B Q2_K_XL', sizeMb: 26400, quality: 12, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q3_K_XL', bits: 3, label: '35B A3B Q3_K_XL — базовый', sizeMb: 29451, quality: 13, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q4_K_M', bits: 4, label: '35B A3B Q4_K_M', sizeMb: 33555, quality: 14, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q4_K_S', bits: 4, label: '35B A3B Q4_K_S', sizeMb: 32593, quality: 14, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q4_K_XL', bits: 4, label: '35B A3B Q4_K_XL', sizeMb: 34561, quality: 14, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q5_K_M', bits: 5, label: '35B A3B Q5_K_M', sizeMb: 40415, quality: 15, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q5_K_S', bits: 5, label: '35B A3B Q5_K_S', sizeMb: 39348, quality: 15, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q5_K_XL', bits: 5, label: '35B A3B Q5_K_XL', sizeMb: 41198, quality: 15, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q6_K', bits: 6, label: '35B A3B Q6_K', sizeMb: 48588, quality: 16, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q6_K_XL', bits: 6, label: '35B A3B Q6_K_XL', sizeMb: 49793, quality: 16, repoId: REPO_4_35B },
+  { family: FAMILY_QWEN4_35B, quant: '4-UD-Q8_K_XL', bits: 8, label: '35B A3B Q8_K_XL', sizeMb: 59406, quality: 18, repoId: REPO_4_35B },
 
   // --- Qwen3.8-27B (dense, рекомендуемая по умолчанию для нормальных систем) ---
   // Highest quality tier so the auto-selector defaults capable systems to this family.
@@ -278,41 +290,39 @@ export const MODEL_VARIANTS: ModelVariant[] = [
   { family: FAMILY_QWEN38_27B, quant: '27-UD-Q8_K_XL',  bits: 8, label: '27B Q8_K_XL — максимум',       sizeMb: 30001, quality: 30, repoId: REPO_27B },
 ]
 
-// Per-layer VRAM for weight offloading (scales with model file size).
-// 35B MoE: Q4_K_XL ≈ 21 GB, ~1.2 GB embeddings+output, 40 layers → ~500 MB/layer
-// 9B dense: Q4_K_XL ≈ 6 GB, 36 layers → ~150 MB/layer
-const LAYER_REFS_BY_FAMILY: Record<string, { modelMb: number; layerMb: number }> = {
-  [FAMILY_QWEN35_9B]:  { modelMb: 6113,  layerMb: 150 },
-  // 27B dense: Q4_K_XL ≈ 17 GB, ~48 blocks → ~350 MB/layer (until the real GGUF arch is read).
-  [FAMILY_QWEN38_27B]: { modelMb: 17093, layerMb: 350 },
-  [FAMILY_QWEN35_35B]: { modelMb: 21094, layerMb: 500 },
-  [FAMILY_QWEN36_35B]: { modelMb: 21094, layerMb: 500 },
+// Approximate weight memory before allocator measurements are available.
+function modelMemoryMb(variant: ModelVariant): number {
+  return cachedMemory?.quant === variant.quant ? cachedMemory.profile.totalMb : Math.round(variant.sizeMb * 1.03)
 }
 
-function modelMemoryMb(variant: ModelVariant): number {
-  return Math.round(variant.sizeMb * 1.03)
+function gpuMemoryMb(variant: ModelVariant): number {
+  return cachedMemory?.quant === variant.quant ? cachedMemory.profile.gpuMb : modelMemoryMb(variant)
 }
 
 function layerVramMb(variant: ModelVariant): number {
-  const ref = LAYER_REFS_BY_FAMILY[variant.family] ?? LAYER_REFS_BY_FAMILY[FAMILY_QWEN35_35B]
-  return Math.round(ref.layerMb * (variant.sizeMb / ref.modelMb))
+  if (cachedMemory?.quant === variant.quant) return cachedMemory.profile.perLayerMb
+  // Approximation until per-tensor allocation is read from the GGUF: keep 10%
+  // for non-block weights rather than assuming a stale 48-layer 27B layout.
+  return Math.ceil(modelMemoryMb(variant) * 0.9 / getArch(variant.family).blockCount)
 }
 
 export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
-  const freeVram = res.gpus.reduce((s, g) => s + g.vramFreeMb, 0)
+  const freeVram = Math.max(0, res.gpus.reduce((s, g) => s + g.vramFreeMb, 0) - Math.max(0, res.gpus.length - 1) * 2000)
   const isLaptop = res.gpus.some((g) => /laptop|mobile/i.test(g.name))
-  const totalMem = res.ramTotalMb + freeVram
-  const arch = getArch()
+  const totalMem = Math.min(res.ramAvailableMb, res.ramTotalMb) + freeVram
   const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
 
   let bestFittingIdx = -1
 
   const results = MODEL_VARIANTS.map((v) => {
+    const arch = getArch(v.family)
     const memMb = modelMemoryMb(v)
+    const gpuMb = gpuMemoryMb(v)
     const layerMb = layerVramMb(v)
 
-    // mmap means ~70% of model pages need to be resident; GPU loads fully
-    const minRequired = Math.round(memMb * 0.70) + RAM_OVERHEAD_MB
+    // Budget all weights for sustained serving, rather than assuming a fixed
+    // fraction can be evicted without affecting speed. Lazy PLE can use less.
+    const minRequired = memMb + RAM_OVERHEAD_MB
     const fits = totalMem >= minRequired
 
     let mode: 'cpu' | 'hybrid' | 'full_gpu' = 'cpu'
@@ -321,17 +331,18 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
     let fullGpuMaxCtx = 0
 
     if (fits) {
-      fullGpuMaxCtx = selectFullGpuPreset(freeVram, memMb, arch, kvType, SAFE_CALC_OPTIONS)?.ctxSize ?? 0
-      const preset = selectPresetForSize(res.ramTotalMb, freeVram, isLaptop, memMb, memMb, layerMb, SAFE_CALC_OPTIONS)
+      fullGpuMaxCtx = selectFullGpuPreset(freeVram, gpuMb, arch, kvType, SAFE_CALC_OPTIONS)?.ctxSize ?? 0
+      const preset = selectPresetForSize(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop, memMb, gpuMb, layerMb, SAFE_CALC_OPTIONS, arch)
       const selectablePreset = selectPresetForTargetCtx(
-        res.ramTotalMb,
+        Math.min(res.ramAvailableMb, res.ramTotalMb),
         freeVram,
         isLaptop,
         memMb,
-        memMb,
+        gpuMb,
         layerMb,
         arch.contextLength,
         SELECTABLE_CALC_OPTIONS,
+        arch,
       )
       maxCtx = preset.ctxSize
       selectableMaxCtx = Math.max(maxCtx, selectablePreset.ctxSize)
@@ -350,10 +361,10 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
   }
 
   // Capable ("normal") systems default to Qwen3.8-27B — the recommended model.
-  // Pick the best 27B quant that still gives a usable (>= 16K) context.
+  // Prefer a 4+ bit 27B that remains fully on GPU with at least 32K context.
   if (bestFittingIdx === -1) {
     for (let i = results.length - 1; i >= 0; i--) {
-      if (results[i].family === FAMILY_QWEN38_27B && results[i].fits && results[i].maxCtx >= 16384) {
+      if (results[i].family === FAMILY_QWEN38_27B && results[i].bits >= 4 && results[i].mode === 'full_gpu' && results[i].maxCtx >= 32768) {
         bestFittingIdx = i
         break
       }
@@ -403,10 +414,10 @@ const SELECTABLE_CALC_OPTIONS: CalcOptions = {
   kvSafetyFactor: 0.92,
 }
 
-const CTX_SNAP_TARGETS = [262144, 131072, 65536, 32768, 24576, 16384, 12288, 8192, 6144, 4096]
+const CTX_SNAP_TARGETS = [1048576, 524288, 262144, 131072, 65536, 32768, 24576, 16384, 12288, 8192, 6144, 4096]
 
 function kvLayersSplit(gpuLayersCapped: number, arch: ModelArchInfo): { kvOnGpu: number; kvOnCpu: number } {
-  const kvOnGpu = Math.round(arch.kvLayers * Math.min(gpuLayersCapped, arch.blockCount) / arch.blockCount)
+  const kvOnGpu = Math.ceil(arch.kvLayers * Math.min(gpuLayersCapped, arch.blockCount) / arch.blockCount)
   return { kvOnGpu, kvOnCpu: arch.kvLayers - kvOnGpu }
 }
 
@@ -419,7 +430,9 @@ function calcContextFromMemory(
   arch: ModelArchInfo,
   kvSafetyFactor: number,
 ): number {
-  const bytesPerLayer = kvQuantized ? arch.kvBytesPerLayerQ8 : arch.kvBytesPerLayerF16
+  const bytesPerLayer = kvQuantized
+    ? arch.kvBytesPerLayerQ8 + arch.indexerKvBytesPerLayerQ8
+    : arch.kvBytesPerLayerF16 + arch.indexerKvBytesPerLayerF16
   let maxTokens = Infinity
 
   if (kvOnGpu > 0) {
@@ -460,7 +473,7 @@ function selectFullGpuPreset(
   const fullGpuThreshold = modelVramMb + options.gpuReserveMb
   if (freeVramMb < fullGpuThreshold) return null
 
-  const vramForKv = freeVramMb - modelVramMb
+  const vramForKv = freeVramMb - modelVramMb - options.gpuReserveMb
   const ctx = calcContextFromMemory(vramForKv, arch.kvLayers, 0, 0, true, arch, options.kvSafetyFactor)
   return { nGpuLayers: 999, ctxSize: ctx, flashAttn: true, ...kvType }
 }
@@ -473,13 +486,13 @@ function selectPresetForSize(
   modelVramMb: number,
   perLayerVramMb: number,
   options: CalcOptions = SAFE_CALC_OPTIONS,
+  arch: ModelArchInfo = getArch(),
 ): Preset {
-  const arch = getArch()
   // q8_0 KV cache: good balance of memory vs speed; recommended for long context (less VRAM/RAM for cache, still accurate)
   const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
-  // mmap: only hot pages need physical RAM. For MoE only active experts are
-  // accessed, but we use 85% to ensure stable performance without page thrashing.
-  const perLayerCpuMb = Math.round(perLayerVramMb * 0.85)
+  // mmap avoids eager copies; it does not make hot CPU weights smaller. Reserve
+  // their full storage so sustained serving does not depend on paging experts.
+  const perLayerCpuMb = perLayerVramMb
   // Per-layer estimates intentionally exclude non-block tensors (embeddings,
   // output head, backend buffers). Hybrid planning must reserve that static
   // GPU overhead whenever any layers are offloaded; otherwise "all layers on
@@ -488,7 +501,7 @@ function selectPresetForSize(
 
   // CPU-only (model loaded via mmap)
   if (freeVramMb < 500) {
-    const mmapModelMb = Math.round(modelRamMb * 0.85)
+    const mmapModelMb = modelRamMb
     const ramForModel = ramTotalMb - RAM_OVERHEAD_MB
     if (ramForModel < mmapModelMb) {
       return { nGpuLayers: 0, ctxSize: 4096, flashAttn: false, ...kvType }
@@ -517,10 +530,10 @@ function selectPresetForSize(
     const cpuL = arch.blockCount - gpuCapped
     const { kvOnGpu, kvOnCpu } = kvLayersSplit(gpuCapped, arch)
 
-    const cpuModelRam = cpuL * perLayerCpuMb
+    const cpuModelRam = Math.max(0, modelRamMb - modelVramMb) + cpuL * perLayerCpuMb
     const ramKv = ramTotalMb - RAM_OVERHEAD_MB - cpuModelRam
     const gpuModelMb = gpuCapped * perLayerVramMb + (gpuCapped > 0 ? staticGpuOverheadMb : 0)
-    const vramKv = freeVramMb - gpuModelMb
+    const vramKv = freeVramMb - gpuModelMb - options.gpuReserveMb
 
     const ctx = calcContextFromMemory(
       Math.max(0, vramKv), kvOnGpu,
@@ -528,7 +541,14 @@ function selectPresetForSize(
       true, arch, options.kvSafetyFactor,
     )
 
-    if (ctx > bestCtx || (ctx === bestCtx && nGpu > bestNGpu)) {
+    // Keep decode on as many GPU layers as possible once a useful context fits.
+    // Explicit larger-context requests use selectPresetForTargetCtx instead.
+    const useful = ctx >= 32768
+    const bestUseful = bestCtx >= 32768
+    if ((useful && !bestUseful)
+      || (useful === bestUseful && (useful
+        ? nGpu > bestNGpu || (nGpu === bestNGpu && ctx > bestCtx)
+        : ctx > bestCtx || (ctx === bestCtx && nGpu > bestNGpu)))) {
       bestCtx = ctx
       bestNGpu = nGpu
     }
@@ -551,16 +571,16 @@ function selectPresetForTargetCtx(
   perLayerVramMb: number,
   targetCtx: number,
   options: CalcOptions = SELECTABLE_CALC_OPTIONS,
+  arch: ModelArchInfo = getArch(),
 ): Preset {
-  const arch = getArch()
   const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
   const clampedTarget = Math.min(targetCtx, arch.contextLength)
-  const fallback = selectPresetForSize(ramTotalMb, freeVramMb, isLaptop, modelRamMb, modelVramMb, perLayerVramMb, options)
+  const fallback = selectPresetForSize(ramTotalMb, freeVramMb, isLaptop, modelRamMb, modelVramMb, perLayerVramMb, options, arch)
 
   const fullGpuPreset = selectFullGpuPreset(freeVramMb, modelVramMb, arch, kvType, options)
   if (fullGpuPreset && fullGpuPreset.ctxSize >= clampedTarget) return fullGpuPreset
 
-  const perLayerCpuMb = Math.round(perLayerVramMb * 0.85)
+  const perLayerCpuMb = perLayerVramMb
   const staticGpuOverheadMb = Math.max(0, modelVramMb - perLayerVramMb * arch.blockCount)
   let maxLayersOnGpu = Math.min(arch.blockCount, Math.max(0, Math.floor((freeVramMb - options.gpuReserveMb) / perLayerVramMb)))
   if (isLaptop) {
@@ -573,10 +593,10 @@ function selectPresetForTargetCtx(
     const cpuL = arch.blockCount - gpuCapped
     const { kvOnGpu, kvOnCpu } = kvLayersSplit(gpuCapped, arch)
 
-    const cpuModelRam = cpuL * perLayerCpuMb
+    const cpuModelRam = Math.max(0, modelRamMb - modelVramMb) + cpuL * perLayerCpuMb
     const ramKv = ramTotalMb - RAM_OVERHEAD_MB - cpuModelRam
     const gpuModelMb = gpuCapped * perLayerVramMb + (gpuCapped > 0 ? staticGpuOverheadMb : 0)
-    const vramKv = freeVramMb - gpuModelMb
+    const vramKv = freeVramMb - gpuModelMb - options.gpuReserveMb
 
     const ctx = calcContextFromMemory(
       Math.max(0, vramKv), kvOnGpu,
@@ -600,11 +620,11 @@ function selectPresetForTargetCtx(
 function selectPreset(ramTotalMb: number, freeVramMb: number, isLaptop: boolean): Preset {
   const defaultVariant =
     MODEL_VARIANTS.find((v) => v.family === FAMILY_QWEN38_27B && v.quant === '27-UD-Q4_K_XL')
-    ?? MODEL_VARIANTS.find((v) => v.family === FAMILY_QWEN35_35B && v.quant === 'UD-Q3_K_XL')
+    ?? MODEL_VARIANTS.find((v) => v.family === FAMILY_QWEN4_35B && v.quant === '4-UD-Q3_K_XL')
     ?? MODEL_VARIANTS[0]
   const memMb = modelMemoryMb(defaultVariant)
   const layMb = layerVramMb(defaultVariant)
-  return selectPresetForSize(ramTotalMb, freeVramMb, isLaptop, memMb, memMb, layMb)
+  return selectPresetForSize(ramTotalMb, freeVramMb, isLaptop, memMb, gpuMemoryMb(defaultVariant), layMb, SAFE_CALC_OPTIONS, getArch(defaultVariant.family))
 }
 
 export function computeOptimalArgs(
@@ -613,7 +633,7 @@ export function computeOptimalArgs(
   userCtxSize?: number | null,
 ): ServerLaunchArgs {
   const threads = Math.max(1, Math.floor(res.cpuThreads / 2))
-  const freeVram = res.gpus.reduce((s, g) => s + g.vramFreeMb, 0)
+  const freeVram = Math.max(0, res.gpus.reduce((s, g) => s + g.vramFreeMb, 0) - Math.max(0, res.gpus.length - 1) * 2000)
   const isLaptop = res.gpus.some((g) => /laptop|mobile/i.test(g.name))
 
   let tensorSplit: string | null = null
@@ -631,13 +651,13 @@ export function computeOptimalArgs(
       const memMb = modelMemoryMb(variant)
       const layMb = layerVramMb(variant)
       preset = (userCtxSize && userCtxSize > 0)
-        ? selectPresetForTargetCtx(res.ramTotalMb, freeVram, isLaptop, memMb, memMb, layMb, userCtxSize, SELECTABLE_CALC_OPTIONS)
-        : selectPresetForSize(res.ramTotalMb, freeVram, isLaptop, memMb, memMb, layMb, SAFE_CALC_OPTIONS)
+        ? selectPresetForTargetCtx(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, userCtxSize, SELECTABLE_CALC_OPTIONS, getArch(variant.family))
+        : selectPresetForSize(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, SAFE_CALC_OPTIONS, getArch(variant.family))
     } else {
-      preset = selectPreset(res.ramTotalMb, freeVram, isLaptop)
+      preset = selectPreset(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop)
     }
   } else {
-    preset = selectPreset(res.ramTotalMb, freeVram, isLaptop)
+    preset = selectPreset(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop)
   }
 
   // Respect user's explicit choice when we can fit it by offloading more to CPU/RAM.

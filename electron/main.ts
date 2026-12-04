@@ -1,8 +1,13 @@
+import { writeFileAtomic } from './atomic-file'
+import { ManualBackendUpdater } from './manual-backend-update'
+import { prepareChatAttachments } from './chat-attachments'
+import { startDesktopAgentWorker, desktopRunSnapshot, pendingQueueRequests, type DesktopRun } from './desktop-agent-worker'
+import { projectSettings, saveProjectSettings } from './project-contract'
+import { ProjectRuns } from './project-runs'
 import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, nativeTheme, globalShortcut } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import { Worker } from 'worker_threads'
 import type { FileTreeEntry } from './types'
 
 const SESSION_WRITE_YIELD_EVERY = 12 // yield to event loop every N messages (avoids "app not responding" with huge context)
@@ -82,8 +87,8 @@ import {
   runAgent, resetAgent, setWorkspace, cancelAgent,
   createSession, switchSession, listSessions, deleteSession,
   renameSession, getActiveSessionId, initSessions,
-  saveUiMessages, getUiMessages,
-  getActiveSession, getSessionPathForWorker, saveSession as persistSession, isCancelRequested,
+  saveUiMessages, getUiMessages, getSessionTask,
+  getActiveSession, getSessionSources, getSessionPathForWorker, saveSession as persistSession, isCancelRequested,
   updateSessionFromWorker,
   type SessionInfo, type AgentBridge,
 } from './agent'
@@ -96,6 +101,8 @@ import * as tsService from './ts-service'
 import * as pyResolve from './py-resolve'
 import * as git from './git'
 import * as recentWorkspaces from './recent-workspaces'
+import { randomUUID } from 'node:crypto'
+import { inspectAgentRecovery, resolveAgentAction, removeQueuedInput } from './durable-run'
 import type { ToolInfo, AgentActivity } from './types'
 import { isResearchResumeMessage, compactSessionForWorkerResume } from './research-resume'
 
@@ -119,40 +126,29 @@ const MAX_DATA_URL_BYTES = 64 * 1024 * 1024
 // by user"). Instead we re-arm this timer on every message from the worker (token
 // streaming, tool calls/results, status, session updates). It only fires when the
 // worker has been genuinely silent — e.g. the inference server or a network fetch hung.
-const AGENT_INACTIVITY_TIMEOUT_MS = 8 * 60 * 1000
-let agentWatchdogTimer: NodeJS.Timeout | null = null
-
-function clearAgentWatchdog(): void {
-  if (agentWatchdogTimer) {
-    clearTimeout(agentWatchdogTimer)
-    agentWatchdogTimer = null
-  }
-}
-
-function armAgentWatchdog(): void {
-  clearAgentWatchdog()
-  agentWatchdogTimer = setTimeout(() => {
-    agentWatchdogTimer = null
-    if (!pendingSendResolve) return
-    agentRunInFlight = false
-    agentWorker?.postMessage({ type: 'cancel' })
-    const minutes = Math.round(AGENT_INACTIVITY_TIMEOUT_MS / 60000)
-    pendingSendResolve(`Error: Агент не присылал прогресс более ${minutes} минут — вероятно, inference-сервер или сетевой запрос завис. Нажмите «Стоп», проверьте сервер/поиск и отправьте «продолжай».`)
-    pendingSendResolve = null
-  }, AGENT_INACTIVITY_TIMEOUT_MS)
-}
-
+let mainWindow: BrowserWindow | null = null
+const desktopRuns = new ProjectRuns<DesktopRun>(4)
+function isAgentRunning(): boolean { return desktopRuns.size > 0 }
 function emitAgentActivity(activity: AgentActivity): void {
   try { mainWindow?.webContents.send('agent-event', { type: 'agent_activity', activity }) } catch {}
 }
 
-let mainWindow: BrowserWindow | null = null
-let agentWorker: Worker | null = null
-let pendingSendResolve: ((result: string) => void) | null = null
-let agentRunInFlight = false
-
 const WORKSPACE_CHANGED_DEBOUNCE_MS = 1200
 let workspaceChangedTimer: ReturnType<typeof setTimeout> | null = null
+
+function sendQueueRequest(payload: Record<string, unknown>): Promise<void> {
+  const run = desktopRuns.get({ workspace: String(payload.workspace), sessionId: String(payload.sessionId) })
+  if (!run?.worker || run.cancelRequested) return Promise.reject(new Error('Agent is not running'))
+  const worker = run.worker
+  const requestId = randomUUID()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pendingQueueRequests.delete(requestId); reject(new Error('Queue acknowledgment timed out; inspect the queue before retrying with the same id')) }, 10000)
+    pendingQueueRequests.set(requestId, { worker, resolve, reject, timer })
+    try { worker.postMessage({ ...payload, requestId }) } catch (error: any) {
+      clearTimeout(timer); pendingQueueRequests.delete(requestId); reject(error)
+    }
+  })
+}
 
 async function inferResearchRequest(payload: any): Promise<{ patch?: Record<string, any>; error?: string }> {
   const message = String(payload?.message ?? '').trim()
@@ -205,15 +201,6 @@ function packagedAgentWorkerPath(): string {
   return path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'agent-worker.js')
 }
 
-function rejectPendingAgentRun(message: string): void {
-  agentRunInFlight = false
-  clearAgentWatchdog()
-  if (pendingSendResolve) {
-    pendingSendResolve(`Error: ${message}`)
-    pendingSendResolve = null
-  }
-}
-
 /**
  * Restart llama-server so a changed reasoning mode (Thinking/Instruct → --reasoning-budget) takes
  * effect. Reloads the current model with the same ctx/quant. Best-effort: never throws (this is
@@ -224,74 +211,15 @@ async function restartServerForReasoningMode(): Promise<void> {
     if (!serverManager.isReady()) return
     const modelPath = modelManager.getModelPath()
     if (!modelPath) return
-    serverManager.stop()
-    await new Promise((r) => setTimeout(r, 1500))
+    await serverManager.stop()
     loadModelArch(modelPath)
     const ctxSize = config.get('ctxSize')
     serverManager.start(modelPath, mainWindow ?? undefined, undefined, modelManager.getSelectedQuant(), ctxSize)
     await serverManager.waitReady(300, mainWindow ?? undefined)
   } catch (err: any) {
     console.error(`[reasoning-mode] server restart failed: ${err?.message ?? err}`)
+    mainWindow?.webContents.send('build-status', `Не удалось применить настройки инференса: ${err?.message ?? err}`)
   }
-}
-
-function getAgentWorker(): Worker {
-  if (!agentWorker) {
-    const workerPath = packagedAgentWorkerPath()
-    const worker = new Worker(workerPath, { stdout: true, stderr: true })
-    agentWorker = worker
-    worker.stdout?.on('data', (chunk) => {
-      console.log(`[agent-worker] ${String(chunk).trimEnd()}`)
-    })
-    worker.stderr?.on('data', (chunk) => {
-      console.error(`[agent-worker] ${String(chunk).trimEnd()}`)
-    })
-    worker.on('message', (msg: any) => {
-      // Any message from the worker is proof of progress — re-arm the inactivity watchdog.
-      if (pendingSendResolve) armAgentWatchdog()
-      if (msg.type === 'emit' && mainWindow) {
-        try { mainWindow.webContents.send('agent-event', msg.event) } catch {}
-      } else if (msg.type === 'approval' && mainWindow) {
-        const handler = (_: any, responseId: string, approved: boolean) => {
-          if (responseId === msg.approvalId) {
-            ipcMain.removeListener('command-approval-response', handler)
-            agentWorker?.postMessage({ type: 'approval-result', approvalId: msg.approvalId, approved })
-          }
-        }
-        ipcMain.on('command-approval-response', handler)
-        try { mainWindow.webContents.send('agent-event', { type: 'command_approval', name: msg.name, args: msg.args, approvalId: msg.approvalId }) } catch {}
-      } else if (msg.type === 'workspace-changed' && mainWindow) {
-        scheduleWorkspaceChangedNotify()
-      } else if (msg.type === 'session-update') {
-        updateSessionFromWorker(msg.session)
-      } else if (msg.type === 'query-ctx') {
-        serverManager.queryActualCtxSize().then(() => {
-          agentWorker?.postMessage({ type: 'query-ctx-result', id: msg.id, ctxSize: serverManager.getCtxSize() })
-        }).catch(() => {
-          agentWorker?.postMessage({ type: 'query-ctx-result', id: msg.id, ctxSize: serverManager.getCtxSize() })
-        })
-      } else if (msg.type === 'done') {
-        agentRunInFlight = false
-        clearAgentWatchdog()
-        if (msg.session) updateSessionFromWorker(msg.session, true)
-        if (pendingSendResolve) {
-          pendingSendResolve(msg.result ?? '')
-          pendingSendResolve = null
-        }
-      }
-    })
-    worker.on('error', (err) => {
-      if (agentWorker === worker) agentWorker = null
-      rejectPendingAgentRun(`Agent worker failed: ${err.message}`)
-    })
-    worker.on('exit', (code) => {
-      if (agentWorker === worker) agentWorker = null
-      if (code !== 0) {
-        rejectPendingAgentRun(`Agent worker exited unexpectedly (code ${code}).`)
-      }
-    })
-  }
-  return agentWorker
 }
 
 function createMainBridge(win: BrowserWindow): AgentBridge {
@@ -399,7 +327,7 @@ function buildAppMenu() {
       submenu: [
         { label: 'Новый чат', accelerator: 'CmdOrCtrl+N', click: () => sendMenuAction('new-chat') },
         { type: 'separator' },
-        { label: 'Остановить запрос', accelerator: 'Escape', click: () => cancelAgent() },
+        { label: 'Остановить запрос', accelerator: 'Escape', click: () => mainWindow?.webContents.send('menu-action', 'cancel-agent') },
         { label: 'Сброс контекста', accelerator: 'CmdOrCtrl+Shift+Delete', click: () => sendMenuAction('reset-context') },
         { type: 'separator' },
         ...(!isMac ? [
@@ -544,22 +472,31 @@ app.whenReady().then(() => {
   } catch {}
   registerIpcHandlers()
   createWindow()
-  // Pre-create agent worker so first send-message doesn't block on Worker load
-  setImmediate(() => { try { getAgentWorker() } catch {} })
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })
 
+let quittingAfterCleanup = false
+let commandShutdown: Promise<void> | null = null
+function stopAppRuns(): Promise<void> {
+  return commandShutdown ??= Promise.allSettled(desktopRuns.values().map(async ({ value: run }) => {
+    run.cancelRequested = true
+    await run.stop?.()
+  })).then(() => {}).finally(() => { commandShutdown = null })
+}
 app.on('window-all-closed', () => {
   terminalManager.killAll()
-  serverManager.stop()
-  if (process.platform !== 'darwin') app.quit()
+  void stopAppRuns().finally(() => { if (process.platform !== 'darwin') app.quit() })
+  void serverManager.stop().catch(err => console.error('[server-stop]', err))
 })
-
-app.on('before-quit', () => {
-  serverManager.stop()
+app.on('before-quit', event => {
+  if (!quittingAfterCleanup && desktopRuns.size) {
+    event.preventDefault()
+    void stopAppRuns().finally(() => { quittingAfterCleanup = true; app.quit() })
+  }
+  void serverManager.stop().catch(err => console.error('[server-stop]', err))
 })
 
 // VRAM headroom (MB) reserved for the OS/compositor/other apps when estimating capacity.
@@ -624,14 +561,17 @@ function registerIpcHandlers() {
 
   ipcMain.handle('save-config', async (_e, partial: Partial<config.AppConfig>) => {
     const prev = config.load()
+    const launchKeys = ['generationMode', 'reasoningEffort', 'cudaGraphs', 'inferenceUbatch', 'speculativeDraftUbatch', 'speculativeDraftCache', 'speculativeDecoding', 'speculativeDraftTokens', 'dflashDraftTokens', 'speculativeDraftModelPath'] as const
+    const modeChanged = launchKeys.some((key) => partial[key] !== undefined && partial[key] !== prev[key])
+    if (modeChanged && serverManager.isReady()) {
+      serverManager.validateInferenceSettings({ ...prev, ...partial }, modelManager.getSelectedQuant())
+    }
     const updated = config.save(partial)
-    // Thinking/Instruct is a llama-server LAUNCH flag (--reasoning-budget) on current llama.cpp —
-    // per-request enable_thinking is ignored — so a mode change only takes effect after a restart.
+    // These options change server defaults or launch-time speculative decoding.
+    // Restart when idle so the loaded model and defaults agree with persisted settings.
     // Restart automatically when it's safe (server up, no agent run in flight). If a run is active
     // the change stays persisted and applies at the next natural (re)start.
-    const modeChanged =
-      partial.generationMode !== undefined && partial.generationMode !== prev.generationMode
-    if (modeChanged && serverManager.isRunning() && !agentRunInFlight) {
+    if (modeChanged && serverManager.isRunning() && !isAgentRunning()) {
       void restartServerForReasoningMode()
     }
     return updated
@@ -701,8 +641,8 @@ function registerIpcHandlers() {
   })
 
   ipcMain.handle('restart-server', async (_e) => {
-    serverManager.stop()
-    await new Promise((r) => setTimeout(r, 2000))
+    if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
+    await serverManager.stop()
     if (!serverManager.isReady()) throw new Error('llama-server не установлен')
     let modelPath = modelManager.getModelPath()
     if (!modelPath) {
@@ -745,32 +685,17 @@ function registerIpcHandlers() {
     }
   })
 
-  // Update llama.cpp to the newest release, then automatically restart the server so the
-  // app is immediately ready to work on the fresh build. The old binary stays in place if
-  // the download fails, and we bring the server back up either way.
-  ipcMain.handle('update-llama', async () => {
-    if (!mainWindow) throw new Error('No window')
-    const wasRunning = serverManager.isRunning()
-    // Stop first: on Windows the running llama-server.exe is locked and cannot be overwritten.
-    serverManager.stop()
-    await new Promise((r) => setTimeout(r, 1500))
-    let result: { previousTag: string | null; tag: string | null; updated: boolean }
-    try {
-      result = await serverManager.updateBinary(mainWindow)
-    } catch (e) {
-      // Update failed — restore the previous server so the app stays usable, then surface the error.
-      try { await bootServer() } catch {}
-      throw e
-    }
-    let restarted = false
-    try {
-      restarted = await bootServer()
-      console.log(`[update-llama] ${result.previousTag ?? '—'} → ${result.tag ?? '—'}, restarted=${restarted}`)
-    } catch (e) {
-      console.error('[update-llama] restart after update failed:', e)
-    }
-    return { ...result, restarted, wasRunning }
+  const manualBackendUpdater = new ManualBackendUpdater({
+    hasActiveTasks: isAgentRunning, isRunning: serverManager.isRunning,
+    stop: serverManager.stop,
+    install: async () => {
+      if (!mainWindow) throw new Error('No window')
+      return serverManager.updateBinary(mainWindow)
+    },
+    restart: bootServer,
   })
+  // Only an explicit user action calls this IPC. Preserve whether the server was on.
+  ipcMain.handle('update-llama', () => manualBackendUpdater.run())
 
   // Window control handlers (frameless window)
   ipcMain.on('win-minimize', () => mainWindow?.minimize())
@@ -798,11 +723,13 @@ function registerIpcHandlers() {
   })
 
   ipcMain.handle('ensure-llama', async () => {
+    if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
     if (!mainWindow) throw new Error('No window')
     await serverManager.ensureBinary(mainWindow)
   })
 
   ipcMain.handle('start-server', async () => {
+    if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
     const modelPath = modelManager.getModelPath()
     if (!modelPath) throw new Error('Модель не скачана')
     if (!serverManager.isReady()) throw new Error('llama-server не установлен')
@@ -812,11 +739,12 @@ function registerIpcHandlers() {
     await serverManager.waitReady(300, mainWindow ?? undefined)
   })
 
-  ipcMain.handle('stop-server', () => {
-    serverManager.stop()
+  ipcMain.handle('stop-server', async () => {
+    await serverManager.stop()
   })
 
   ipcMain.handle('auto-setup', async () => {
+    if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
     if (!mainWindow) throw new Error('No window')
 
     if (!serverManager.isReady()) {
@@ -841,102 +769,73 @@ function registerIpcHandlers() {
     }
   })
 
-  ipcMain.handle('send-message', async (_e, msg: string, workspace: string) => {
+  ipcMain.handle('send-message', async (_e, msg: string, workspace: string, sessionId?: string, requestId?: string) => {
+    if (manualBackendUpdater.busy) return 'Error: Дождитесь завершения обновления llama-server.'
     if (!mainWindow) throw new Error('No window')
-    if (agentRunInFlight || pendingSendResolve) {
-      return 'Error: Агент ещё выполняет предыдущий запрос. Дождитесь завершения или нажмите «Стоп».'
-    }
-    return new Promise<string>((resolve) => {
-      armAgentWatchdog()
-
-      pendingSendResolve = (result: string) => {
-        agentRunInFlight = false
-        clearAgentWatchdog()
-        resolve(result)
-        pendingSendResolve = null
-      }
-
-      const resume = isResearchResumeMessage(msg)
-      emitAgentActivity({
-        phase: resume ? 'resume_checkpoint' : 'starting',
-        label: resume ? 'Продолжаю research run…' : 'Запускаю агента…',
-      })
-
+    const sessionRaw = getActiveSession(workspace)
+    if (sessionId && sessionRaw.id !== sessionId) return 'Error: Выбран другой чат. Повторите отправку в нужном чате.'
+    const target = { workspace, sessionId: sessionRaw.id }
+    return new Promise<string>(resolve => {
+      const run: DesktopRun = { runId: typeof requestId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ? requestId : randomUUID(), startedAt: Date.now(), worker: null, resolve, approvals: new Set(), cancelRequested: false }
+      try { desktopRuns.reserve(target, run) } catch (error: any) { resolve('Error: ' + error.message); return }
       setImmediate(async () => {
         try {
-          const sessionRaw = getActiveSession(workspace)
-          const session = resume ? compactSessionForWorkerResume(sessionRaw) : sessionRaw
-          const msgCount = session.messages.length
-          emitAgentActivity({
-            phase: 'session_save',
-            label: resume ? 'Подготавливаю продолжение (артефакты на диске)' : 'Сохраняю сессию для worker…',
-            detail: resume ? undefined : `${msgCount} сообщений`,
-          })
-          const configVal = config.load()
-          const apiUrl = serverManager.llamaApiUrl()
-          const ctxSize = serverManager.getCtxSize() || 32768
+          const session = isResearchResumeMessage(msg) ? compactSessionForWorkerResume(sessionRaw) : sessionRaw
           const sessionPath = getSessionPathForWorker(workspace, session.id)
           fs.mkdirSync(path.dirname(sessionPath), { recursive: true })
-          const stream = fs.createWriteStream(sessionPath, { encoding: 'utf-8' })
-          const write = (s: string) => stream.write(s)
-          write('{"id":')
-          write(JSON.stringify(session.id))
-          write(',"title":')
-          write(JSON.stringify(session.title))
-          write(',"messages":[')
-          for (let i = 0; i < session.messages.length; i++) {
-            write((i ? ',' : '') + JSON.stringify(session.messages[i]))
-            if (i > 0 && i % SESSION_WRITE_YIELD_EVERY === 0) {
-              await new Promise<void>(r => setImmediate(r))
-              if (!resume && msgCount > SESSION_WRITE_YIELD_EVERY) {
-                emitAgentActivity({
-                  phase: 'session_save',
-                  label: 'Сохраняю сессию для worker…',
-                  detail: `${Math.min(i, msgCount)}/${msgCount} сообщений`,
-                })
-              }
-            }
-          }
-          write('],"uiMessages":')
-          write(JSON.stringify(session.uiMessages || []))
-          write(',"projectContextAdded":')
-          write(String(session.projectContextAdded))
-          write(',"createdAt":')
-          write(String(session.createdAt))
-          write(',"updatedAt":')
-          write(String(session.updatedAt))
-          write(',"workspaceKey":')
-          write(JSON.stringify(session.workspaceKey ?? ''))
-          write(',"researchOutputDir":')
-          write(JSON.stringify(session.researchOutputDir ?? null))
-          write('}')
-          await new Promise<void>((res, rej) => { stream.once('finish', res); stream.once('error', rej); stream.end() })
-          emitAgentActivity({ phase: 'starting', label: 'Worker запущен — передаю управление агенту…' })
-          agentRunInFlight = true
-          getAgentWorker().postMessage({
-            type: 'run',
-            payload: { message: msg, workspace, config: configVal, apiUrl, ctxSize, sessionPath },
+          // Serialize all durable task fields, not just the chat message subset.
+          writeFileAtomic(sessionPath, JSON.stringify(session))
+          if (run.cancelRequested || !mainWindow || mainWindow.isDestroyed()) { desktopRuns.release(target, run); resolve('Canceled'); return }
+          startDesktopAgentWorker(target, run, { message: msg, workspace, config: config.load(), apiUrl: serverManager.llamaApiUrl(), ctxSize: serverManager.getCtxSize() || 32768, sessionPath }, {
+            workerPath: packagedAgentWorkerPath(),
+            emit: event => { try { mainWindow?.webContents.send('agent-event', event) } catch {} },
+            addApproval: handler => { ipcMain.on('command-approval-response', handler) },
+            removeApproval: handler => { ipcMain.removeListener('command-approval-response', handler) },
+            saveSession: updateSessionFromWorker,
+            notifyWorkspaceChanged: scheduleWorkspaceChangedNotify,
+            queryCtxSize: async () => { await serverManager.queryActualCtxSize().catch(() => {}); return serverManager.getCtxSize() || 32768 },
+            release: () => desktopRuns.release(target, run),
           })
-        } catch (error: any) {
-          rejectPendingAgentRun(`Не удалось запустить agent worker: ${error?.message ?? error}`)
-        }
+        } catch (error: any) { desktopRuns.release(target, run); resolve(`Error: Не удалось запустить agent worker: ${error.message}`) }
       })
     })
   })
-
-  ipcMain.handle('cancel-agent', () => {
-    cancelAgent()
-    agentRunInFlight = false
-    clearAgentWatchdog()
-    if (agentWorker && pendingSendResolve) agentWorker.postMessage({ type: 'cancel' })
+  ipcMain.handle('cancel-agent', (_e, workspace: string, sessionId: string) => {
+    if (!workspace || !sessionId) throw new Error('Specify the project and conversation to cancel')
+    const run = desktopRuns.get({ workspace, sessionId })
+    if (run) { run.cancelRequested = true; run.worker?.postMessage({ type: 'cancel' }) }
+  })
+  ipcMain.handle('list-agent-runs', () => desktopRuns.values().map(({ target, value }) => desktopRunSnapshot(target, value)))
+  ipcMain.handle('get-project-settings', (_e, workspace: string) => projectSettings(workspace))
+  ipcMain.handle('save-project-settings', (_e, workspace: string, instructions: string, settings: string) => {
+    if (desktopRuns.workspaceBusy(workspace)) throw new Error('Остановите задачу этого проекта перед изменением правил.')
+    return saveProjectSettings(workspace, instructions, settings)
   })
 
-  ipcMain.handle('reset-agent', (_e, workspace: string) => resetAgent(workspace))
+  ipcMain.handle('reset-agent', (_e, workspace: string) => { if (desktopRuns.has({ workspace, sessionId: getActiveSessionId(workspace) ?? '' })) throw new Error('Stop this run first'); return resetAgent(workspace) })
+
+  ipcMain.handle('enqueue-agent-input', async (_e, workspace: string, sessionId: string, text: string, mode: string, id: string) => {
+    if (!desktopRuns.has({ workspace, sessionId }) || !['steer', 'followup'].includes(mode)) throw new Error('Invalid target conversation or queue mode')
+    if (typeof text !== 'string' || !text.trim() || typeof id !== 'string' || !id) throw new Error('Invalid queued message')
+    await sendQueueRequest({ type: 'enqueue', text, mode, id, workspace, sessionId })
+    return id
+  })
+  ipcMain.handle('get-agent-task', (_e, workspace: string, sessionId: string) => getSessionTask(workspace, sessionId))
+  ipcMain.handle('get-agent-recovery', (_e, workspace: string, sessionId: string) => ({ ...inspectAgentRecovery(workspace, sessionId), canReview: !desktopRuns.has({ workspace, sessionId }) }))
+  ipcMain.handle('resolve-agent-action', (_e, workspace: string, sessionId: string, id: string, status: 'completed' | 'not_executed', explanation: string) => {
+    if (desktopRuns.has({ workspace, sessionId })) throw new Error('Stop this run before resolving recovery')
+    resolveAgentAction(workspace, sessionId, id, status, explanation)
+  })
+  ipcMain.handle('remove-agent-input', async (_e, workspace: string, sessionId: string, id: string) => {
+    if (desktopRuns.has({ workspace, sessionId })) {
+      await sendQueueRequest({ type: 'remove-queued', id, workspace, sessionId })
+    } else removeQueuedInput(workspace, sessionId, id)
+  })
 
   // Research / sources / plan / knowledge-index IPC
-  ipcMain.handle('get-session-sources', (_e, sessionId: string) => {
-    if (!sessionId) return []
-    try { return getSourceTracker(sessionId).exportForIpc() } catch { return [] }
+  ipcMain.handle('get-session-sources', (_e, workspace: string, sessionId: string) => {
+    if (!workspace || !sessionId) return []
+    return getSessionSources(workspace, sessionId)
   })
 
   ipcMain.handle('get-research-plan', (_e, workspace: string) => {
@@ -969,7 +868,7 @@ function registerIpcHandlers() {
     return best ? `.research/${best.name}` : null
   }
 
-  ipcMain.handle('get-research-dashboard', (_e, workspace: string) => {
+  ipcMain.handle('get-research-dashboard', (_e, workspace: string, requestedOutputDir?: string) => {
     const profile = getResearchProfileByPresetId(config.get('selectedPreset'))
     const emptyCorpus = { total: 0, primary: 0, selected: 0, rejected: 0, needsReview: 0, queuedFullText: 0, read: 0, failed: 0, withDoi: 0, withArxiv: 0, selectedRead: 0, highPriority: 0, highPriorityRead: 0 }
     const base: any = {
@@ -1003,7 +902,8 @@ function registerIpcHandlers() {
     // Dashboard now reflects the ACTIVE (latest) managed run's per-run directory, where
     // artifacts actually live — the old code read the shared .research root, which managed
     // runs never write to, so every metric was permanently 0.
-    const outputDir = findLatestRunDir(workspace)
+    if (requestedOutputDir && (!/^\.research\/[A-Za-z0-9_.\-/]+$/.test(requestedOutputDir) || requestedOutputDir.split('/').includes('..'))) throw new Error('Invalid research output directory')
+    const outputDir = requestedOutputDir || findLatestRunDir(workspace)
     try {
       const items = planner.parsePlan(workspace, outputDir ?? undefined)
       base.plan = planner.planProgress(items)
@@ -1279,7 +1179,7 @@ function registerIpcHandlers() {
   ipcMain.handle('create-session', (_e, workspace: string) => createSession(workspace))
   ipcMain.handle('switch-session', (_e, workspace: string, id: string) => switchSession(workspace, id))
   ipcMain.handle('list-sessions', (_e, workspace: string) => listSessions(workspace))
-  ipcMain.handle('delete-session', (_e, workspace: string, id: string) => deleteSession(workspace, id))
+  ipcMain.handle('delete-session', (_e, workspace: string, id: string) => { if (desktopRuns.has({ workspace, sessionId: id })) throw new Error('Stop this run first'); return deleteSession(workspace, id) })
   ipcMain.handle('rename-session', (_e, workspace: string, id: string, title: string) => renameSession(workspace, id, title))
   ipcMain.handle('get-active-session-id', (_e, workspace: string) => getActiveSessionId(workspace))
   ipcMain.handle('save-ui-messages', (_e, workspace: string, id: string, msgs: any[]) => saveUiMessages(workspace, id, msgs))
@@ -1338,6 +1238,8 @@ function registerIpcHandlers() {
   ipcMain.handle('git-status', (_e, workspace: string) => git.getStatus(workspace))
   ipcMain.handle('git-numstat', (_e, workspace: string) => git.getNumstat(workspace))
   ipcMain.handle('git-file-at-head', (_e, workspace: string, relativePath: string) => git.getFileContentAtHead(workspace, relativePath))
+
+  ipcMain.handle('prepare-chat-attachments', (_e, workspace: string, paths: string[]) => prepareChatAttachments(workspace, paths))
 
   ipcMain.handle('read-file-content', async (_e, filePath: string) => {
     try {

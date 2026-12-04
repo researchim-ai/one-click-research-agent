@@ -1,6 +1,9 @@
 import { useRef, useEffect, useState, useCallback, type KeyboardEvent } from 'react'
 import { MessageBubble } from './MessageBubble'
 import { SourceSelectionCard } from './SourceSelectionCard'
+import { AgentRecovery } from './AgentRecovery'
+import { useChatDraft } from '../hooks/useChatDraft'
+import { attachmentError, attachmentPrompt } from '../utils/chat-attachments'
 import type { ChatMessage, QueuedMessage } from '../hooks/useAgent'
 
 interface AttachedFile {
@@ -30,7 +33,8 @@ interface Props {
   messages: ChatMessage[]
   busy: boolean
   workspace: string
-  onSend: (text: string) => void
+  sessionId?: string | null
+  onSend: (text: string, mode?: 'steer' | 'followup') => void | boolean | Promise<void | boolean>
   onCancel?: () => void
   onApproval?: (id: string, approved: boolean) => void
   codeRefs?: CodeReference[]
@@ -46,12 +50,14 @@ interface Props {
   onCitationClick?: (n: number) => void
   queuedMessages?: QueuedMessage[]
   onRemoveQueued?: (id: string) => void
+  composeRequest?: { id: number; text?: string; target?: 'approval' }
 }
 
 export function Chat({
   messages,
   busy,
   workspace,
+  sessionId,
   onSend,
   onCancel,
   onApproval,
@@ -68,17 +74,33 @@ export function Chat({
   onCitationClick,
   queuedMessages = [],
   onRemoveQueued,
+  composeRequest,
 }: Props) {
   const L = appLanguage === 'ru'
-  const [input, setInput] = useState('')
-  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([])
+  const [draft, setDraft] = useChatDraft(workspace, sessionId)
+  const { input, files: attachedFiles, mode: queueMode } = draft
+  const setInput = (value: string | ((current: string) => string)) => setDraft(d => ({ ...d, input: typeof value === 'function' ? value(d.input) : value }))
+  const setAttachedFiles = (value: AttachedFile[] | ((current: AttachedFile[]) => AttachedFile[])) => setDraft(d => ({ ...d, files: typeof value === 'function' ? value(d.files) : value }))
+  const [preparing, setPreparing] = useState(false)
+  const [sendError, setSendError] = useState('')
   const [showMention, setShowMention] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')
   const [mentionFiles, setMentionFiles] = useState<{ path: string; name: string }[]>([])
   const [mentionIndex, setMentionIndex] = useState(0)
   const [expandedRef, setExpandedRef] = useState<number | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const messageListRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const submittingRef = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  useEffect(() => {
+    if (!composeRequest) return
+    if (composeRequest.text !== undefined) setDraft(d => ({ ...d, input: composeRequest.text! }))
+    const approval = composeRequest.target === 'approval' ? messageListRef.current?.querySelector('[data-pending-approval]') : null
+    if (approval) approval.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    else textareaRef.current?.focus()
+  }, [composeRequest?.id])
   const lastScrollLenRef = useRef(0)
   const lastScrollIdRef = useRef<string | null>(null)
 
@@ -94,13 +116,17 @@ export function Chat({
   }, [messages])
 
   const handleSend = useCallback(async () => {
+    if (!workspace || sessionId === null || submittingRef.current) return
     if (!input.trim() && attachedFiles.length === 0 && codeRefs.length === 0) return
+    submittingRef.current = true
+    setPreparing(true); setSendError('')
+    try {
     // NOTE: no early-return on `busy` — onSend queues the message when the agent
     // is working, so users can stack up follow-up tasks.
 
-    let fullMessage = ''
+    let fullMessage = input.trim()
 
-    // Code references first (more specific context)
+    // Keep the user's task first; references are supporting context.
     if (codeRefs.length > 0) {
       const parts: string[] = []
       for (const ref of codeRefs) {
@@ -108,29 +134,27 @@ export function Chat({
           `[${ref.relativePath}:${ref.startLine}-${ref.endLine}]\n\`\`\`${ref.language}\n${ref.content}\n\`\`\``
         )
       }
-      fullMessage = parts.join('\n\n') + '\n\n'
+      fullMessage += '\n\n' + parts.join('\n\n')
     }
 
-    // Then full files
+    // Send verified references; tools read contents within their own limits.
     if (attachedFiles.length > 0) {
-      const parts: string[] = []
-      for (const f of attachedFiles) {
-        try {
-          const { content } = await window.api.readFileContent(f.path)
-          const lines = content.split('\n').length
-          parts.push(`[File: ${f.name}] (${lines} lines)\n\`\`\`\n${content}\n\`\`\``)
-        } catch {
-          parts.push(`[File: ${f.name}] (failed to read)`)
-        }
+      const results = await window.api.prepareChatAttachments(workspace, attachedFiles.map(f => f.path))
+      if (!mounted.current) return
+      if (results.length !== attachedFiles.length || results.some(r => !r.attachment || r.error)) {
+        setSendError(results.filter(r => !r.attachment || r.error).map(r =>
+          `${attachedFiles.find(f => f.path === r.requestedPath)?.name ?? r.requestedPath}: ${attachmentError(r.error, appLanguage)}`
+        ).join('\n') || attachmentError('unavailable', appLanguage))
+        return
       }
-      fullMessage += parts.join('\n\n') + '\n\n'
+      fullMessage += '\n\n' + attachmentPrompt(results.map(r => r.attachment!), appLanguage)
     }
-
-    fullMessage += input.trim()
-
-    onSend(fullMessage)
-    setInput('')
-    setAttachedFiles([])
+    if (!mounted.current) return
+    const accepted = await onSend(fullMessage, busy ? queueMode : undefined)
+    if (!mounted.current) return
+    if (accepted === false) { setSendError(L ? 'Задание не принято. Черновик сохранён — проверьте состояние агента и повторите.' : 'Task was not accepted. Draft is preserved — check agent status and retry.'); return }
+    setInput(current => current === input ? '' : current)
+    setAttachedFiles(current => current.filter(file => !attachedFiles.some(sent => sent.path === file.path)))
     setExpandedRef(null)
     // Clear code refs via parent
     if (onRemoveCodeRef) {
@@ -138,7 +162,10 @@ export function Chat({
     }
     setShowMention(false)
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
-  }, [input, attachedFiles, codeRefs, busy, onSend, onRemoveCodeRef])
+    } catch {
+      if (mounted.current) setSendError(L ? 'Не удалось отправить задание. Черновик и вложения сохранены. Проверьте доступ к файлам и повторите.' : 'Could not send the task. Draft and attachments are preserved. Check file access and retry.')
+    } finally { submittingRef.current = false; if (mounted.current) setPreparing(false) }
+  }, [input, attachedFiles, codeRefs, busy, onSend, onRemoveCodeRef, queueMode, workspace, sessionId, appLanguage])
 
   const collectFiles = useCallback(async (query: string) => {
     if (!workspace || !window.api) return
@@ -187,11 +214,14 @@ export function Chat({
   }
 
   const insertFile = (file: { path: string; name: string }) => {
+    if (submittingRef.current) return
+    if (attachedFiles.length >= 32) { setSendError(L ? 'Можно добавить до 32 файлов за одно задание.' : 'Attach up to 32 files per task.'); return }
     if (attachedFiles.some((f) => f.path === file.path)) {
       setShowMention(false)
       return
     }
     setAttachedFiles((prev) => [...prev, { path: file.path, name: file.name }])
+    setSendError('')
 
     const cursor = textareaRef.current?.selectionStart ?? input.length
     const before = input.slice(0, cursor)
@@ -204,6 +234,7 @@ export function Chat({
 
   const removeFile = (path: string) => {
     setAttachedFiles((prev) => prev.filter((f) => f.path !== path))
+    setSendError('')
   }
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -237,21 +268,22 @@ export function Chat({
   }
 
   const noWorkspace = !workspace
+  const loadingSession = Boolean(workspace && sessionId === null)
   const hasAttachments = attachedFiles.length > 0 || codeRefs.length > 0
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-5 py-5 min-h-0">
-        <div className="flex flex-col gap-5">
+        <div ref={messageListRef} className="mx-auto flex w-full max-w-4xl flex-col gap-5">
           {messages.length === 0 && (
             <div className="text-center py-20 text-zinc-500">
               <div className="text-5xl mb-4">⚡</div>
-              <h2 className="text-2xl font-bold text-zinc-200 mb-2">Research Agent</h2>
+              <h2 className="text-2xl font-bold text-zinc-200 mb-2">{L ? 'Локальный агент' : 'Local Agent'}</h2>
               <p className="text-base max-w-md mx-auto leading-relaxed mb-6">
                 {L
-                  ? <>Локальный AI-агент для исследования и воспроизведения.<br />Анализирует файлы, документы, репозитории и результаты запусков.</>
-                  : <>Local AI agent for research and reproduction.<br />Analyzes files, documents, repositories, and run results.</>}
+                  ? <>Поставь задачу — агент соберёт данные, выполнит работу и проверит результат.<br />Анализирует файлы, документы, репозитории и результаты запусков.</>
+                  : <>Set a task — the agent gathers data, does the work, and checks the result.<br />Analyzes files, documents, repositories, and run results.</>}
               </p>
               {noWorkspace ? (
                 <div className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-sm text-amber-400">
@@ -263,9 +295,9 @@ export function Chat({
                   <div className="flex flex-wrap justify-center gap-2">
                     {(L ? [
                       'Изучи проект и опиши архитектуру',
-                      'Собери research brief по теме…',
-                      'Сравни несколько подходов и выдели риски',
-                      'Попробуй воспроизвести paper или open-source проект',
+                      'Сравни документы и выдели различия с источниками',
+                      'Проверь данные в CSV и объясни найденные ошибки',
+                      'Изучи тему и подготовь записку с проверяемыми источниками',
                     ] : [
                       'Explore the project and describe its architecture',
                       'Compile a research brief on a topic…',
@@ -300,7 +332,7 @@ export function Chat({
             }
             const isDone = msg.role === 'status' || msg.done === true || msg.role === 'user'
             return (
-              <div key={msg.id} className={isDone ? 'msg-auto-contain' : undefined}>
+              <div key={msg.id} data-pending-approval={msg.toolCalls?.some(t => t.approvalStatus === 'pending') ? 'true' : undefined} className={isDone ? 'msg-auto-contain' : undefined}>
                 <MessageBubble
                   message={msg}
                   onApprove={onApproval ? (id) => onApproval(id, true) : undefined}
@@ -390,6 +422,20 @@ export function Chat({
 
       {/* Input area */}
       <div className="border-t border-zinc-800/60 bg-[#0d1117]">
+        <AgentRecovery workspace={workspace} sessionId={sessionId} busy={busy} language={appLanguage} />
+        <div className="px-3 pt-2"><button type="button" disabled={noWorkspace || loadingSession || preparing}
+          aria-expanded={showMention} aria-controls="project-attachment-choices"
+          className="rounded border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+          onClick={() => { setShowMention(v => !v); setMentionQuery(''); void collectFiles('') }}>
+          {L ? 'Добавить файл проекта' : 'Add project file'}
+        </button></div>
+        {busy && <div className="px-3 pt-2">
+          <select aria-label={L ? 'Как применить сообщение' : 'Message timing'} value={queueMode}
+            disabled={preparing} onChange={e => setDraft(d => ({ ...d, mode: e.target.value as 'steer' | 'followup' }))} className="rounded border border-zinc-700 bg-zinc-900 p-1 text-xs text-zinc-300">
+            <option value="followup">{L ? 'Следующее задание' : 'Next task'}</option>
+            <option value="steer">{L ? 'Уточнение текущего задания' : 'Steer current task'}</option>
+          </select>
+        </div>}
         {/* Queued messages (stacked while the agent is busy) */}
         {queuedMessages.length > 0 && (
           <div className="flex flex-col gap-1 px-3 pt-2.5 pb-1">
@@ -403,7 +449,9 @@ export function Chat({
                 className="group flex items-start gap-1.5 px-2.5 py-1.5 bg-amber-500/8 border border-amber-500/20 rounded text-[12px]"
               >
                 <span className="text-amber-400/60 text-[10px] tabular-nums mt-0.5 shrink-0">{i + 1}.</span>
-                <span className="flex-1 min-w-0 text-zinc-300 whitespace-pre-wrap break-words line-clamp-3">{q.text}</span>
+                <span className="flex-1 min-w-0 text-zinc-300 whitespace-pre-wrap break-words line-clamp-3">
+                  <span className="text-zinc-500">{q.mode === 'steer' ? (L ? 'Уточнение: ' : 'Steering: ') : (L ? 'Следующее: ' : 'Next: ')}</span>{q.text}
+                </span>
                 {onRemoveQueued && (
                   <button
                     onClick={() => onRemoveQueued(q.id)}
@@ -465,7 +513,8 @@ export function Chat({
 
         {/* Attached files */}
         {attachedFiles.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-3 pt-2.5 pb-1">
+          <div className="flex flex-wrap gap-1.5 px-3 pt-2.5 pb-1" aria-label={L ? 'Материалы задания' : 'Task materials'}>
+            <p className="w-full text-xs text-zinc-400">{L ? 'Ссылки на файлы проекта. Агент прочитает их инструментами; содержимое ещё не прочитано.' : 'Project file references. The agent will read them with tools; contents have not been read yet.'}</p>
             {attachedFiles.map((f) => (
               <span
                 key={f.path}
@@ -474,7 +523,9 @@ export function Chat({
                 <span className="text-blue-400/60">@</span>
                 <span className="max-w-[180px] truncate">{f.name}</span>
                 <button
+                  disabled={preparing}
                   onClick={() => removeFile(f.path)}
+                  aria-label={(L ? 'Убрать файл ' : 'Remove file ') + f.name}
                   className="ml-0.5 text-blue-400/50 hover:text-blue-300 cursor-pointer text-[10px]"
                 >
                   ✕
@@ -484,17 +535,20 @@ export function Chat({
           </div>
         )}
 
+        {sendError && <p role="alert" className="whitespace-pre-wrap px-3 py-2 text-sm text-amber-200">{sendError}</p>}
         {/* Mention dropdown */}
         <div className="relative">
-          {showMention && mentionFiles.length > 0 && (
-            <div className="absolute bottom-full left-0 right-0 mx-3 mb-1 bg-zinc-900 border border-zinc-700/60 rounded-lg shadow-xl overflow-hidden z-50 max-h-[240px] overflow-y-auto">
+          {showMention && (
+            <div id="project-attachment-choices" className="absolute bottom-full left-0 right-0 mx-3 mb-1 bg-zinc-900 border border-zinc-700/60 rounded-lg shadow-xl overflow-hidden z-50 max-h-[240px] overflow-y-auto">
               <div className="px-2.5 py-1.5 text-[10px] text-zinc-500 uppercase tracking-wider border-b border-zinc-800/60">
                 {L ? 'Файлы проекта' : 'Project files'}
               </div>
+              {!mentionFiles.length && <p className="p-3 text-xs text-zinc-400">{L ? 'Файлы не найдены. Проверьте папку проекта или уточните имя после @.' : 'No files found. Check the project folder or refine the name after @.'}</p>}
               {mentionFiles.map((f, i) => (
                 <button
                   key={f.path}
-                  onMouseDown={(e) => { e.preventDefault(); insertFile(f) }}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => insertFile(f)}
                   className={`w-full px-2.5 py-1.5 text-left text-[12px] font-mono flex items-center gap-2 cursor-pointer ${
                     i === mentionIndex
                       ? 'bg-blue-500/15 text-blue-300'
@@ -515,10 +569,11 @@ export function Chat({
               value={input}
               onChange={(e) => handleInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={noWorkspace}
+              disabled={noWorkspace || loadingSession || preparing}
+              aria-label={L ? 'Задание или уточнение агенту' : 'Task or clarification for the agent'}
               placeholder={noWorkspace
                 ? (L ? 'Сначала выбери проект ←' : 'Select a project first ←')
-                : busy
+                : loadingSession ? (L ? 'Открываю историю задачи…' : 'Opening task history…') : busy
                   ? (L ? 'Агент занят — сообщение встанет в очередь…' : 'Agent busy — message will be queued…')
                   : hasAttachments
                     ? (L ? 'Добавь описание задачи…' : 'Describe the task…')
@@ -528,11 +583,12 @@ export function Chat({
             />
             <button
               onClick={handleSend}
-              disabled={(!input.trim() && !hasAttachments) || noWorkspace}
+              disabled={preparing || loadingSession || (!input.trim() && !hasAttachments) || noWorkspace}
+              aria-label={preparing ? (L ? 'Проверяю материалы' : 'Checking materials') : busy ? (L ? 'Добавить сообщение в очередь' : 'Queue message') : (L ? 'Отправить задание' : 'Send task')}
               title={busy ? (L ? 'Добавить в очередь' : 'Add to queue') : undefined}
               className="w-8 h-8 flex items-center justify-center text-zinc-500 hover:text-blue-400 disabled:opacity-20 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer text-sm mr-1.5 mb-1"
             >
-              {busy ? '＋' : '➤'}
+              {preparing ? '…' : busy ? '＋' : '➤'}
             </button>
           </div>
         </div>

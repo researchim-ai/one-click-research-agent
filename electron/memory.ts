@@ -1,9 +1,10 @@
+import { appDataRoot } from './data-dir'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import * as os from 'os'
 
-const MEMORY_DIR = path.join(os.homedir(), '.one-click-agent', 'memory')
+const MEMORY_DIR = path.join(appDataRoot(), 'memory')
 
 export interface Finding {
   id: string

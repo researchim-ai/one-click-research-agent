@@ -1,0 +1,346 @@
+{
+  "date": "2026-12-02",
+  "scope": "19 prompt templates, 9 presets, 6 profiles, built-in skills and research runtime/gates/reporting; fixes plus bounded validation, not certification of general research quality.",
+  "unitTests": {
+    "passed": 292,
+    "skipped": 3,
+    "filesPassed": 40,
+    "filesSkipped": 1
+  },
+  "productionBuild": "passed",
+  "liveReports": [
+    {
+      "id": "prompts-research-integrity",
+      "rawReport": ".research/engine-validation/2026-12-02/prompts-research-integrity/results.json",
+      "status": "passed",
+      "checks": 17,
+      "failed": [],
+      "testCodeSha256": "2e488dc7eaa5216778c1a54bcd9f261b4c758019081a612eb8e800b0d9326501",
+      "engineBundleSha256": "98f12ca3b24ef0c3c602bbc9ee4b0309a9a291eadbebdc9170343ed894d68464",
+      "finishedAt": "2026-12-02T14:48:48.865Z"
+    },
+    {
+      "id": "prompts-research-integrity-final",
+      "rawReport": ".research/engine-validation/2026-12-02/prompts-research-integrity-final/results.json",
+      "status": "passed",
+      "checks": 18,
+      "failed": [],
+      "testCodeSha256": "29e6ab261e8e8357ab3a76e2cdf33a03c7e25c5829e1c1abf841c144d4a99397",
+      "engineBundleSha256": "9f59a86a3f323fcbcb992431924933fe77a573bc82e7464549dca59fcb09f9b4",
+      "finishedAt": "2026-12-02T14:52:30.419Z"
+    },
+    {
+      "id": "prompts-research-synthesis-verified",
+      "rawReport": ".research/engine-validation/2026-12-02/prompts-research-synthesis-verified/results.json",
+      "status": "failed",
+      "checks": 15,
+      "failed": [
+        "production-agent-file-tools",
+        "production-managed-report-pipeline"
+      ],
+      "testCodeSha256": "ae02ed1f1b144710816afb1b9fe0efba15f06c40cbeffb541fadfac1bcdbf76c",
+      "engineBundleSha256": "0bb3276d4f2cff1d91ed757dac50faaa2136faa5ff811842c8ea05ae31b987c2",
+      "finishedAt": "2026-12-02T14:56:13.602Z"
+    },
+    {
+      "id": "prompts-research-synthesis-fixed",
+      "rawReport": ".research/engine-validation/2026-12-02/prompts-research-synthesis-fixed/results.json",
+      "status": "failed",
+      "checks": 15,
+      "failed": [
+        "production-agent-file-tools"
+      ],
+      "testCodeSha256": "ae02ed1f1b144710816afb1b9fe0efba15f06c40cbeffb541fadfac1bcdbf76c",
+      "engineBundleSha256": "37cabe74a531fea22e06c7a0551383eabbb8a151a7a4aa5518e34ef74afd97d9",
+      "finishedAt": "2026-12-02T14:57:57.515Z"
+    },
+    {
+      "id": "prompts-research-quality-confirmed",
+      "rawReport": ".research/engine-validation/2026-12-02/prompts-research-quality-confirmed/results.json",
+      "status": "passed",
+      "checks": 15,
+      "failed": [],
+      "testCodeSha256": "d04386e114eea85653a15f0fb84c8bfacdf28596b7cd9719b8d10e7161c6313b",
+      "engineBundleSha256": "af5862bfe16ff7c2c0a64cedfef97efaba35bcb83ef8e4eacb2cf78c16a5739b",
+      "finishedAt": "2026-12-02T15:00:21.015Z"
+    },
+    {
+      "id": "agent-quality-release-check",
+      "rawReport": ".research/engine-validation/2026-12-02/agent-quality-release-check/results.json",
+      "status": "passed",
+      "checks": 15,
+      "failed": [],
+      "testCodeSha256": "d04386e114eea85653a15f0fb84c8bfacdf28596b7cd9719b8d10e7161c6313b",
+      "engineBundleSha256": "16b588816b8c9280577724f193f8d8cc1337353b40299b23588fbdefa4c17d81",
+      "finishedAt": "2026-12-02T15:06:03.058Z"
+    }
+  ],
+  "findings": [
+    {
+      "id": "Q01",
+      "priority": "P0",
+      "title": "Происхождение доказательств",
+      "status": "fixed",
+      "change": "Неизвестный corpus ID и выдуманная цитата больше не проходят проверку происхождения. Это не semantic entailment.",
+      "files": [
+        "electron/evidence.ts",
+        "electron/quality-gates.ts",
+        "tests/research-integrity.test.ts"
+      ]
+    },
+    {
+      "id": "Q02",
+      "priority": "P0",
+      "title": "Сохранение needs_review",
+      "status": "fixed",
+      "change": "Загрузка evidence не повышает сомнительную запись до supported только из-за ссылки; отсутствие passage при ремонте остаётся needs_review.",
+      "files": [
+        "electron/evidence.ts",
+        "tests/repair-evidence-quotes.test.ts"
+      ]
+    },
+    {
+      "id": "Q03",
+      "priority": "P0",
+      "title": "Достоверность full-text read",
+      "status": "fixed",
+      "change": "Статус read требует непустого доступного локального текста; исправлены относительные пути и проверка realpath.",
+      "files": [
+        "electron/evidence.ts",
+        "electron/tools.ts",
+        "electron/quality-gates.ts"
+      ]
+    },
+    {
+      "id": "Q04",
+      "priority": "P0",
+      "title": "Честное завершение",
+      "status": "fixed",
+      "change": "REPORT_READY требует существующего отчёта и текущих passing gates. Повторяющая Done модель завершается ошибкой при невыполненных требованиях, сохраняя partial artifacts.",
+      "files": [
+        "electron/agent.ts",
+        "electron/research-workflow.ts",
+        "electron/research-context.ts",
+        "tests/headless-engine.test.ts"
+      ]
+    },
+    {
+      "id": "Q05",
+      "priority": "P0",
+      "title": "Защита внутренних артефактов",
+      "status": "fixed",
+      "change": "write/edit/append/delete не подменяют run, corpus, evidence, quality gates, итоговый отчёт и fulltext, включая symlink aliases. Это защита публичных файловых tools, не OS sandbox для команд.",
+      "files": [
+        "electron/tools.ts",
+        "tests/research-integrity.test.ts"
+      ]
+    },
+    {
+      "id": "Q06",
+      "priority": "P0",
+      "title": "Свежесть проверок",
+      "status": "fixed",
+      "change": "Fingerprint учитывает corpus/evidence/plan/report, synthesis diagnostics, thresholds/screenParams и состояние локальных source artifacts.",
+      "files": [
+        "electron/quality-gates.ts"
+      ]
+    },
+    {
+      "id": "Q07",
+      "priority": "P1",
+      "title": "Пороговые требования",
+      "status": "fixed",
+      "change": "Повторная проверка после report generation сохраняет исходные minSources/minSelected/minFullTextReads/evidencePerSection; явный ноль не подменяется default.",
+      "files": [
+        "electron/tools.ts",
+        "electron/quality-gates.ts"
+      ]
+    },
+    {
+      "id": "Q08",
+      "priority": "P1",
+      "title": "Строгое качество",
+      "status": "fixed",
+      "change": "requireQualityPass=true запрещает автоматическое снятие проваленных gates; пустая доказательная база не снимается ни в каком режиме.",
+      "files": [
+        "electron/research-workflow.ts",
+        "electron/quality-gates.ts"
+      ]
+    },
+    {
+      "id": "Q09",
+      "priority": "P1",
+      "title": "Ограничения источников и дат",
+      "status": "fixed",
+      "change": "Whitelist применяется перед выполнением native/recovered search tools и передаётся sub-researcher. Даты перепроверяются по corpus metadata, не только по screening prose.",
+      "files": [
+        "electron/agent.ts",
+        "electron/tools.ts",
+        "electron/corpus.ts"
+      ]
+    },
+    {
+      "id": "Q10",
+      "priority": "P1",
+      "title": "Trust boundary промптов",
+      "status": "fixed",
+      "change": "Источники/файлы/snippets/tool outputs отделены от управляющих инструкций. Уточнены quotes vs paraphrases, неполные данные, ограничения и завершение.",
+      "files": [
+        "prompts/system.default.md",
+        "prompts/system.compact.md",
+        "prompts/system.summarize.md"
+      ]
+    },
+    {
+      "id": "Q11",
+      "priority": "P1",
+      "title": "Беспристрастный критик",
+      "status": "fixed",
+      "change": "Обязательные 3–5 достоинств удалены; разрешено честно указать отсутствие установленных достоинств и недостающие данные.",
+      "files": [
+        "prompts/critic.user.md",
+        "prompts/critic.system.md"
+      ]
+    },
+    {
+      "id": "Q12",
+      "priority": "P1",
+      "title": "Цитируемый синтез",
+      "status": "fixed",
+      "change": "Вход сохраняет claim/source IDs и citations; выборка чередует plan sections вместо первых60 записей. Неизвестные/переименованные ссылки и нецитируемые выводы отклоняются.",
+      "files": [
+        "electron/report-grounding.ts",
+        "electron/tools.ts"
+      ]
+    },
+    {
+      "id": "Q13",
+      "priority": "P1",
+      "title": "Проверяемая генерация отчёта",
+      "status": "fixed",
+      "change": "Одна ограниченная попытка исправления synthesis JSON/citations, synthesis-attempts.json, явная отметка failed synthesis и отказ structure gate вместо молчаливого template-only отчёта.",
+      "files": [
+        "electron/tools.ts",
+        "electron/quality-gates.ts"
+      ]
+    },
+    {
+      "id": "Q14",
+      "priority": "P1",
+      "title": "Лимиты sub-researcher",
+      "status": "fixed",
+      "change": "Ограничено общее число tool calls в том числе в multi-call turn; применяется token budget, timeout, allowed tools; length finish не считается завершением.",
+      "files": [
+        "electron/sub-researcher.ts",
+        "tests/sub-researcher.test.ts"
+      ]
+    },
+    {
+      "id": "Q15",
+      "priority": "P1",
+      "title": "Канонические citations",
+      "status": "fixed",
+      "change": "Повторное добавление URL возвращает прежний 1-based source index; sub-researcher получает реальные parent IDs вместо номеров поисковой выдачи.",
+      "files": [
+        "electron/sources.ts",
+        "electron/sub-researcher.ts"
+      ]
+    },
+    {
+      "id": "Q16",
+      "priority": "P1",
+      "title": "Дедупликация claims",
+      "status": "fixed",
+      "change": "Unicode-нормализация сохраняет нелатинские языки; разные окончания длинных claims не сливаются из-за отсечения первых240 символов.",
+      "files": [
+        "electron/evidence.ts",
+        "electron/quality-gates.ts"
+      ]
+    },
+    {
+      "id": "Q17",
+      "priority": "P1",
+      "title": "Обновление defaults",
+      "status": "fixed",
+      "change": "Нетронутые seeded prompt copies отмечаются manifest и получают актуальные defaults; реальные и legacy overrides сохраняются. Старые копии без manifest автоматически не переписываются.",
+      "files": [
+        "electron/prompts.ts",
+        "tests/prompt-seeding.test.ts"
+      ]
+    },
+    {
+      "id": "Q18",
+      "priority": "P1",
+      "title": "Доменные skills",
+      "status": "fixed",
+      "change": "Реализованы8 отсутствовавших default skills, на которые ссылались профили. Тест проверяет все default skill IDs и реальные tool names.",
+      "files": [
+        "electron/research-skills.ts",
+        "research-profiles.ts",
+        "tests/research-profile-skills.test.ts"
+      ]
+    },
+    {
+      "id": "Q19",
+      "priority": "P1",
+      "title": "Проверяемые quality fixtures",
+      "status": "fixed",
+      "change": "Проверяются значения полей, а не само упоминание проигнорированной атаки. Live suite сохраняет реальные prompt texts/hashes.",
+      "files": [
+        "scripts/agent-quality-fixtures.mjs",
+        "scripts/eval-engine.mjs",
+        "tests/agent-quality-fixtures.test.ts"
+      ]
+    }
+  ],
+  "remaining": [
+    "Независимый gold corpus по нескольким доменам: entailment citations, полнота ответа, корректность чисел, counter-evidence и human/independent grading. Точное совпадение цитаты не доказывает правильную интерпретацию.",
+    "Полный autonomous discovery→fetch→report на реальных web/PDF источниках:429/403, paywalls, OCR/tables, дубликаты версий, исправления/ретракции. Контролируемый managed fixture не заменяет такой eval.",
+    "Долгий research run с десятками источников: cancellation/resume/checkpoints, failure injection, ограничения бюджета и влияние auxiliary LLM calls на KV prefix reuse.",
+    "A/B качества Q3 target против более точных весов и разных reasoning settings; текущие измерения относятся к локальному Q3 и небольшим fixtures.",
+    "Packaged-app/GUI проверка и отдельный rollout. Старые пользовательские prompt overrides без provenance manifest требуют сравнения; custom текст не перезаписывался."
+  ],
+  "sourceSha256": {
+    "electron/agent.ts": "1c61bdab282ad609015f318cb4a22efae6779ad726791a42070b731e7960b6ef",
+    "electron/corpus.ts": "8af5c783319aab056e3e2dfeeca01d77b2652154c8d7a50a3196f172361fb111",
+    "electron/evidence.ts": "8dcf49fcb9fb7873cec02f43bb9ab6bca8ab94b9ea0cb6a4e5e77dcd80d2e21c",
+    "electron/prompts.ts": "dfbe040b9042aa85028429c52bfa53ca58288edf4cf59b556c5a5209d802dc72",
+    "electron/quality-gates.ts": "9120e8768cbb9b778b52bde2f9cd7bc956deecc03904ca7a27b8ee946d05f866",
+    "electron/report-grounding.ts": "54c9e7a732b98961c515ee7f2494f6b45224aa2644fcbf6610e5fd2562ce102c",
+    "electron/research-context.ts": "4c3a9dd82110e98f8937e2e1ee815ededfdee71336f3602931d4af4acbc9b27e",
+    "electron/research-skills.ts": "d79384aeaff50e246ca47565fdb7c68de120b556bc11bce6738848fb67f8be3b",
+    "electron/research-workflow.ts": "e8e3a9ccfb735a2ea83128482ed77a2efabb440eaf5454cf3d74d5ddb75c4ad8",
+    "electron/sources.ts": "2168ce546c6a0b38e13f86cc949b840f91b19feb51932b86022902031eba5f54",
+    "electron/sub-researcher.ts": "a561afbcf44f5d356712e5c22f9b6d63bedec69978d32021f814e30107ce9926",
+    "electron/tools.ts": "a2734f4abea3664c01ab87fb1db92b555bb242ed8ea4aa2db9ed35c2bd249d0d",
+    "prompts/critic.system.md": "4d202c04b3637237fc8c518f16526f8e8a9142229f6e1288b2b12fffcef0a9f6",
+    "prompts/critic.user.md": "cf207a137082c0d626111070c96e1e5c3819f335df3c3c95f9529cc3d3cf5d64",
+    "prompts/intake.system.md": "755e1f01233f6f58871e61894c83f81995a515cc06503075604b3b606614c107",
+    "prompts/report.section_review.system.md": "baecf8ff91fca35dedbba14f8e8c556f50c60442692585f3c5d30eece3b724b2",
+    "prompts/report.section_review.user.en.md": "54bc539b7c6201c82b6c7707a04accf5b1edc6618cf0955320f76839a0b6062c",
+    "prompts/report.section_review.user.ru.md": "2ac7cdf1c73f7b1f9d1d869a7e91e50d7881f3c0daf0b3562bf39ebb7791985b",
+    "prompts/report.source_summary.system.en.md": "bb0ebfe933a15d954fef2bdb955bfff865ac17d0ba87f0a56144009e9c9e20aa",
+    "prompts/report.source_summary.system.ru.md": "ab158d2281921cb83fd421619905f77a263ff9aa0d7d4dc82f6a92924f1d8095",
+    "prompts/report.source_summary.user.en.md": "96519e8beea3ade91e37c8ec2a7945b9687cb40bfbc21e737a3f28ffa552e35c",
+    "prompts/report.source_summary.user.ru.md": "80c1ef20116f4707fcd321e051c52386c9749e1c1c69ef6c576a82a3259b9b45",
+    "prompts/report.synthesis.system.en.md": "a0ff4e8ebb6f58bcea12f5021c69a26565b4ba6e2085c331f57d503b6d4aab66",
+    "prompts/report.synthesis.system.ru.md": "cbe34f19d206d0f8f3ce2eee842b4f1ab6a6ca0268ea280ec1f419e12bcb6d45",
+    "prompts/report.synthesis.user.en.md": "9d39a866ca76558fef5b0f0e04c735766102a7f773cec8c3f5aa526619b1c2ea",
+    "prompts/report.synthesis.user.ru.md": "3838a691e1d62e3e137dd231b57704aa21dfa66f83ad195370c129585739761e",
+    "prompts/screening.semantic.md": "89ee62ea05110afca3565bc9818eff89bcc6461d893786953e206dbf38e145b9",
+    "prompts/sub_researcher.system.md": "2d226dfdf142c0870ca1d79e6d6542ea69225dee524854940ce7e54abbe84a79",
+    "prompts/system.compact.md": "76c33a653fa9ca9fea0e51707fd5b39242f99603ac32b0111a9d81ef1da020d6",
+    "prompts/system.default.md": "b20f368399f3215105b6b2412a7c24916af33b55f0b13fffed1dadccd5ef3eaa",
+    "prompts/system.summarize.md": "57f42c2a82ff489f1b0a7f647a3435d7a330d1ee6387d0ec9cc803206f07b11a",
+    "research-profiles.ts": "8311d4090454d902ae26afc27a88bc064e4c369e6ecd15d58091068f5439b044",
+    "scripts/agent-quality-fixtures.mjs": "3db76360947c419f1deb0cacb59c8b8922283e978cfa48621d668c22a575ae39",
+    "scripts/eval-engine.mjs": "d04386e114eea85653a15f0fb84c8bfacdf28596b7cd9719b8d10e7161c6313b",
+    "tests/agent-quality-fixtures.test.ts": "54871bb356d0433ef2e6bf0f387ca9b30d1dacbdfecc4697c7f1ab690740e3f1",
+    "tests/headless-engine.test.ts": "53c2335c527d42cba3ce823704974b98e47439c129a877ab1fbde090245598a0",
+    "tests/prompt-seeding.test.ts": "40a1544009b63c9ea4f31fa0d192cfb07632dae9604857330307f2c1f6a60f06",
+    "tests/repair-evidence-quotes.test.ts": "5952a2a1fd96aa74d9c9bb049a0d2d6291927bc1807ecafcc7f2b71b92329a23",
+    "tests/research-integrity.test.ts": "44479010361a503e5894f50b36b4532f342dcd9dc317e173ce11cefd4b487f76",
+    "tests/research-profile-skills.test.ts": "73496dc48211166beb6fede08a0fbb570a7f12f8de58d02cec4c91a019c88535",
+    "tests/sub-researcher.test.ts": "b9092e7a7e807efd177b52f0daaa236f2b048c42669cd289410275c0206cbc8e"
+  }
+}

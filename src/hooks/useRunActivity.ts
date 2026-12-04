@@ -44,7 +44,7 @@ function isNoteworthyStatus(content: string): boolean {
  * phase, runtime-guard notes) from the agent-event stream. Works for ANY run, not just
  * research; the research FSM/gate overlay is fetched separately via getRunGraph.
  */
-export function useRunActivity() {
+export function useRunActivity(sessionId: string | null, workspace?: string) {
   const [steps, setSteps] = useState<RunStep[]>([])
   const [currentPhase, setCurrentPhase] = useState<AgentActivityPhase | null>(null)
   const [activityLabel, setActivityLabel] = useState<string | null>(null)
@@ -60,8 +60,10 @@ export function useRunActivity() {
   }, [])
 
   useEffect(() => {
-    if (!window.api?.onAgentEvent) return
+    clear()
+    if (!sessionId || !window.api?.onAgentEvent) return
     const off = window.api.onAgentEvent((ev: AgentEvent) => {
+      if (ev.sessionId !== sessionId || (workspace && ev.workspace !== workspace)) return
       switch (ev.type) {
         case 'tool_call': {
           const name = ev.name ?? 'tool'
@@ -123,7 +125,7 @@ export function useRunActivity() {
       }
     })
     return off
-  }, [])
+  }, [sessionId, workspace, clear])
 
   const failedCount = useMemo(() => steps.filter((s) => s.status === 'failed').length, [steps])
 

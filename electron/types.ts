@@ -62,11 +62,18 @@ export interface CorpusSelectionPayload {
 }
 
 export interface AgentEvent {
-  type: 'status' | 'thinking' | 'tool_call' | 'tool_result' | 'response' | 'error' | 'command_approval' | 'context_usage' | 'new_turn' | 'tool_streaming' | 'stream_stats' | 'open_file' | 'agent_activity' | 'corpus_selection'
+  runId?: string
+  sessionId?: string
+  workspace?: string
+  type: 'run_finished' | 'task_state' | 'status' | 'thinking' | 'tool_call' | 'tool_result' | 'tool_outcome' | 'tool_loadout' | 'inbox' | 'inbox_applied' | 'response' | 'error' | 'command_approval' | 'context_usage' | 'new_turn' | 'tool_streaming' | 'stream_stats' | 'open_file' | 'agent_activity' | 'corpus_selection'
   content?: string
   name?: string
   args?: Record<string, unknown>
   result?: string
+  task?: import('./task-state').AgentTask
+  toolOutcome?: import('./tool-registry').ToolResult
+  toolLoadout?: { phase: string; activeTools: string[]; deferredCount: number; schemaBytes: number }
+  inbox?: import('./durable-run').InboxMessage[]
   done?: boolean
   approvalId?: string
   toolStreamPath?: string
@@ -164,4 +171,8 @@ export interface WebSearchStatus {
   effectiveBaseUrl: string | null
   healthy: boolean
   detail: string
+}
+
+export interface DesktopRunSnapshot {
+  workspace: string; sessionId: string; runId?: string; startedAt?: number; pendingApprovals?: AgentEvent[]
 }

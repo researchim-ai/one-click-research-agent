@@ -1,0 +1,155 @@
+{
+  "date": "2026-12-02",
+  "scope": "production runtime review and fixes after durable/cross-platform packages",
+  "findings": [
+    {
+      "id": "A01",
+      "priority": "P0",
+      "title": "Incomplete/error/malformed model stream could reach tool execution",
+      "file": "electron/agent.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A02",
+      "priority": "P1",
+      "title": "DONE handling and idle timer/reader cleanup",
+      "file": "electron/agent.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A03",
+      "priority": "P0",
+      "title": "Nested tool-shaped payload parsed as another action",
+      "file": "electron/tool-call-parser.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A04",
+      "priority": "P1",
+      "title": "Mixed call order and nested JSON parsing",
+      "file": "electron/tool-call-parser.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A05",
+      "priority": "P1",
+      "title": "Missing/duplicate provider call IDs",
+      "file": "electron/agent.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A06",
+      "priority": "P1",
+      "title": "Inherited required arguments and XML prototype handling",
+      "file": "electron/tool-registry.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A07",
+      "priority": "P1",
+      "title": "Failed lease initialization strands live PID ownership",
+      "file": "electron/durable-run.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A08",
+      "priority": "P1",
+      "title": "Full journal clone on inbox hot path and oversized recovery IPC",
+      "file": "electron/durable-run.ts",
+      "status": "fixed"
+    },
+    {
+      "id": "A09",
+      "priority": "P1",
+      "title": "Denied write counted as a created file",
+      "file": "electron/agent.ts",
+      "status": "fixed"
+    }
+  ],
+  "tests": {
+    "passed": 344,
+    "skipped": 3,
+    "testFilesPassed": 46,
+    "testFilesSkipped": 1,
+    "newRegressionCases": 18,
+    "reasonForSkipped": "Existing live intake suite expects port 7863"
+  },
+  "build": {
+    "production": "passed",
+    "typecheck": "passed",
+    "standaloneBuildAndExports": "passed",
+    "diffWhitespaceCheck": "passed"
+  },
+  "realModel": {
+    "status": "passed",
+    "passed": 16,
+    "total": 16,
+    "device": "CUDA1 / RTX 3090",
+    "ctx": 131072,
+    "model": "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+    "backendVersion": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+    "engineBundleSha256": "0d7d02d1a5a6247231c4f5a42c47a2d009a0cb12757e7cb5db430c5e65c55ff3",
+    "postReportGatesPassed": 19,
+    "postReportGatesTotal": 19,
+    "managedReportChars": 9076,
+    "rawReport": ".research/engine-validation/2026-12-02/agent-runtime-audit-final/results.json",
+    "serverStopped": true,
+    "postRunGpu1UsedMiB": 13,
+    "postRunGpu1FreeMiB": 24361,
+    "scope": "controlled functional fixtures; not general research quality, citation entailment or performance A/B"
+  },
+  "queueCloneMicrobenchmark": {
+    "runtime": "v22.14.0",
+    "platform": "linux",
+    "completedActions": 50,
+    "argumentBytesPerAction": 65536,
+    "fullViewJsonBytes": 3290641,
+    "inboxJsonBytes": 56,
+    "iterationsPerSample": 100,
+    "samples": 5,
+    "fullViewMs": [
+      24.37364500000001,
+      26.961217000000005,
+      26.395587000000006,
+      24.197621999999996,
+      23.825649000000027
+    ],
+    "inboxOnlyMs": [
+      0.14002499999998008,
+      0.10209300000002486,
+      0.09797500000001946,
+      0.11702100000002247,
+      0.09822500000001355
+    ],
+    "scope": "Synthetic Node.js structuredClone microbenchmark on stored payloads; not model, GPU, research quality or end-to-end latency benchmark.",
+    "fullViewMedianMs": 24.37364500000001,
+    "inboxOnlyMedianMs": 0.10209300000002486
+  },
+  "rawCpuArtifacts": ".research/engine-validation/2026-12-02/agent-runtime-audit-validation",
+  "crossPlatform": {
+    "targets": [
+      "win32",
+      "linux",
+      "darwin"
+    ],
+    "localPlatform": "linux",
+    "windowsAndMacosNativeCi": "prepared, not run remotely"
+  },
+  "next": [
+    "phase-based tool loadouts and deferred discovery",
+    "context/provider interfaces and versioned RPC",
+    "independent research quality and semantic entailment cohort",
+    "stricter commit boundary for arbitrary prose text-tool fallback",
+    "interactive UI e2e and native Windows/macOS CI results"
+  ],
+  "sourceSha256": {
+    "electron/agent.ts": "be9ea9cea574fbbbd356291435e23424e891eb4fa06ef038538a67b1e291ca44",
+    "electron/durable-run.ts": "bfaaab9fcc6e5839512ccd3683a48d13da72980f1422cc92a9037b2c265d35a9",
+    "electron/tool-call-parser.ts": "e46fdbf5318ef66e2352df000005fa7c2c6185a7a16a907eb508ec609065b1e5",
+    "electron/tool-registry.ts": "d4276b326367c8dad03ff2ca139ac5d4a6860ecac4e2ddec77d82f52f7bdaee0",
+    "electron/atomic-file.ts": "6754fbf173a77f8109d7f374437150b4b9a281458304b589dae7130c085e4a88",
+    "electron/main.ts": "0a1c6d4ca148cbba4d67417d2d4e911baefacfa237346bc4ac6ecfabed52a37f",
+    "src/components/AgentRecovery.tsx": "7dd1e2d27fca75d79b694c5a9a5423a8a88e658afdb0437ae2aaf60584bec455",
+    "src/env.d.ts": "38e55d2a37f2cac188ddc8905f2ac9de6f871950384e21d8d5343960259e8570"
+  }
+}

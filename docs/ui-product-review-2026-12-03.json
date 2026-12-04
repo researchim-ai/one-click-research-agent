@@ -1,0 +1,342 @@
+{
+  "date": "2026-12-03",
+  "workspace": "/home/user/workspace/one-click-research-agent",
+  "method": {
+    "codeReview": true,
+    "rendererInspection": true,
+    "rendererMode": "Current built React renderer in browser, isolated mock IPC and synthetic research records; not native Electron e2e.",
+    "viewport": "1280x720",
+    "visited": [
+      "dashboard",
+      "new research dialog",
+      "manual research form",
+      "model settings",
+      "research settings",
+      "research library"
+    ],
+    "reproduced": [
+      "maxSources=10 and minSelectedSources=12 permits Start with topic",
+      "settings DOM lacks role=dialog and contains 8 unlabelled visible form controls"
+    ],
+    "notPerformed": [
+      "GPU inference run this turn",
+      "native Windows/macOS UI test",
+      "screen-reader user test",
+      "end-to-end real IPC/source mutation test",
+      "user research or demand validation"
+    ],
+    "productionCodeChanged": false
+  },
+  "findings": [
+    {
+      "id": "UI-01",
+      "priority": "P1",
+      "title": "Dashboard может показывать другое исследование",
+      "observed": "Чат привязан к sessionId, но getResearchDashboard(workspace) выбирает latest run по mtime run.json. Артефакты перечисляются для всей папки; getResearchPlan читает общий root.",
+      "proposal": "Ввести явный selectedResearchId/outputDir и передавать его во все панели, mutations и exports. Смена чата и открытие исследования — разные явные операции.",
+      "file": "/home/user/workspace/one-click-research-agent/electron/main.ts",
+      "line": 1059,
+      "evidence": "Исходный код",
+      "acceptance": "Два runs в одной папке: переключение с A на B показывает план, источники, отчёт и события только B."
+    },
+    {
+      "id": "UI-02",
+      "priority": "P1",
+      "title": "Можно запустить противоречивые требования",
+      "observed": "В ручной форме при теме, maxSources=10 и minSelectedSources=12 кнопка запуска активна. canStart проверяет только тему и busy.",
+      "proposal": "Общий валидатор UI + engine: непротиворечивые квоты, конечные числа, корректные даты. Ошибка рядом с полем; предложить исправление и сохранить черновик.",
+      "file": "/home/user/workspace/one-click-research-agent/src/components/NewResearchDialog.tsx",
+      "line": 168,
+      "evidence": "Воспроизведено в renderer + исходный код",
+      "acceptance": "max=10/min=12 не отправляется; пользователь видит объяснение. Невалидный payload отклоняется также через CLI."
+    },
+    {
+      "id": "UI-03",
+      "priority": "P1",
+      "title": "Не все checkpoints гарантированы движком",
+      "observed": "Мастер предлагает plan/corpus/evidence/report. Для plan есть явная runtime-остановка; corpus/evidence/report передаются текстовыми инструкциями в prompt.",
+      "proposal": "Хранить checkpoint policy и approved revision в run spec. При достижении границы engine переходит в awaiting_review; UI показывает Утвердить / Изменить.",
+      "file": "/home/user/workspace/one-click-research-agent/src/App.tsx",
+      "line": 246,
+      "evidence": "Исходный код; выполнение трёх остальных checkpoints отдельно не проверялось",
+      "acceptance": "Даже модель, продолжающая tool calls после corpus, не проходит границу без approval; после resume решение сохранено."
+    },
+    {
+      "id": "UI-04",
+      "priority": "P1",
+      "title": "Выбор источников не равен готовности поиска",
+      "observed": "Picker показывает все движки и запрещает отключить последний; Web лишь поясняет зависимость от SearXNG. Нет отдельного входа Только мои документы.",
+      "proposal": "Preflight выбранных connectors с состояниями доступен/не настроен/лимит. Разделить сетевой поиск, загрузку URL и чтение локальных документов. Добавить гарантируемый offline mode на уровне engine.",
+      "file": "/home/user/workspace/one-click-research-agent/src/components/NewResearchDialog.tsx",
+      "line": 125,
+      "evidence": "Renderer + исходный код",
+      "acceptance": "Недоступный обязательный поиск не маскируется как готовый. Offline-задача по локальным файлам не вызывает внешние endpoints."
+    },
+    {
+      "id": "UI-05",
+      "priority": "P1",
+      "title": "Ошибка загрузки dashboard выглядит как пустой экран",
+      "observed": "При ошибке IPC data становится null; пользователь получает совет выбрать файл или начать исследование. Предыдущий snapshot теряется.",
+      "proposal": "Сохранить последнее состояние с пометкой устарело, временем обновления, причиной и кнопкой Повторить. Разделить loading / empty / error / stale.",
+      "file": "/home/user/workspace/one-click-research-agent/src/components/ResearchDashboard.tsx",
+      "line": 71,
+      "evidence": "Исходный код",
+      "acceptance": "При временной ошибке IPC прогресс не исчезает; повтор восстанавливает данные без нового run."
+    },
+    {
+      "id": "UI-06",
+      "priority": "P1",
+      "title": "Лента действий не привязана к выбранной сессии",
+      "observed": "useRunActivity() подписан на все AgentEvent, не принимает sessionId/runId и сопоставляет результаты по имени инструмента. App держит один экземпляр hook.",
+      "proposal": "Фильтровать события по workspace/session/run и связывать вызовы по actionId. После открытия читать устойчивый журнал; неизвестные результаты показывать явно.",
+      "file": "/home/user/workspace/one-click-research-agent/src/hooks/useRunActivity.ts",
+      "line": 47,
+      "evidence": "Исходный код",
+      "acceptance": "После A → B в ходе B нет инструментов A; два одинаковых parallel tools не меняют статусы друг друга."
+    },
+    {
+      "id": "UI-07",
+      "priority": "P2",
+      "title": "Проверяемость вывода спрятана за счётчиками",
+      "observed": "Есть sources, evidence counters, quality badges и PDF preview, но нет общего визуального маршрута утверждение → цитата → точное место → возражение. PDF открыт через iframe.",
+      "proposal": "Инспектор утверждений: цитата и locator в источнике, тип источника, ограничения, contradicting evidence, статус проверки человеком. Отделить формальные gates от смысловой поддержки.",
+      "file": "/home/user/workspace/one-click-research-agent/src/components/MediaViewer.tsx",
+      "line": 74,
+      "evidence": "Renderer + обзор компонентов",
+      "acceptance": "Клик по утверждению открывает поддерживающий фрагмент; противоречие видно рядом. Gate pass не называется вероятностью истины."
+    },
+    {
+      "id": "UI-08",
+      "priority": "P2",
+      "title": "Незавершённое исследование трудно продолжить из библиотеки",
+      "observed": "Library предлагает открыть готовый отчёт, показать папку и удалить; карточка без отчёта не ведёт в рабочий процесс.",
+      "proposal": "Сделать библиотеку домашним экраном с Продолжить / Открыть workspace / Создать копию / Сравнить версии. Удаление — в корзину с восстановлением.",
+      "file": "/home/user/workspace/one-click-research-agent/src/components/ResearchLibrary.tsx",
+      "line": 76,
+      "evidence": "Renderer + исходный код",
+      "acceptance": "Незавершённый run открывается и продолжается одной явной командой без поиска папки и написания Продолжи."
+    },
+    {
+      "id": "UI-09",
+      "priority": "P2",
+      "title": "Прикрепление файлов раздувает prompt",
+      "observed": "Чат поддерживает @-вложения, однако читает content целиком и вставляет в текст сообщения. Это ещё не управляемая библиотека документов.",
+      "proposal": "Вложения как document IDs: ingestion, формат/страницы, дедупликация, статус OCR/индекса и retrieval по passages. Полный текст — осознанный выбор в пределах бюджета.",
+      "file": "/home/user/workspace/one-click-research-agent/src/components/Chat.tsx",
+      "line": 123,
+      "evidence": "Исходный код",
+      "acceptance": "Несколько больших документов не отправляются целиком; UI сообщает какие файлы прочитаны и какие не удалось разобрать."
+    },
+    {
+      "id": "UI-10",
+      "priority": "P2",
+      "title": "Рабочая область тесная и ориентирована на код",
+      "observed": "На 1280×720 одновременно видны файловое дерево ~240 px, чат ~420 px и центральный dashboard. Длинный заголовок обрезан; важные блокеры находятся ниже первого экрана.",
+      "proposal": "Research layout по умолчанию: список исследований слева, основной документ по центру, inspector по запросу. Код, Git и терминал — вкладка Advanced. Доступные размеры текста и варианты компоновки.",
+      "file": "/home/user/workspace/one-click-research-agent/src/App.tsx",
+      "line": 650,
+      "evidence": "Визуальная проверка renderer 1280×720",
+      "acceptance": "На 1280×720 видны тема, статус, blocker и следующее действие; раскрытие чата не прячет результат навсегда."
+    },
+    {
+      "id": "UI-11",
+      "priority": "P2",
+      "title": "Настройки рассказывают про механизм, а не задачу",
+      "observed": "Model/Agent/Research разделяют параметры модели, thinking, CUDA graphs и DFlash. Переключатель Thinking находится в title bar; save failure подавляется.",
+      "proposal": "Единая страница Локальная модель: Быстрее / Сбалансированно / Глубже как проверенные профили + Advanced. Показывать желаемую и реально активную конфигурацию, pending restart и фактическую ошибку применения.",
+      "file": "/home/user/workspace/one-click-research-agent/src/App.tsx",
+      "line": 95,
+      "evidence": "Renderer + исходный код",
+      "acceptance": "Пользователь видит какой профиль реально активен; неудачный restart не выглядит успешным переключением."
+    },
+    {
+      "id": "UI-12",
+      "priority": "P2",
+      "title": "Диалоги и формы требуют проверки доступности",
+      "observed": "В проверенном экране настроек 0 role=dialog и 8 видимых полей без programmatic label. Заголовки полей часто являются соседним текстом.",
+      "proposal": "Общий Dialog с aria-modal, названием, focus trap/restore, Escape и inert background; label/htmlFor для форм, клавиатура и масштаб текста. Проверить Cmd/Ctrl на целевых ОС.",
+      "file": "/home/user/workspace/one-click-research-agent/src/components/SettingsPanel.tsx",
+      "line": 410,
+      "evidence": "DOM renderer + исходный код; не полноценный accessibility audit",
+      "acceptance": "Клавиатура не уходит под modal; screen reader объявляет имя каждого поля; 200% zoom не скрывает основные действия."
+    }
+  ],
+  "concepts": [
+    {
+      "id": "notebook",
+      "name": "Личная исследовательская библиотека",
+      "audience": "Студенты, специалисты, авторы, люди с собственными документами",
+      "promise": "Понять свои документы и получить ответ с проверяемыми выдержками.",
+      "example": "Сравни три инструкции и покажи, где расходятся требования.",
+      "flow": [
+        "Добавить PDF, DOCX, Markdown или папку",
+        "Увидеть статус разбора и локального индекса",
+        "Задать вопрос или выбрать Сравнить",
+        "Открыть каждую цитату в документе",
+        "Сохранить заметку с источниками"
+      ],
+      "screen": [
+        "Коллекции",
+        "Документы",
+        "Вопросы",
+        "Заметки"
+      ],
+      "output": "Ответ + фрагменты + сохранённая заметка",
+      "local": "Главное преимущество — чтение частных документов без облачной модели. Полностью offline только при локальных extraction/embedding/OCR и запрете внешних запросов.",
+      "mvp": [
+        "Управляемый импорт и локальный поиск",
+        "Инспектор цитаты",
+        "Заметки с источниками"
+      ],
+      "risk": "Без качественного парсинга и retrieval локальный чат будет уверенно отвечать по неполному тексту.",
+      "metric": "Доля ответов с корректно найденным passage и число ручных исправлений.",
+      "stage": "Первый основной сценарий"
+    },
+    {
+      "id": "brief",
+      "name": "Личный аналитик для решений",
+      "audience": "Предприниматели, инженеры, менеджеры, обычные пользователи",
+      "promise": "Разобраться в вопросе, сравнить варианты и понять, что осталось неизвестным.",
+      "example": "Сравни способы организации локального поиска для нашей команды.",
+      "flow": [
+        "Сформулировать вопрос и критерии",
+        "Выбрать локальные файлы и разрешённые веб-источники",
+        "Проверить короткий план",
+        "Получить сравнение с датами и оговорками",
+        "Открыть обоснование любого вывода"
+      ],
+      "screen": [
+        "Вопрос",
+        "Критерии",
+        "Варианты",
+        "Сравнение",
+        "Источники"
+      ],
+      "output": "Краткая записка, сравнение вариантов, что проверить дальше",
+      "local": "Локальный вывод модели; веб-поиск остаётся сетевой операцией. Частные файлы не должны попадать в поисковые запросы.",
+      "mvp": [
+        "Простой brief без квот в первой форме",
+        "Явные критерии сравнения",
+        "Доказательства и несогласованности"
+      ],
+      "risk": "Агент должен показывать неизвестное и устаревшие данные вместо искусственного победителя.",
+      "metric": "Может ли человек обосновать выбор по исходным материалам; время до полезного результата.",
+      "stage": "Второй основной сценарий"
+    },
+    {
+      "id": "review",
+      "name": "Рабочее место для обзора литературы",
+      "audience": "Исследователи, аспиранты, R&D и аналитики научных данных",
+      "promise": "Воспроизводимый отбор публикаций и сравнение доказательств.",
+      "example": "Найди исследования по вопросу, исключи нерелевантные и объясни противоречия.",
+      "flow": [
+        "Задать протокол и критерии включения",
+        "Импортировать DOI/BibTeX или выполнить поиск",
+        "Пройти screening с причинами исключения",
+        "Сопоставить evidence по под-вопросам",
+        "Экспортировать обзор и audit trail"
+      ],
+      "screen": [
+        "Протокол",
+        "Screening",
+        "Полные тексты",
+        "Матрица доказательств",
+        "Синтез"
+      ],
+      "output": "Обзор, библиография, журнал исключений и матрица доказательств",
+      "local": "Большая часть чтения и разметки локально; сеть используется только для discovery и получения разрешённых материалов.",
+      "mvp": [
+        "Review queue и причины решений",
+        "BibTeX/RIS импорт",
+        "Claim–quote–locator и подтверждение человеком"
+      ],
+      "risk": "Режим Systematic Review не доказывает методологическую полноту обзора; нужен проверяемый протокол и человеческий контроль.",
+      "metric": "Recall на известном корпусе, precision отбора, корректность извлечений и согласие с экспертной разметкой.",
+      "stage": "Профессиональный режим поверх общего ядра"
+    },
+    {
+      "id": "radar",
+      "name": "Наблюдатель за темой",
+      "audience": "Аналитики, продуктовые команды, исследовательские группы",
+      "promise": "Показывать, что нового изменило ранее сделанные выводы.",
+      "example": "Проверяй новые материалы по теме и сообщай только о существенных изменениях.",
+      "flow": [
+        "Сохранить тему и базовый отчёт",
+        "Выбрать источники и расписание",
+        "Получить только новые материалы",
+        "Сравнить новые claims со старым результатом",
+        "Подтвердить обновлённую версию"
+      ],
+      "screen": [
+        "Темы",
+        "Новые источники",
+        "Изменения выводов",
+        "Версии"
+      ],
+      "output": "Дайджест изменений с diff утверждений и ссылками",
+      "local": "Фоновые прогоны только в допустимое окно ресурсов; desktop-задачи зависят от включённого/проснувшегося компьютера.",
+      "mvp": [
+        "Дедупликация и watermark источников",
+        "Версии findings и уведомления по значимому изменению",
+        "Лимит времени и тихий режим"
+      ],
+      "risk": "Повторы, ложные изменения и ненадёжное расписание на спящем ноутбуке.",
+      "metric": "Доля полезных уведомлений и пропущенных существенных изменений.",
+      "stage": "После устойчивой библиотеки, версий и очереди задач"
+    },
+    {
+      "id": "lab",
+      "name": "Исследовательская лаборатория для разработчика",
+      "audience": "ML/AI и software R&D",
+      "promise": "Проверить утверждения статьи или репозитория воспроизводимым экспериментом.",
+      "example": "Сравни два метода retrieval на фиксированном датасете и сохрани все результаты.",
+      "flow": [
+        "Прикрепить статью, код и гипотезу",
+        "Согласовать эксперимент и ресурсы",
+        "Подготовить изолированное окружение",
+        "Запустить baseline и кандидатов",
+        "Сопоставить результаты с исходным claim"
+      ],
+      "screen": [
+        "Гипотеза",
+        "Протокол",
+        "Код",
+        "Запуски",
+        "Результаты"
+      ],
+      "output": "Версионированный эксперимент, сырые измерения и вывод",
+      "local": "LLM и эксперимент конкурируют за RAM/VRAM; нужен общий scheduler ресурсов и безопасная отмена. На разных ОС разные команды и backend capabilities.",
+      "mvp": [
+        "Изолированное окружение",
+        "Протокол с фиксированными seeds/data/model hashes",
+        "Headless запуск и сравнение"
+      ],
+      "risk": "Автономные команды и GPU-нагрузка заметно сложнее чтения документов; не первый массовый сценарий.",
+      "metric": "Воспроизводимость результата и число вмешательств до завершения.",
+      "stage": "Отдельный Advanced-режим"
+    }
+  ],
+  "recommendation": "One engine with two simple entry points: understand my documents and research a topic. Evidence inspector is shared; scientific review is an advanced mode. Radar and lab follow later.",
+  "references": [
+    {
+      "title": "Open WebUI — Knowledge Bases",
+      "url": "https://docs.openwebui.com/features/workspace/knowledge/",
+      "lesson": "Document collections and passage retrieval are already a baseline; differentiate with verifiable research workflow."
+    },
+    {
+      "title": "Zotero — PDF Reader and Note Editor",
+      "url": "https://www.zotero.org/support/pdf_reader",
+      "lesson": "Annotations can link back to exact PDF pages and notes; use this interaction pattern for evidence inspection."
+    },
+    {
+      "title": "AnythingLLM — Desktop Overview",
+      "url": "https://docs.anythingllm.com/installation-desktop/overview",
+      "lesson": "Local cross-platform chat/RAG/agents already exist; local execution alone is insufficient differentiation."
+    }
+  ],
+  "artifactValidation": {
+    "canvasTypeScript": "passed",
+    "productionCodeChanged": false,
+    "newGpuExperiments": false
+  }
+}

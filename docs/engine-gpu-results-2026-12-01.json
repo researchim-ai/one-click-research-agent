@@ -1,0 +1,2677 @@
+{
+  "date": "2026-12-01",
+  "scope": "Real GPU tests on installed Q3 target. No Q4/Q5 comparison, no universal quality or hardware claim. Decode median spans 3 distinct workloads, 256 output tokens each. VRAM is sampled total device usage at 1s after readiness, not isolated process peak.",
+  "offlineChecks": {
+    "testsPassed": 240,
+    "testsSkipped": 3,
+    "engineTestsPassed": 20,
+    "productionBuild": "passed"
+  },
+  "runs": [
+    {
+      "startedAt": "2026-12-01T17:40:10.231Z",
+      "finishedAt": "2026-12-01T17:42:58.653Z",
+      "hardware": "0, NVIDIA GeForce RTX 3090 Ti, 24564 MiB, 23136 MiB, 570.211.01\n1, NVIDIA GeForce RTX 3090, 24576 MiB, 24363 MiB, 570.211.01",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "model": "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+      "modelBytes": 13441059904,
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draft": "/tmp/oca-engine-validation/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "ctx": 131072,
+      "suiteVersion": "headless-v2",
+      "testCodeSha256": "74f8b9d47d39591975a22c863814b465257fd7897e929b19aab70d9ecff5eeac",
+      "engineBundleSha256": null,
+      "rawReport": ".research/engine-validation/b12900-q3-final/results.json",
+      "profiles": [
+        {
+          "name": "baseline",
+          "status": "passed",
+          "caseCount": 12,
+          "passed": 12,
+          "startupMs": 1726,
+          "launch": [
+            "--model",
+            "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "42141",
+            "--ctx-size",
+            "131072",
+            "--parallel",
+            "1",
+            "--n-gpu-layers",
+            "999",
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--batch-size",
+            "2048",
+            "--ubatch-size",
+            "512",
+            "--jinja",
+            "--reasoning-budget",
+            "-1",
+            "--metrics",
+            "--device",
+            "CUDA0"
+          ],
+          "decodeTokensPerSecond": [
+            47.14818211401355,
+            50.65157792576425,
+            47.90299474494755
+          ],
+          "decodeMedian": 47.90299474494755,
+          "observedDeviceMemoryMiB": {
+            "0": 18928,
+            "1": 13
+          },
+          "cases": [
+            {
+              "name": "warmup",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 3,
+                  "prompt_tokens": 19,
+                  "total_tokens": 22,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 19,
+                  "prompt_ms": 106.052,
+                  "prompt_per_token_ms": 5.5816842105263165,
+                  "prompt_per_second": 179.15739448572396,
+                  "predicted_n": 3,
+                  "predicted_ms": 44.116,
+                  "predicted_per_token_ms": 22.058,
+                  "predicted_per_second": 45.33502584096473
+                },
+                "firstTokenMs": 109.13275800000156,
+                "elapsedMs": 153.3329250000006,
+                "finishReason": "stop",
+                "outputSha256": "4e7baab615bb9979c73500d9d72f615e2959b9d493469dda8243a5743a2371e2"
+              }
+            },
+            {
+              "name": "decode-1",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 41,
+                  "total_tokens": 297,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 41,
+                  "prompt_ms": 131.665,
+                  "prompt_per_token_ms": 3.211341463414634,
+                  "prompt_per_second": 311.39634678919987,
+                  "predicted_n": 256,
+                  "predicted_ms": 5408.48,
+                  "predicted_per_token_ms": 21.209725490196078,
+                  "predicted_per_second": 47.14818211401355
+                },
+                "firstTokenMs": 170.1562210000011,
+                "elapsedMs": 5578.704254,
+                "finishReason": "length",
+                "outputSha256": "baf998377b6946d3ee67611f54abe5527ff28847ea9015f327d1feae69790ce4"
+              }
+            },
+            {
+              "name": "decode-2",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 55,
+                  "total_tokens": 311,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 55,
+                  "prompt_ms": 121.476,
+                  "prompt_per_token_ms": 2.2086545454545456,
+                  "prompt_per_second": 452.76433204912905,
+                  "predicted_n": 256,
+                  "predicted_ms": 5034.394,
+                  "predicted_per_token_ms": 19.742721568627452,
+                  "predicted_per_second": 50.65157792576425
+                },
+                "firstTokenMs": 160.6774320000004,
+                "elapsedMs": 5195.257021000001,
+                "finishReason": "length",
+                "outputSha256": "80bfe6925eb4107dea26b819639abfee632db00fa77b3f6a0684a61f70c6cb6a"
+              }
+            },
+            {
+              "name": "decode-3",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 56,
+                  "total_tokens": 312,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 56,
+                  "prompt_ms": 121.916,
+                  "prompt_per_token_ms": 2.1770714285714283,
+                  "prompt_per_second": 459.33265527084217,
+                  "predicted_n": 256,
+                  "predicted_ms": 5323.258,
+                  "predicted_per_token_ms": 20.875521568627452,
+                  "predicted_per_second": 47.90299474494755
+                },
+                "firstTokenMs": 161.36189099999683,
+                "elapsedMs": 5484.799073999999,
+                "finishReason": "length",
+                "outputSha256": "5dd1a79b4c4f4eb71dcfbb7098baed4491b541921d9b4d2ce078e1cb30290fac"
+              }
+            },
+            {
+              "name": "grounded-json-ru",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "participants_total": 200,
+                "higher_effect_source": "S1",
+                "mortality_change": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 34,
+                  "prompt_tokens": 130,
+                  "total_tokens": 164,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 130,
+                  "prompt_ms": 226.391,
+                  "prompt_per_token_ms": 1.7414692307692308,
+                  "prompt_per_second": 574.2277740722909,
+                  "predicted_n": 34,
+                  "predicted_ms": 653.242,
+                  "predicted_per_token_ms": 19.79521212121212,
+                  "predicted_per_second": 50.517266189252986
+                },
+                "firstTokenMs": 266.8018790000024,
+                "elapsedMs": 920.1084210000008,
+                "finishReason": "stop",
+                "outputSha256": "6a06bd2f03e4980dcd098dbf05b8c8257de8d2904773878c51ee833f6dbe2418"
+              }
+            },
+            {
+              "name": "contradictory-evidence",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "universal_benefit": false,
+                "conflicting_source": "S2",
+                "pooled_effect": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 21,
+                  "prompt_tokens": 113,
+                  "total_tokens": 134,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 113,
+                  "prompt_ms": 208.691,
+                  "prompt_per_token_ms": 1.8468230088495576,
+                  "prompt_per_second": 541.4704036110805,
+                  "predicted_n": 21,
+                  "predicted_ms": 392.173,
+                  "predicted_per_token_ms": 19.60865,
+                  "predicted_per_second": 50.99790143635589
+                },
+                "firstTokenMs": 248.319107000003,
+                "elapsedMs": 640.4477480000023,
+                "finishReason": "stop",
+                "outputSha256": "2f250e071ca0f0ad1ac14e58b8be7518e58e3ee8bb71c71c6194daf3fc09a5e9"
+              }
+            },
+            {
+              "name": "thinking-sampling",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "answer": 432
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 76,
+                  "prompt_tokens": 64,
+                  "total_tokens": 140,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 64,
+                  "prompt_ms": 192.548,
+                  "prompt_per_token_ms": 3.0085625,
+                  "prompt_per_second": 332.3846521386875,
+                  "predicted_n": 76,
+                  "predicted_ms": 1499.497,
+                  "predicted_per_token_ms": 19.993293333333334,
+                  "predicted_per_second": 50.016772290974906
+                },
+                "firstTokenMs": 229.90635100000145,
+                "elapsedMs": 1729.2993800000004,
+                "finishReason": "stop",
+                "outputSha256": "935a74b36b41028827e6b2370b0c197e3ec45125590394e8dd76caff20294365"
+              }
+            },
+            {
+              "name": "tool-call-roundtrip",
+              "status": "passed",
+              "passed": true,
+              "first": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 310,
+                  "total_tokens": 345,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 310,
+                  "prompt_ms": 326.025,
+                  "prompt_per_token_ms": 1.0516935483870966,
+                  "prompt_per_second": 950.8473276589219,
+                  "predicted_n": 35,
+                  "predicted_ms": 693.741,
+                  "predicted_per_token_ms": 20.40414705882353,
+                  "predicted_per_second": 49.00964480980654
+                },
+                "firstTokenMs": 505.6178209999998,
+                "elapsedMs": 1058.049869999999,
+                "finishReason": "tool_calls",
+                "outputSha256": "78a66fbeb99e8cd329e5344cf607053e5eb3b6411808a5563698649908d82861"
+              },
+              "second": {
+                "usage": {
+                  "completion_tokens": 4,
+                  "prompt_tokens": 372,
+                  "total_tokens": 376,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 344
+                  }
+                },
+                "timings": {
+                  "cache_n": 344,
+                  "prompt_n": 28,
+                  "prompt_ms": 135.892,
+                  "prompt_per_token_ms": 4.853285714285714,
+                  "prompt_per_second": 206.04597768816413,
+                  "predicted_n": 4,
+                  "predicted_ms": 67.278,
+                  "predicted_per_token_ms": 22.426000000000002,
+                  "predicted_per_second": 44.591099616516544
+                },
+                "firstTokenMs": 181.01186900000175,
+                "elapsedMs": 248.21716700000252,
+                "finishReason": "stop",
+                "outputSha256": "29937efeeb61468ba0d0fd9776b2ba800255f0392d2b14bfe57a5ef29db0a4b6"
+              }
+            },
+            {
+              "name": "intake-40",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "RL в LLM",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "any",
+                  "reportLanguage": "ru",
+                  "maxSources": 100,
+                  "minSelectedSources": 40,
+                  "minFullTextReads": 40,
+                  "evidencePerSection": 2,
+                  "strictDateRange": false,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "intake-100",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "LLM в RL",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "last-year",
+                  "reportLanguage": "ru",
+                  "maxSources": 200,
+                  "minSelectedSources": 100,
+                  "minFullTextReads": 100,
+                  "evidencePerSection": 2,
+                  "needFullText": true,
+                  "strictDateRange": true,
+                  "requireQualityPass": true,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "retrieval-16000",
+              "status": "passed",
+              "passed": true,
+              "promptTokens": 15742,
+              "parsed": {
+                "ALPHA": 94127,
+                "BETA": 50263,
+                "GAMMA": 78319
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 15758,
+                  "total_tokens": 15793,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 15758,
+                  "prompt_ms": 10735.816,
+                  "prompt_per_token_ms": 0.681293057494606,
+                  "prompt_per_second": 1467.797138102963,
+                  "predicted_n": 35,
+                  "predicted_ms": 739.054,
+                  "predicted_per_token_ms": 21.736882352941176,
+                  "predicted_per_second": 46.00475743315103
+                },
+                "firstTokenMs": 10794.0124,
+                "elapsedMs": 11533.132216999998,
+                "finishReason": "stop",
+                "outputSha256": "83bf9a3a9dc6d23b947aaa52ba5153cae8b77785b524d2afed61659f4bffc10d"
+              }
+            },
+            {
+              "name": "production-agent-file-tools",
+              "status": "passed",
+              "passed": true
+            }
+          ],
+          "decodeTextEqualToCudaBaseline": [
+            true,
+            true,
+            true
+          ]
+        },
+        {
+          "name": "mtp",
+          "status": "passed",
+          "caseCount": 11,
+          "passed": 11,
+          "startupMs": 2201,
+          "launch": [
+            "--model",
+            "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "34319",
+            "--ctx-size",
+            "131072",
+            "--parallel",
+            "1",
+            "--n-gpu-layers",
+            "999",
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--batch-size",
+            "2048",
+            "--ubatch-size",
+            "512",
+            "--jinja",
+            "--reasoning-budget",
+            "-1",
+            "--metrics",
+            "--device",
+            "CUDA0",
+            "--spec-type",
+            "draft-mtp",
+            "--spec-draft-n-max",
+            "2"
+          ],
+          "decodeTokensPerSecond": [
+            80.629479086136,
+            75.61376134873599,
+            82.76028596762029
+          ],
+          "decodeMedian": 80.629479086136,
+          "observedDeviceMemoryMiB": {
+            "0": 19998,
+            "1": 13
+          },
+          "cases": [
+            {
+              "name": "warmup",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 3,
+                  "prompt_tokens": 19,
+                  "total_tokens": 22,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 19,
+                  "prompt_ms": 182.996,
+                  "prompt_per_token_ms": 9.631368421052633,
+                  "prompt_per_second": 103.8274060635205,
+                  "predicted_n": 3,
+                  "predicted_ms": 51.135,
+                  "predicted_per_token_ms": 25.5675,
+                  "predicted_per_second": 39.112154101887164,
+                  "draft_n": 2,
+                  "draft_n_accepted": 2
+                },
+                "firstTokenMs": 184.69897199999832,
+                "elapsedMs": 235.99571799999103,
+                "finishReason": "stop",
+                "outputSha256": "4e7baab615bb9979c73500d9d72f615e2959b9d493469dda8243a5743a2371e2"
+              }
+            },
+            {
+              "name": "decode-1",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 41,
+                  "total_tokens": 297,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 41,
+                  "prompt_ms": 136.509,
+                  "prompt_per_token_ms": 3.3294878048780485,
+                  "prompt_per_second": 300.3464973005443,
+                  "predicted_n": 256,
+                  "predicted_ms": 3162.615,
+                  "predicted_per_token_ms": 12.402411764705882,
+                  "predicted_per_second": 80.629479086136,
+                  "draft_n": 211,
+                  "draft_n_accepted": 149
+                },
+                "firstTokenMs": 178.56015099999786,
+                "elapsedMs": 3341.206569999995,
+                "finishReason": "length",
+                "outputSha256": "dd70289425515e873c7bdc7716defed25209f071bf0c155baef83eb719e3ab08"
+              }
+            },
+            {
+              "name": "decode-2",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 55,
+                  "total_tokens": 311,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 55,
+                  "prompt_ms": 140.706,
+                  "prompt_per_token_ms": 2.5582909090909087,
+                  "prompt_per_second": 390.88596079769167,
+                  "predicted_n": 256,
+                  "predicted_ms": 3372.402,
+                  "predicted_per_token_ms": 13.225105882352942,
+                  "predicted_per_second": 75.61376134873599,
+                  "draft_n": 214,
+                  "draft_n_accepted": 147
+                },
+                "firstTokenMs": 184.39678199999616,
+                "elapsedMs": 3556.9029359999986,
+                "finishReason": "length",
+                "outputSha256": "80bfe6925eb4107dea26b819639abfee632db00fa77b3f6a0684a61f70c6cb6a"
+              }
+            },
+            {
+              "name": "decode-3",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 56,
+                  "total_tokens": 312,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 56,
+                  "prompt_ms": 136.515,
+                  "prompt_per_token_ms": 2.4377678571428567,
+                  "prompt_per_second": 410.211332088049,
+                  "predicted_n": 256,
+                  "predicted_ms": 3081.188,
+                  "predicted_per_token_ms": 12.083090196078432,
+                  "predicted_per_second": 82.76028596762029,
+                  "draft_n": 202,
+                  "draft_n_accepted": 153
+                },
+                "firstTokenMs": 183.70919300000241,
+                "elapsedMs": 3264.971708000012,
+                "finishReason": "length",
+                "outputSha256": "5dd1a79b4c4f4eb71dcfbb7098baed4491b541921d9b4d2ce078e1cb30290fac"
+              }
+            },
+            {
+              "name": "grounded-json-ru",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "participants_total": 200,
+                "higher_effect_source": "S1",
+                "mortality_change": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 34,
+                  "prompt_tokens": 130,
+                  "total_tokens": 164,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 130,
+                  "prompt_ms": 232.077,
+                  "prompt_per_token_ms": 1.7852076923076923,
+                  "prompt_per_second": 560.1589127746395,
+                  "predicted_n": 34,
+                  "predicted_ms": 348.737,
+                  "predicted_per_token_ms": 10.567787878787879,
+                  "predicted_per_second": 94.62718323550412,
+                  "draft_n": 24,
+                  "draft_n_accepted": 21
+                },
+                "firstTokenMs": 273.99235800000315,
+                "elapsedMs": 622.8232710000011,
+                "finishReason": "stop",
+                "outputSha256": "6a06bd2f03e4980dcd098dbf05b8c8257de8d2904773878c51ee833f6dbe2418"
+              }
+            },
+            {
+              "name": "contradictory-evidence",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "universal_benefit": false,
+                "conflicting_source": "S2",
+                "pooled_effect": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 21,
+                  "prompt_tokens": 113,
+                  "total_tokens": 134,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 113,
+                  "prompt_ms": 221.633,
+                  "prompt_per_token_ms": 1.961353982300885,
+                  "prompt_per_second": 509.8518722392423,
+                  "predicted_n": 21,
+                  "predicted_ms": 209.025,
+                  "predicted_per_token_ms": 10.45125,
+                  "predicted_per_second": 95.68233464896544,
+                  "draft_n": 14,
+                  "draft_n_accepted": 14
+                },
+                "firstTokenMs": 262.7539160000015,
+                "elapsedMs": 471.80621399999654,
+                "finishReason": "stop",
+                "outputSha256": "2f250e071ca0f0ad1ac14e58b8be7518e58e3ee8bb71c71c6194daf3fc09a5e9"
+              }
+            },
+            {
+              "name": "thinking-sampling",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "answer": 432
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 76,
+                  "prompt_tokens": 64,
+                  "total_tokens": 140,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 64,
+                  "prompt_ms": 201.663,
+                  "prompt_per_token_ms": 3.150984375,
+                  "prompt_per_second": 317.36114210341015,
+                  "predicted_n": 76,
+                  "predicted_ms": 820.204,
+                  "predicted_per_token_ms": 10.936053333333332,
+                  "predicted_per_second": 91.44066598065848,
+                  "draft_n": 56,
+                  "draft_n_accepted": 47
+                },
+                "firstTokenMs": 241.29014699999243,
+                "elapsedMs": 1061.5172179999936,
+                "finishReason": "stop",
+                "outputSha256": "935a74b36b41028827e6b2370b0c197e3ec45125590394e8dd76caff20294365"
+              }
+            },
+            {
+              "name": "tool-call-roundtrip",
+              "status": "passed",
+              "passed": true,
+              "first": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 310,
+                  "total_tokens": 345,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 310,
+                  "prompt_ms": 341.129,
+                  "prompt_per_token_ms": 1.100416129032258,
+                  "prompt_per_second": 908.7471308507925,
+                  "predicted_n": 35,
+                  "predicted_ms": 350.714,
+                  "predicted_per_token_ms": 10.315117647058823,
+                  "predicted_per_second": 96.94508916096878,
+                  "draft_n": 24,
+                  "draft_n_accepted": 22
+                },
+                "firstTokenMs": 468.70994000000064,
+                "elapsedMs": 730.7625980000012,
+                "finishReason": "tool_calls",
+                "outputSha256": "1ef032f6485d9c46e2df65578dad4f880c3a3c67af413308c0655580496c3224"
+              },
+              "second": {
+                "usage": {
+                  "completion_tokens": 4,
+                  "prompt_tokens": 372,
+                  "total_tokens": 376,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 344
+                  }
+                },
+                "timings": {
+                  "cache_n": 344,
+                  "prompt_n": 28,
+                  "prompt_ms": 143.291,
+                  "prompt_per_token_ms": 5.117535714285714,
+                  "prompt_per_second": 195.4065503067185,
+                  "predicted_n": 4,
+                  "predicted_ms": 34.933,
+                  "predicted_per_token_ms": 11.644333333333334,
+                  "predicted_per_second": 85.87868204849283,
+                  "draft_n": 2,
+                  "draft_n_accepted": 2
+                },
+                "firstTokenMs": 182.75104400000419,
+                "elapsedMs": 217.75678500000504,
+                "finishReason": "stop",
+                "outputSha256": "29937efeeb61468ba0d0fd9776b2ba800255f0392d2b14bfe57a5ef29db0a4b6"
+              }
+            },
+            {
+              "name": "intake-40",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "RL в LLM",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "any",
+                  "reportLanguage": "ru",
+                  "maxSources": 100,
+                  "minSelectedSources": 40,
+                  "minFullTextReads": 40,
+                  "evidencePerSection": 2,
+                  "strictDateRange": false,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "intake-100",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "LLM в RL",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "last-year",
+                  "reportLanguage": "ru",
+                  "maxSources": 200,
+                  "minSelectedSources": 100,
+                  "minFullTextReads": 100,
+                  "evidencePerSection": 2,
+                  "strictDateRange": true,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "retrieval-16000",
+              "status": "passed",
+              "passed": true,
+              "promptTokens": 15742,
+              "parsed": {
+                "ALPHA": 94127,
+                "BETA": 50263,
+                "GAMMA": 78319
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 15758,
+                  "total_tokens": 15793,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 15758,
+                  "prompt_ms": 10779.489,
+                  "prompt_per_token_ms": 0.6840645386470364,
+                  "prompt_per_second": 1461.8503715714169,
+                  "predicted_n": 35,
+                  "predicted_ms": 380.425,
+                  "predicted_per_token_ms": 11.188970588235295,
+                  "predicted_per_second": 89.37372675297364,
+                  "draft_n": 24,
+                  "draft_n_accepted": 22
+                },
+                "firstTokenMs": 10841.843485999998,
+                "elapsedMs": 11222.394021999993,
+                "finishReason": "stop",
+                "outputSha256": "83bf9a3a9dc6d23b947aaa52ba5153cae8b77785b524d2afed61659f4bffc10d"
+              }
+            }
+          ],
+          "decodeTextEqualToCudaBaseline": [
+            false,
+            true,
+            true
+          ]
+        },
+        {
+          "name": "ngram",
+          "status": "passed",
+          "caseCount": 11,
+          "passed": 11,
+          "startupMs": 1683,
+          "launch": [
+            "--model",
+            "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "42453",
+            "--ctx-size",
+            "131072",
+            "--parallel",
+            "1",
+            "--n-gpu-layers",
+            "999",
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--batch-size",
+            "2048",
+            "--ubatch-size",
+            "512",
+            "--jinja",
+            "--reasoning-budget",
+            "-1",
+            "--metrics",
+            "--device",
+            "CUDA0",
+            "--spec-type",
+            "ngram-mod",
+            "--spec-ngram-mod-n-min",
+            "1",
+            "--spec-ngram-mod-n-max",
+            "8"
+          ],
+          "decodeTokensPerSecond": [
+            49.66622350112206,
+            50.006422393464256,
+            49.72576726858895
+          ],
+          "decodeMedian": 49.72576726858895,
+          "observedDeviceMemoryMiB": {
+            "0": 19005,
+            "1": 13
+          },
+          "cases": [
+            {
+              "name": "warmup",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 3,
+                  "prompt_tokens": 19,
+                  "total_tokens": 22,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 19,
+                  "prompt_ms": 102.149,
+                  "prompt_per_token_ms": 5.376263157894737,
+                  "prompt_per_second": 186.00279983161852,
+                  "predicted_n": 3,
+                  "predicted_ms": 45.509,
+                  "predicted_per_token_ms": 22.7545,
+                  "predicted_per_second": 43.94735107341405
+                },
+                "firstTokenMs": 103.84100100000796,
+                "elapsedMs": 149.38848900000448,
+                "finishReason": "stop",
+                "outputSha256": "4e7baab615bb9979c73500d9d72f615e2959b9d493469dda8243a5743a2371e2"
+              }
+            },
+            {
+              "name": "decode-1",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 41,
+                  "total_tokens": 297,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 41,
+                  "prompt_ms": 129.622,
+                  "prompt_per_token_ms": 3.1615121951219516,
+                  "prompt_per_second": 316.3043310549135,
+                  "predicted_n": 256,
+                  "predicted_ms": 5134.274,
+                  "predicted_per_token_ms": 20.134407843137257,
+                  "predicted_per_second": 49.66622350112206
+                },
+                "firstTokenMs": 165.01371499999368,
+                "elapsedMs": 5299.354619000005,
+                "finishReason": "length",
+                "outputSha256": "baf998377b6946d3ee67611f54abe5527ff28847ea9015f327d1feae69790ce4"
+              }
+            },
+            {
+              "name": "decode-2",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 55,
+                  "total_tokens": 311,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 55,
+                  "prompt_ms": 121.362,
+                  "prompt_per_token_ms": 2.206581818181818,
+                  "prompt_per_second": 453.1896310212423,
+                  "predicted_n": 256,
+                  "predicted_ms": 5099.345,
+                  "predicted_per_token_ms": 19.99743137254902,
+                  "predicted_per_second": 50.006422393464256
+                },
+                "firstTokenMs": 158.68634400000155,
+                "elapsedMs": 5257.93174,
+                "finishReason": "length",
+                "outputSha256": "80bfe6925eb4107dea26b819639abfee632db00fa77b3f6a0684a61f70c6cb6a"
+              }
+            },
+            {
+              "name": "decode-3",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 56,
+                  "total_tokens": 312,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 56,
+                  "prompt_ms": 121.469,
+                  "prompt_per_token_ms": 2.1690892857142856,
+                  "prompt_per_second": 461.0229770558744,
+                  "predicted_n": 256,
+                  "predicted_ms": 5128.126,
+                  "predicted_per_token_ms": 20.11029803921569,
+                  "predicted_per_second": 49.72576726858895
+                },
+                "firstTokenMs": 158.35220500000287,
+                "elapsedMs": 5286.560173999998,
+                "finishReason": "length",
+                "outputSha256": "5dd1a79b4c4f4eb71dcfbb7098baed4491b541921d9b4d2ce078e1cb30290fac"
+              }
+            },
+            {
+              "name": "grounded-json-ru",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "participants_total": 200,
+                "higher_effect_source": "S1",
+                "mortality_change": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 34,
+                  "prompt_tokens": 130,
+                  "total_tokens": 164,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 130,
+                  "prompt_ms": 214.183,
+                  "prompt_per_token_ms": 1.6475615384615383,
+                  "prompt_per_second": 606.9576016770706,
+                  "predicted_n": 34,
+                  "predicted_ms": 696.556,
+                  "predicted_per_token_ms": 21.107757575757578,
+                  "predicted_per_second": 47.375946801118644
+                },
+                "firstTokenMs": 250.73083600000245,
+                "elapsedMs": 947.3721979999973,
+                "finishReason": "stop",
+                "outputSha256": "6a06bd2f03e4980dcd098dbf05b8c8257de8d2904773878c51ee833f6dbe2418"
+              }
+            },
+            {
+              "name": "contradictory-evidence",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "universal_benefit": false,
+                "conflicting_source": "S2",
+                "pooled_effect": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 21,
+                  "prompt_tokens": 113,
+                  "total_tokens": 134,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 113,
+                  "prompt_ms": 226.689,
+                  "prompt_per_token_ms": 2.0060973451327433,
+                  "prompt_per_second": 498.48029679428646,
+                  "predicted_n": 21,
+                  "predicted_ms": 451.705,
+                  "predicted_per_token_ms": 22.58525,
+                  "predicted_per_second": 44.2766850045937
+                },
+                "firstTokenMs": 264.10976199999277,
+                "elapsedMs": 715.9529599999951,
+                "finishReason": "stop",
+                "outputSha256": "2f250e071ca0f0ad1ac14e58b8be7518e58e3ee8bb71c71c6194daf3fc09a5e9"
+              }
+            },
+            {
+              "name": "thinking-sampling",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "answer": 432
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 76,
+                  "prompt_tokens": 64,
+                  "total_tokens": 140,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 64,
+                  "prompt_ms": 257.661,
+                  "prompt_per_token_ms": 4.025953125,
+                  "prompt_per_second": 248.3883862905135,
+                  "predicted_n": 76,
+                  "predicted_ms": 1569.675,
+                  "predicted_per_token_ms": 20.929,
+                  "predicted_per_second": 47.78059152372306
+                },
+                "firstTokenMs": 302.0596069999883,
+                "elapsedMs": 1871.6687269999966,
+                "finishReason": "stop",
+                "outputSha256": "935a74b36b41028827e6b2370b0c197e3ec45125590394e8dd76caff20294365"
+              }
+            },
+            {
+              "name": "tool-call-roundtrip",
+              "status": "passed",
+              "passed": true,
+              "first": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 310,
+                  "total_tokens": 345,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 310,
+                  "prompt_ms": 331.222,
+                  "prompt_per_token_ms": 1.068458064516129,
+                  "prompt_per_second": 935.9281690225891,
+                  "predicted_n": 35,
+                  "predicted_ms": 681.927,
+                  "predicted_per_token_ms": 20.056676470588236,
+                  "predicted_per_second": 49.858709216675685
+                },
+                "firstTokenMs": 509.8961680000066,
+                "elapsedMs": 1049.3725249999989,
+                "finishReason": "tool_calls",
+                "outputSha256": "e2f8b27b0d54c6f558cf7e245365c2ec0ae2d0577ba9066c98b0cc3652966dc4"
+              },
+              "second": {
+                "usage": {
+                  "completion_tokens": 4,
+                  "prompt_tokens": 372,
+                  "total_tokens": 376,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 344
+                  }
+                },
+                "timings": {
+                  "cache_n": 344,
+                  "prompt_n": 28,
+                  "prompt_ms": 128.101,
+                  "prompt_per_token_ms": 4.575035714285714,
+                  "prompt_per_second": 218.5775286687848,
+                  "predicted_n": 4,
+                  "predicted_ms": 62.389,
+                  "predicted_per_token_ms": 20.796333333333333,
+                  "predicted_per_second": 48.08539966981358
+                },
+                "firstTokenMs": 208.36432200000854,
+                "elapsedMs": 270.78524200001266,
+                "finishReason": "stop",
+                "outputSha256": "29937efeeb61468ba0d0fd9776b2ba800255f0392d2b14bfe57a5ef29db0a4b6"
+              }
+            },
+            {
+              "name": "intake-40",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "RL в LLM",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "any",
+                  "reportLanguage": "ru",
+                  "maxSources": 100,
+                  "minSelectedSources": 40,
+                  "minFullTextReads": 40,
+                  "evidencePerSection": 2,
+                  "strictDateRange": false,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "intake-100",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "LLM в RL",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "last-year",
+                  "reportLanguage": "ru",
+                  "maxSources": 200,
+                  "minSelectedSources": 100,
+                  "minFullTextReads": 100,
+                  "evidencePerSection": 2,
+                  "strictDateRange": true,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "retrieval-16000",
+              "status": "passed",
+              "passed": true,
+              "promptTokens": 15742,
+              "parsed": {
+                "ALPHA": 94127,
+                "BETA": 50263,
+                "GAMMA": 78319
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 15758,
+                  "total_tokens": 15793,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 15758,
+                  "prompt_ms": 10719.701,
+                  "prompt_per_token_ms": 0.6802704023353217,
+                  "prompt_per_second": 1470.0036876028541,
+                  "predicted_n": 35,
+                  "predicted_ms": 755.158,
+                  "predicted_per_token_ms": 22.210529411764707,
+                  "predicted_per_second": 45.02369040651095
+                },
+                "firstTokenMs": 10781.291786000002,
+                "elapsedMs": 11536.600764999996,
+                "finishReason": "stop",
+                "outputSha256": "83bf9a3a9dc6d23b947aaa52ba5153cae8b77785b524d2afed61659f4bffc10d"
+              }
+            }
+          ],
+          "decodeTextEqualToCudaBaseline": [
+            true,
+            true,
+            true
+          ]
+        },
+        {
+          "name": "dflash2",
+          "status": "passed",
+          "caseCount": 11,
+          "passed": 11,
+          "startupMs": 2386,
+          "launch": [
+            "--model",
+            "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "32887",
+            "--ctx-size",
+            "131072",
+            "--parallel",
+            "1",
+            "--n-gpu-layers",
+            "999",
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--batch-size",
+            "2048",
+            "--ubatch-size",
+            "512",
+            "--jinja",
+            "--reasoning-budget",
+            "-1",
+            "--metrics",
+            "--device",
+            "CUDA0",
+            "--spec-type",
+            "draft-dflash2",
+            "--model-draft",
+            "/tmp/oca-engine-validation/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+            "--spec-draft-n-max",
+            "7"
+          ],
+          "decodeTokensPerSecond": [
+            113.13316305683144,
+            90.92179727077723,
+            119.05278800620194
+          ],
+          "decodeMedian": 113.13316305683144,
+          "observedDeviceMemoryMiB": {
+            "0": 20916,
+            "1": 13
+          },
+          "cases": [
+            {
+              "name": "warmup",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 3,
+                  "prompt_tokens": 19,
+                  "total_tokens": 22,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 19,
+                  "prompt_ms": 169.853,
+                  "prompt_per_token_ms": 8.939631578947369,
+                  "prompt_per_second": 111.8614331215816,
+                  "predicted_n": 3,
+                  "predicted_ms": 135.882,
+                  "predicted_per_token_ms": 67.941,
+                  "predicted_per_second": 14.718652948882118,
+                  "draft_n": 7,
+                  "draft_n_accepted": 1
+                },
+                "firstTokenMs": 171.43210999999428,
+                "elapsedMs": 307.3701590000128,
+                "finishReason": "stop",
+                "outputSha256": "4e7baab615bb9979c73500d9d72f615e2959b9d493469dda8243a5743a2371e2"
+              }
+            },
+            {
+              "name": "decode-1",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 41,
+                  "total_tokens": 297,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 41,
+                  "prompt_ms": 160.776,
+                  "prompt_per_token_ms": 3.921365853658537,
+                  "prompt_per_second": 255.0131860476688,
+                  "predicted_n": 256,
+                  "predicted_ms": 2253.981,
+                  "predicted_per_token_ms": 8.839141176470589,
+                  "predicted_per_second": 113.13316305683144,
+                  "draft_n": 498,
+                  "draft_n_accepted": 182
+                },
+                "firstTokenMs": 201.97122300000046,
+                "elapsedMs": 2456.0810730000085,
+                "finishReason": "length",
+                "outputSha256": "fc51c46560162a35c46fddd7b6aaae3d0ba20c0e9975fccce5245f5e6c37c89c"
+              }
+            },
+            {
+              "name": "decode-2",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 55,
+                  "total_tokens": 311,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 55,
+                  "prompt_ms": 130.67,
+                  "prompt_per_token_ms": 2.3758181818181816,
+                  "prompt_per_second": 420.90762990740035,
+                  "predicted_n": 256,
+                  "predicted_ms": 2804.608,
+                  "predicted_per_token_ms": 10.99846274509804,
+                  "predicted_per_second": 90.92179727077723,
+                  "draft_n": 620,
+                  "draft_n_accepted": 164
+                },
+                "firstTokenMs": 176.06633599998895,
+                "elapsedMs": 2980.708923999977,
+                "finishReason": "length",
+                "outputSha256": "437d659e5aac9b649b9eef0ea099695684a0ba27f6566a33f3bc9e9570864068"
+              }
+            },
+            {
+              "name": "decode-3",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 56,
+                  "total_tokens": 312,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 56,
+                  "prompt_ms": 133.614,
+                  "prompt_per_token_ms": 2.385964285714286,
+                  "prompt_per_second": 419.11775712125973,
+                  "predicted_n": 256,
+                  "predicted_ms": 2141.907,
+                  "predicted_per_token_ms": 8.399635294117648,
+                  "predicted_per_second": 119.05278800620194,
+                  "draft_n": 472,
+                  "draft_n_accepted": 187
+                },
+                "firstTokenMs": 179.55092899999,
+                "elapsedMs": 2321.5564719999966,
+                "finishReason": "length",
+                "outputSha256": "36717af5897d1ed215fd698bbb1c2a98aa1d245c8a022935ca855a97713d50d6"
+              }
+            },
+            {
+              "name": "grounded-json-ru",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "participants_total": 200,
+                "higher_effect_source": "S1",
+                "mortality_change": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 34,
+                  "prompt_tokens": 130,
+                  "total_tokens": 164,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 130,
+                  "prompt_ms": 237.388,
+                  "prompt_per_token_ms": 1.8260615384615384,
+                  "prompt_per_second": 547.6266702613443,
+                  "predicted_n": 34,
+                  "predicted_ms": 162.707,
+                  "predicted_per_token_ms": 4.930515151515151,
+                  "predicted_per_second": 202.8185634299692,
+                  "draft_n": 35,
+                  "draft_n_accepted": 28
+                },
+                "firstTokenMs": 286.70398099999875,
+                "elapsedMs": 449.8411980000092,
+                "finishReason": "stop",
+                "outputSha256": "6a06bd2f03e4980dcd098dbf05b8c8257de8d2904773878c51ee833f6dbe2418"
+              }
+            },
+            {
+              "name": "contradictory-evidence",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "universal_benefit": false,
+                "conflicting_source": "S2",
+                "pooled_effect": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 21,
+                  "prompt_tokens": 113,
+                  "total_tokens": 134,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 113,
+                  "prompt_ms": 227.178,
+                  "prompt_per_token_ms": 2.010424778761062,
+                  "prompt_per_second": 497.4073193707137,
+                  "predicted_n": 21,
+                  "predicted_ms": 97.36,
+                  "predicted_per_token_ms": 4.868,
+                  "predicted_per_second": 205.42317173377157,
+                  "draft_n": 21,
+                  "draft_n_accepted": 17
+                },
+                "firstTokenMs": 270.3382710000151,
+                "elapsedMs": 367.60112100001425,
+                "finishReason": "stop",
+                "outputSha256": "2f250e071ca0f0ad1ac14e58b8be7518e58e3ee8bb71c71c6194daf3fc09a5e9"
+              }
+            },
+            {
+              "name": "thinking-sampling",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "answer": 432
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 76,
+                  "prompt_tokens": 64,
+                  "total_tokens": 140,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 64,
+                  "prompt_ms": 208.42,
+                  "prompt_per_token_ms": 3.2565625,
+                  "prompt_per_second": 307.0722579406967,
+                  "predicted_n": 76,
+                  "predicted_ms": 434.019,
+                  "predicted_per_token_ms": 5.78692,
+                  "predicted_per_second": 172.80349477787837,
+                  "draft_n": 98,
+                  "draft_n_accepted": 61
+                },
+                "firstTokenMs": 254.94710499999928,
+                "elapsedMs": 689.1236360000039,
+                "finishReason": "stop",
+                "outputSha256": "935a74b36b41028827e6b2370b0c197e3ec45125590394e8dd76caff20294365"
+              }
+            },
+            {
+              "name": "tool-call-roundtrip",
+              "status": "passed",
+              "passed": true,
+              "first": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 310,
+                  "total_tokens": 345,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 310,
+                  "prompt_ms": 342.836,
+                  "prompt_per_token_ms": 1.1059225806451614,
+                  "prompt_per_second": 904.222427049668,
+                  "predicted_n": 35,
+                  "predicted_ms": 160.341,
+                  "predicted_per_token_ms": 4.715911764705883,
+                  "predicted_per_second": 212.0480725453876,
+                  "draft_n": 35,
+                  "draft_n_accepted": 29
+                },
+                "firstTokenMs": 449.7798499999917,
+                "elapsedMs": 542.6198149999836,
+                "finishReason": "tool_calls",
+                "outputSha256": "4c51bf63a1de7a61fe7435e216ff528c06c58c82e399ec70329f2005612b7dae"
+              },
+              "second": {
+                "usage": {
+                  "completion_tokens": 4,
+                  "prompt_tokens": 372,
+                  "total_tokens": 376,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 344
+                  }
+                },
+                "timings": {
+                  "cache_n": 344,
+                  "prompt_n": 28,
+                  "prompt_ms": 142.842,
+                  "prompt_per_token_ms": 5.101500000000001,
+                  "prompt_per_second": 196.02077820248945,
+                  "predicted_n": 4,
+                  "predicted_ms": 35.087,
+                  "predicted_per_token_ms": 11.695666666666668,
+                  "predicted_per_second": 85.50175278593211,
+                  "draft_n": 7,
+                  "draft_n_accepted": 2
+                },
+                "firstTokenMs": 180.92370700000902,
+                "elapsedMs": 216.15559499998926,
+                "finishReason": "stop",
+                "outputSha256": "29937efeeb61468ba0d0fd9776b2ba800255f0392d2b14bfe57a5ef29db0a4b6"
+              }
+            },
+            {
+              "name": "intake-40",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "RL в LLM",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "any",
+                  "reportLanguage": "ru",
+                  "maxSources": 100,
+                  "minSelectedSources": 40,
+                  "minFullTextReads": 40,
+                  "evidencePerSection": 2,
+                  "strictDateRange": false,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "intake-100",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "LLM в RL",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "last-year",
+                  "reportLanguage": "ru",
+                  "maxSources": 200,
+                  "minSelectedSources": 100,
+                  "minFullTextReads": 100,
+                  "evidencePerSection": 2,
+                  "strictDateRange": true,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "retrieval-16000",
+              "status": "passed",
+              "passed": true,
+              "promptTokens": 15742,
+              "parsed": {
+                "ALPHA": 94127,
+                "BETA": 50263,
+                "GAMMA": 78319
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 15758,
+                  "total_tokens": 15793,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 15758,
+                  "prompt_ms": 10975.088,
+                  "prompt_per_token_ms": 0.696477217921056,
+                  "prompt_per_second": 1435.7971434944304,
+                  "predicted_n": 35,
+                  "predicted_ms": 180.329,
+                  "predicted_per_token_ms": 5.303794117647059,
+                  "predicted_per_second": 188.54427185865836,
+                  "draft_n": 35,
+                  "draft_n_accepted": 30
+                },
+                "firstTokenMs": 11037.469866999978,
+                "elapsedMs": 11217.85087699999,
+                "finishReason": "stop",
+                "outputSha256": "83bf9a3a9dc6d23b947aaa52ba5153cae8b77785b524d2afed61659f4bffc10d"
+              }
+            }
+          ],
+          "decodeTextEqualToCudaBaseline": [
+            false,
+            false,
+            false
+          ]
+        }
+      ]
+    },
+    {
+      "startedAt": "2026-12-01T17:43:16.088Z",
+      "finishedAt": "2026-12-01T17:47:34.062Z",
+      "hardware": "0, NVIDIA GeForce RTX 3090 Ti, 24564 MiB, 23164 MiB, 570.211.01\n1, NVIDIA GeForce RTX 3090, 24576 MiB, 24363 MiB, 570.211.01",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "model": "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+      "modelBytes": 13441059904,
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draft": null,
+      "draftSha256": null,
+      "ctx": 262144,
+      "suiteVersion": "headless-v2",
+      "testCodeSha256": "74f8b9d47d39591975a22c863814b465257fd7897e929b19aab70d9ecff5eeac",
+      "engineBundleSha256": null,
+      "rawReport": ".research/engine-validation/b12900-q3-split-256k/results.json",
+      "profiles": [
+        {
+          "name": "split",
+          "status": "passed",
+          "caseCount": 11,
+          "passed": 11,
+          "startupMs": 2921,
+          "launch": [
+            "--model",
+            "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "40353",
+            "--ctx-size",
+            "262144",
+            "--parallel",
+            "1",
+            "--n-gpu-layers",
+            "999",
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--batch-size",
+            "2048",
+            "--ubatch-size",
+            "512",
+            "--jinja",
+            "--reasoning-budget",
+            "-1",
+            "--metrics",
+            "--tensor-split",
+            "1,1"
+          ],
+          "decodeTokensPerSecond": [
+            51.10007438567692,
+            51.18730458493721,
+            50.45854948885489
+          ],
+          "decodeMedian": 51.10007438567692,
+          "observedDeviceMemoryMiB": {
+            "0": 14069,
+            "1": 13208
+          },
+          "cases": [
+            {
+              "name": "warmup",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 3,
+                  "prompt_tokens": 19,
+                  "total_tokens": 22,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 19,
+                  "prompt_ms": 108.623,
+                  "prompt_per_token_ms": 5.7170000000000005,
+                  "prompt_per_second": 174.91691446562882,
+                  "predicted_n": 3,
+                  "predicted_ms": 43.693,
+                  "predicted_per_token_ms": 21.8465,
+                  "predicted_per_second": 45.77392259629689
+                },
+                "firstTokenMs": 111.66281600000002,
+                "elapsedMs": 155.1360169999989,
+                "finishReason": "stop",
+                "outputSha256": "4e7baab615bb9979c73500d9d72f615e2959b9d493469dda8243a5743a2371e2"
+              }
+            },
+            {
+              "name": "decode-1",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 41,
+                  "total_tokens": 297,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 41,
+                  "prompt_ms": 132.043,
+                  "prompt_per_token_ms": 3.2205609756097564,
+                  "prompt_per_second": 310.50491127890155,
+                  "predicted_n": 256,
+                  "predicted_ms": 4990.208,
+                  "predicted_per_token_ms": 19.5694431372549,
+                  "predicted_per_second": 51.10007438567692
+                },
+                "firstTokenMs": 173.74247699999978,
+                "elapsedMs": 5163.794211999999,
+                "finishReason": "length",
+                "outputSha256": "baf998377b6946d3ee67611f54abe5527ff28847ea9015f327d1feae69790ce4"
+              }
+            },
+            {
+              "name": "decode-2",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 55,
+                  "total_tokens": 311,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 55,
+                  "prompt_ms": 127.906,
+                  "prompt_per_token_ms": 2.3255636363636363,
+                  "prompt_per_second": 430.00328366143884,
+                  "predicted_n": 256,
+                  "predicted_ms": 4981.704,
+                  "predicted_per_token_ms": 19.536094117647057,
+                  "predicted_per_second": 51.18730458493721
+                },
+                "firstTokenMs": 174.89462399999866,
+                "elapsedMs": 5156.730302,
+                "finishReason": "length",
+                "outputSha256": "437d659e5aac9b649b9eef0ea099695684a0ba27f6566a33f3bc9e9570864068"
+              }
+            },
+            {
+              "name": "decode-3",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 56,
+                  "total_tokens": 312,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 56,
+                  "prompt_ms": 128.279,
+                  "prompt_per_token_ms": 2.2906964285714286,
+                  "prompt_per_second": 436.54846077690036,
+                  "predicted_n": 256,
+                  "predicted_ms": 5053.653,
+                  "predicted_per_token_ms": 19.81824705882353,
+                  "predicted_per_second": 50.45854948885489
+                },
+                "firstTokenMs": 176.60168400000111,
+                "elapsedMs": 5229.107937000001,
+                "finishReason": "length",
+                "outputSha256": "5dd1a79b4c4f4eb71dcfbb7098baed4491b541921d9b4d2ce078e1cb30290fac"
+              }
+            },
+            {
+              "name": "grounded-json-ru",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "participants_total": 200,
+                "higher_effect_source": "S1",
+                "mortality_change": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 34,
+                  "prompt_tokens": 130,
+                  "total_tokens": 164,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 130,
+                  "prompt_ms": 232.184,
+                  "prompt_per_token_ms": 1.7860307692307693,
+                  "prompt_per_second": 559.9007683561314,
+                  "predicted_n": 34,
+                  "predicted_ms": 648.292,
+                  "predicted_per_token_ms": 19.645212121212122,
+                  "predicted_per_second": 50.90298815965645
+                },
+                "firstTokenMs": 277.84581700000126,
+                "elapsedMs": 926.1512320000002,
+                "finishReason": "stop",
+                "outputSha256": "6a06bd2f03e4980dcd098dbf05b8c8257de8d2904773878c51ee833f6dbe2418"
+              }
+            },
+            {
+              "name": "contradictory-evidence",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "universal_benefit": false,
+                "conflicting_source": "S2",
+                "pooled_effect": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 21,
+                  "prompt_tokens": 113,
+                  "total_tokens": 134,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 113,
+                  "prompt_ms": 215.083,
+                  "prompt_per_token_ms": 1.9033893805309734,
+                  "prompt_per_second": 525.3785747827583,
+                  "predicted_n": 21,
+                  "predicted_ms": 390.579,
+                  "predicted_per_token_ms": 19.528950000000002,
+                  "predicted_per_second": 51.206030022095405
+                },
+                "firstTokenMs": 259.6498759999995,
+                "elapsedMs": 650.2186189999993,
+                "finishReason": "stop",
+                "outputSha256": "2f250e071ca0f0ad1ac14e58b8be7518e58e3ee8bb71c71c6194daf3fc09a5e9"
+              }
+            },
+            {
+              "name": "thinking-sampling",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "answer": 432
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 76,
+                  "prompt_tokens": 64,
+                  "total_tokens": 140,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 64,
+                  "prompt_ms": 210.214,
+                  "prompt_per_token_ms": 3.28459375,
+                  "prompt_per_second": 304.45165402875165,
+                  "predicted_n": 76,
+                  "predicted_ms": 1452.418,
+                  "predicted_per_token_ms": 19.36557333333333,
+                  "predicted_per_second": 51.63802706934231
+                },
+                "firstTokenMs": 251.9365050000015,
+                "elapsedMs": 1704.296924000002,
+                "finishReason": "stop",
+                "outputSha256": "935a74b36b41028827e6b2370b0c197e3ec45125590394e8dd76caff20294365"
+              }
+            },
+            {
+              "name": "tool-call-roundtrip",
+              "status": "passed",
+              "passed": true,
+              "first": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 310,
+                  "total_tokens": 345,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 310,
+                  "prompt_ms": 343.561,
+                  "prompt_per_token_ms": 1.1082612903225806,
+                  "prompt_per_second": 902.3142906208797,
+                  "predicted_n": 35,
+                  "predicted_ms": 663.136,
+                  "predicted_per_token_ms": 19.503999999999998,
+                  "predicted_per_second": 51.271534044298605
+                },
+                "firstTokenMs": 527.9715030000007,
+                "elapsedMs": 1049.1341490000013,
+                "finishReason": "tool_calls",
+                "outputSha256": "0a9e4a4b3d7a780573182e28a2cccc49de077285c16a3d390e587f0d721af82b"
+              },
+              "second": {
+                "usage": {
+                  "completion_tokens": 4,
+                  "prompt_tokens": 372,
+                  "total_tokens": 376,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 344
+                  }
+                },
+                "timings": {
+                  "cache_n": 344,
+                  "prompt_n": 28,
+                  "prompt_ms": 137.228,
+                  "prompt_per_token_ms": 4.901000000000001,
+                  "prompt_per_second": 204.0399918384003,
+                  "predicted_n": 4,
+                  "predicted_ms": 60.009,
+                  "predicted_per_token_ms": 20.003,
+                  "predicted_per_second": 49.99250112483128
+                },
+                "firstTokenMs": 175.3246500000023,
+                "elapsedMs": 235.14601799999946,
+                "finishReason": "stop",
+                "outputSha256": "29937efeeb61468ba0d0fd9776b2ba800255f0392d2b14bfe57a5ef29db0a4b6"
+              }
+            },
+            {
+              "name": "intake-40",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "RL в LLM",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "any",
+                  "reportLanguage": "ru",
+                  "maxSources": 100,
+                  "minSelectedSources": 40,
+                  "minFullTextReads": 40,
+                  "evidencePerSection": 2,
+                  "strictDateRange": false,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "intake-100",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "LLM в RL",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "last-year",
+                  "reportLanguage": "ru",
+                  "maxSources": 200,
+                  "minSelectedSources": 100,
+                  "minFullTextReads": 100,
+                  "evidencePerSection": 2,
+                  "strictDateRange": true,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "retrieval-250000",
+              "status": "passed",
+              "passed": true,
+              "promptTokens": 249778,
+              "parsed": {
+                "ALPHA": 94127,
+                "BETA": 50263,
+                "GAMMA": 78319
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 249794,
+                  "total_tokens": 249829,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 249794,
+                  "prompt_ms": 217628.071,
+                  "prompt_per_token_ms": 0.8712301776663971,
+                  "prompt_per_second": 1147.8022979857226,
+                  "predicted_n": 35,
+                  "predicted_ms": 1813.583,
+                  "predicted_per_token_ms": 53.340676470588235,
+                  "predicted_per_second": 18.747418783700553
+                },
+                "firstTokenMs": 217815.28479300003,
+                "elapsedMs": 219631.209624,
+                "finishReason": "stop",
+                "outputSha256": "83bf9a3a9dc6d23b947aaa52ba5153cae8b77785b524d2afed61659f4bffc10d"
+              }
+            }
+          ],
+          "decodeTextEqualToCudaBaseline": [
+            true,
+            false,
+            true
+          ]
+        }
+      ]
+    },
+    {
+      "startedAt": "2026-12-01T17:47:55.036Z",
+      "finishedAt": null,
+      "hardware": "0, NVIDIA GeForce RTX 3090 Ti, 24564 MiB, 23297 MiB, 570.211.01\n1, NVIDIA GeForce RTX 3090, 24576 MiB, 24363 MiB, 570.211.01",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "model": "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+      "modelBytes": 13441059904,
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draft": "/tmp/oca-engine-validation/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "ctx": 262144,
+      "suiteVersion": "headless-v2",
+      "testCodeSha256": "a9a387a643d96c5f9059c7cfaca00e8e95d36dc7e9edc3ff0f79cd87d4b6c2fc",
+      "engineBundleSha256": "7ba595e699c3ce3258fcc0dc63d2e41e754ef7a1dc0e015eb2085f79124b3382",
+      "rawReport": ".research/engine-validation/b12900-q3-split-dflash-256k/results.json",
+      "profiles": [
+        {
+          "name": "split-dflash2",
+          "status": "interrupted",
+          "caseCount": 11,
+          "passed": 10,
+          "startupMs": 3370,
+          "launch": [
+            "--model",
+            "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "38141",
+            "--ctx-size",
+            "262144",
+            "--parallel",
+            "1",
+            "--n-gpu-layers",
+            "999",
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--batch-size",
+            "2048",
+            "--ubatch-size",
+            "512",
+            "--jinja",
+            "--reasoning-budget",
+            "-1",
+            "--metrics",
+            "--tensor-split",
+            "1,1",
+            "--spec-type",
+            "draft-dflash2",
+            "--model-draft",
+            "/tmp/oca-engine-validation/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+            "--spec-draft-n-max",
+            "7"
+          ],
+          "decodeTokensPerSecond": [
+            103.41932684157376,
+            90.54654962607826,
+            122.08053964385996
+          ],
+          "decodeMedian": 103.41932684157376,
+          "observedDeviceMemoryMiB": {
+            "0": 14763,
+            "1": 14716
+          },
+          "cases": [
+            {
+              "name": "warmup",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 3,
+                  "prompt_tokens": 19,
+                  "total_tokens": 22,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 19,
+                  "prompt_ms": 497.757,
+                  "prompt_per_token_ms": 26.197736842105265,
+                  "prompt_per_second": 38.17123616543816,
+                  "predicted_n": 3,
+                  "predicted_ms": 48.523,
+                  "predicted_per_token_ms": 24.2615,
+                  "predicted_per_second": 41.21756692702429,
+                  "draft_n": 7,
+                  "draft_n_accepted": 1
+                },
+                "firstTokenMs": 501.0457060000008,
+                "elapsedMs": 549.5423609999998,
+                "finishReason": "stop",
+                "outputSha256": "4e7baab615bb9979c73500d9d72f615e2959b9d493469dda8243a5743a2371e2"
+              }
+            },
+            {
+              "name": "decode-1",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 41,
+                  "total_tokens": 297,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 41,
+                  "prompt_ms": 161.923,
+                  "prompt_per_token_ms": 3.949341463414634,
+                  "prompt_per_second": 253.20677111960623,
+                  "predicted_n": 256,
+                  "predicted_ms": 2465.69,
+                  "predicted_per_token_ms": 9.669372549019608,
+                  "predicted_per_second": 103.41932684157376,
+                  "draft_n": 534,
+                  "draft_n_accepted": 178
+                },
+                "firstTokenMs": 214.68799899999976,
+                "elapsedMs": 2680.576844000001,
+                "finishReason": "length",
+                "outputSha256": "df207a0e420f6b7014d791b58caf671056bfd119f0e2f62b0d4f378f6f3eabd3"
+              }
+            },
+            {
+              "name": "decode-2",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 55,
+                  "total_tokens": 311,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 55,
+                  "prompt_ms": 145.416,
+                  "prompt_per_token_ms": 2.6439272727272725,
+                  "prompt_per_second": 378.2252296858668,
+                  "predicted_n": 256,
+                  "predicted_ms": 2816.231,
+                  "predicted_per_token_ms": 11.044043137254903,
+                  "predicted_per_second": 90.54654962607826,
+                  "draft_n": 600,
+                  "draft_n_accepted": 167
+                },
+                "firstTokenMs": 199.88649900000019,
+                "elapsedMs": 3016.196506000002,
+                "finishReason": "length",
+                "outputSha256": "80bfe6925eb4107dea26b819639abfee632db00fa77b3f6a0684a61f70c6cb6a"
+              }
+            },
+            {
+              "name": "decode-3",
+              "status": "passed",
+              "passed": true,
+              "response": {
+                "usage": {
+                  "completion_tokens": 256,
+                  "prompt_tokens": 56,
+                  "total_tokens": 312,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 56,
+                  "prompt_ms": 142.963,
+                  "prompt_per_token_ms": 2.5529107142857144,
+                  "prompt_per_second": 391.70974308037745,
+                  "predicted_n": 256,
+                  "predicted_ms": 2088.785,
+                  "predicted_per_token_ms": 8.191313725490195,
+                  "predicted_per_second": 122.08053964385996,
+                  "draft_n": 451,
+                  "draft_n_accepted": 190
+                },
+                "firstTokenMs": 197.23473500000182,
+                "elapsedMs": 2286.156256000002,
+                "finishReason": "length",
+                "outputSha256": "8cd27e64eaa2d932a2168b49c0d2dd922bb50995761d5c545b691f14687617e3"
+              }
+            },
+            {
+              "name": "grounded-json-ru",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "participants_total": 200,
+                "higher_effect_source": "S1",
+                "mortality_change": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 34,
+                  "prompt_tokens": 130,
+                  "total_tokens": 164,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 130,
+                  "prompt_ms": 260.873,
+                  "prompt_per_token_ms": 2.0067153846153847,
+                  "prompt_per_second": 498.32677203083495,
+                  "predicted_n": 34,
+                  "predicted_ms": 166.672,
+                  "predicted_per_token_ms": 5.050666666666666,
+                  "predicted_per_second": 197.99366420274552,
+                  "draft_n": 35,
+                  "draft_n_accepted": 28
+                },
+                "firstTokenMs": 314.90665100000115,
+                "elapsedMs": 481.6829370000014,
+                "finishReason": "stop",
+                "outputSha256": "6a06bd2f03e4980dcd098dbf05b8c8257de8d2904773878c51ee833f6dbe2418"
+              }
+            },
+            {
+              "name": "contradictory-evidence",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "universal_benefit": false,
+                "conflicting_source": "S2",
+                "pooled_effect": null
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 21,
+                  "prompt_tokens": 113,
+                  "total_tokens": 134,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 113,
+                  "prompt_ms": 249.581,
+                  "prompt_per_token_ms": 2.2086814159292034,
+                  "prompt_per_second": 452.7588237886698,
+                  "predicted_n": 21,
+                  "predicted_ms": 100.346,
+                  "predicted_per_token_ms": 5.0173000000000005,
+                  "predicted_per_second": 199.3103860642178,
+                  "draft_n": 21,
+                  "draft_n_accepted": 17
+                },
+                "firstTokenMs": 300.23205999999846,
+                "elapsedMs": 400.6871839999985,
+                "finishReason": "stop",
+                "outputSha256": "2f250e071ca0f0ad1ac14e58b8be7518e58e3ee8bb71c71c6194daf3fc09a5e9"
+              }
+            },
+            {
+              "name": "thinking-sampling",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "answer": 432
+              },
+              "response": {
+                "usage": {
+                  "completion_tokens": 90,
+                  "prompt_tokens": 64,
+                  "total_tokens": 154,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 64,
+                  "prompt_ms": 230.093,
+                  "prompt_per_token_ms": 3.595203125,
+                  "prompt_per_second": 278.14840086399846,
+                  "predicted_n": 90,
+                  "predicted_ms": 490.411,
+                  "predicted_per_token_ms": 5.51023595505618,
+                  "predicted_per_second": 181.4804317195169,
+                  "draft_n": 105,
+                  "draft_n_accepted": 74
+                },
+                "firstTokenMs": 282.095956000001,
+                "elapsedMs": 772.5535010000021,
+                "finishReason": "stop",
+                "outputSha256": "6a6be21fe7c82ae1e529d68d3614558b84ab2e872c1479200b85fcce8c6f6a17"
+              }
+            },
+            {
+              "name": "tool-call-roundtrip",
+              "status": "passed",
+              "passed": true,
+              "first": {
+                "usage": {
+                  "completion_tokens": 35,
+                  "prompt_tokens": 310,
+                  "total_tokens": 345,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 0
+                  }
+                },
+                "timings": {
+                  "cache_n": 0,
+                  "prompt_n": 310,
+                  "prompt_ms": 382.878,
+                  "prompt_per_token_ms": 1.235090322580645,
+                  "prompt_per_second": 809.6573843365251,
+                  "predicted_n": 35,
+                  "predicted_ms": 167.735,
+                  "predicted_per_token_ms": 4.933382352941177,
+                  "predicted_per_second": 202.70068858616267,
+                  "draft_n": 35,
+                  "draft_n_accepted": 29
+                },
+                "firstTokenMs": 503.2907000000014,
+                "elapsedMs": 601.427842000001,
+                "finishReason": "tool_calls",
+                "outputSha256": "36d485a23b549f654c680824ea52107189f5704a2e5da735ead7cda78e5567e9"
+              },
+              "second": {
+                "usage": {
+                  "completion_tokens": 4,
+                  "prompt_tokens": 372,
+                  "total_tokens": 376,
+                  "prompt_tokens_details": {
+                    "cached_tokens": 344
+                  }
+                },
+                "timings": {
+                  "cache_n": 344,
+                  "prompt_n": 28,
+                  "prompt_ms": 173.298,
+                  "prompt_per_token_ms": 6.189214285714286,
+                  "prompt_per_second": 161.57139724636176,
+                  "predicted_n": 4,
+                  "predicted_ms": 37.328,
+                  "predicted_per_token_ms": 12.442666666666668,
+                  "predicted_per_second": 80.36862408915559,
+                  "draft_n": 7,
+                  "draft_n_accepted": 2
+                },
+                "firstTokenMs": 214.60505700000067,
+                "elapsedMs": 251.88836599999922,
+                "finishReason": "stop",
+                "outputSha256": "29937efeeb61468ba0d0fd9776b2ba800255f0392d2b14bfe57a5ef29db0a4b6"
+              }
+            },
+            {
+              "name": "intake-40",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "RL в LLM",
+                  "profileId": "ml-ai",
+                  "mode": "deep",
+                  "dateRange": "any",
+                  "reportLanguage": "ru",
+                  "maxSources": 100,
+                  "minSelectedSources": 40,
+                  "minFullTextReads": 40,
+                  "evidencePerSection": 2,
+                  "strictDateRange": false,
+                  "requireQualityPass": false,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "intake-100",
+              "status": "passed",
+              "passed": true,
+              "parsed": {
+                "patch": {
+                  "topic": "LLM в RL",
+                  "profileId": "ml-ai",
+                  "mode": "systematic",
+                  "dateRange": "last-year",
+                  "reportLanguage": "ru",
+                  "maxSources": 200,
+                  "minSelectedSources": 100,
+                  "minFullTextReads": 100,
+                  "evidencePerSection": 2,
+                  "strictDateRange": true,
+                  "requireQualityPass": true,
+                  "outputs": [
+                    "brief",
+                    "report",
+                    "evidence-matrix"
+                  ],
+                  "checkpoints": [
+                    "plan"
+                  ],
+                  "researchKind": "academic"
+                }
+              }
+            },
+            {
+              "name": "retrieval-250000",
+              "status": "interrupted"
+            }
+          ],
+          "decodeTextEqualToCudaBaseline": [
+            false,
+            true,
+            false
+          ],
+          "incident": "GPU_INCIDENT_2026-12-02.md"
+        }
+      ]
+    }
+  ]
+}

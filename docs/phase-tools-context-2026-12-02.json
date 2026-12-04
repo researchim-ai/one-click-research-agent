@@ -1,0 +1,336 @@
+{
+  "date": "2026-12-02",
+  "scope": "Phase tool catalogs, deferred discovery and safer context management; Linux implementation and controlled headless fixtures.",
+  "features": [
+    "phaseToolLoadouts enabled by default for managed research",
+    "deferred tools retain approvals, schemas and source restrictions",
+    "atomic tool exchanges and protected system/user context",
+    "bounded cancellable summary request and successful-results-only working memory",
+    "artifact-derived workflow refresh",
+    "source whitelist gate cannot be downgraded"
+  ],
+  "validation": {
+    "tests": {
+      "passed": 375,
+      "skipped": 3,
+      "newCases": 31,
+      "skipReason": "Existing live intake endpoint on port 7863 unavailable; separate real GPU evaluation completed."
+    },
+    "electronNode": {
+      "version": "20.19.1",
+      "passed": 55
+    },
+    "productionBuild": "passed",
+    "headlessBuild": "passed",
+    "headlessExportSmoke": "4/4",
+    "logs": ".research/engine-validation/2026-12-02/phase-context-validation"
+  },
+  "realGpu": {
+    "rawResults": ".research/engine-validation/2026-12-02/phase-context-release/results.json",
+    "suiteVersion": "headless-v4-phase",
+    "casesPassed": 17,
+    "casesTotal": 17,
+    "engineBundleSha256": "61db1315c89f249c85d9f73b6e61e79985d27f95580f2e05c9914225e8c30bf9",
+    "ctx": 131072,
+    "device": "CUDA1 / RTX 3090",
+    "model": "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+    "draft": ".research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+    "reportChars": 8850,
+    "postReportGates": "Quality gates: 19/19 passed.",
+    "discoveryElapsedMs": 12576,
+    "discoveryLoadouts": [
+      {
+        "phase": "REPORT_READY",
+        "activeTools": [
+          "read_file",
+          "list_selected_corpus",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "generate_evidence_report",
+          "scout_ideas",
+          "prioritize_ideas",
+          "save_idea",
+          "export_report",
+          "discover_tools"
+        ],
+        "deferredCount": 53,
+        "schemaBytes": 6392
+      },
+      {
+        "phase": "REPORT_READY",
+        "activeTools": [
+          "read_file",
+          "find_files",
+          "list_selected_corpus",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "generate_evidence_report",
+          "scout_ideas",
+          "prioritize_ideas",
+          "save_idea",
+          "export_report",
+          "discover_tools"
+        ],
+        "deferredCount": 52,
+        "schemaBytes": 6999
+      }
+    ],
+    "maxSampledTemperatureC": 77,
+    "minSampledFreeMiB": 4702,
+    "finishedAt": "2026-12-02T18:55:50.109Z",
+    "scope": "Controlled functional fixtures, not independent general research quality or latency A/B."
+  },
+  "retainedFailure": {
+    "rawResults": ".research/engine-validation/2026-12-02/phase-context-final/results.json",
+    "passed": 16,
+    "total": 17,
+    "reason": "New case detected stale EVIDENCE phase after direct SDK report creation; fixed by refreshResearchRunSpec before final rerun."
+  },
+  "schemaMeasurement": {
+    "scope": "Raw builtin OpenAI JSON tool declarations, web tool included, no custom tools or compact mode. Bytes are not model tokens or end-to-end speed.",
+    "baseline": {
+      "count": 64,
+      "jsonBytes": 36764
+    },
+    "phases": [
+      {
+        "phase": "INIT",
+        "activeTools": [
+          "read_file",
+          "run_quality_gates",
+          "plan_research",
+          "discover_tools"
+        ],
+        "activeCount": 4,
+        "deferredCount": 61,
+        "jsonBytes": 3334
+      },
+      {
+        "phase": "PLANNED",
+        "activeTools": [
+          "read_file",
+          "search_arxiv",
+          "search_huggingface_papers",
+          "search_openalex",
+          "search_web",
+          "search_crossref",
+          "search_semantic_scholar",
+          "search_pubmed",
+          "search_biorxiv",
+          "smart_search",
+          "build_corpus",
+          "screen_corpus",
+          "list_selected_corpus",
+          "assign_corpus_to_plan",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "discover_tools"
+        ],
+        "activeCount": 18,
+        "deferredCount": 47,
+        "jsonBytes": 12833
+      },
+      {
+        "phase": "CORPUS_READY",
+        "activeTools": [
+          "read_file",
+          "search_arxiv",
+          "search_huggingface_papers",
+          "search_openalex",
+          "search_web",
+          "search_crossref",
+          "search_semantic_scholar",
+          "search_pubmed",
+          "search_biorxiv",
+          "smart_search",
+          "build_corpus",
+          "queue_full_text",
+          "screen_corpus",
+          "list_selected_corpus",
+          "assign_corpus_to_plan",
+          "read_corpus_item",
+          "read_full_text_batch",
+          "full_text_status",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "discover_tools"
+        ],
+        "activeCount": 22,
+        "deferredCount": 43,
+        "jsonBytes": 14067
+      },
+      {
+        "phase": "READING",
+        "activeTools": [
+          "read_file",
+          "list_selected_corpus",
+          "reject_corpus_items",
+          "assign_corpus_to_plan",
+          "read_corpus_item",
+          "read_full_text_batch",
+          "full_text_status",
+          "record_evidence",
+          "list_evidence",
+          "extract_evidence_from_corpus_item",
+          "extract_evidence_batch",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "discover_tools"
+        ],
+        "activeCount": 14,
+        "deferredCount": 51,
+        "jsonBytes": 7695
+      },
+      {
+        "phase": "EVIDENCE",
+        "activeTools": [
+          "read_file",
+          "audit_research_run",
+          "list_selected_corpus",
+          "reject_corpus_items",
+          "assign_corpus_to_plan",
+          "read_corpus_item",
+          "read_full_text_batch",
+          "record_evidence",
+          "list_evidence",
+          "extract_evidence_from_corpus_item",
+          "evidence_coverage_by_plan",
+          "repair_evidence_quotes",
+          "verify_claims",
+          "run_quality_gates",
+          "discover_tools"
+        ],
+        "activeCount": 15,
+        "deferredCount": 50,
+        "jsonBytes": 8577
+      },
+      {
+        "phase": "GATES_PENDING",
+        "activeTools": [
+          "read_file",
+          "audit_research_run",
+          "list_selected_corpus",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "discover_tools"
+        ],
+        "activeCount": 7,
+        "deferredCount": 58,
+        "jsonBytes": 4052
+      },
+      {
+        "phase": "GATES_FAILED",
+        "activeTools": [
+          "read_file",
+          "search_arxiv",
+          "search_huggingface_papers",
+          "search_openalex",
+          "search_web",
+          "search_crossref",
+          "search_semantic_scholar",
+          "search_pubmed",
+          "search_biorxiv",
+          "smart_search",
+          "build_corpus",
+          "screen_corpus",
+          "list_selected_corpus",
+          "reject_corpus_items",
+          "assign_corpus_to_plan",
+          "read_corpus_item",
+          "read_full_text_batch",
+          "record_evidence",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "repair_evidence_quotes",
+          "verify_claims",
+          "run_quality_gates",
+          "update_plan_status",
+          "discover_tools"
+        ],
+        "activeCount": 25,
+        "deferredCount": 40,
+        "jsonBytes": 17130
+      },
+      {
+        "phase": "GATES_PASSED",
+        "activeTools": [
+          "read_file",
+          "list_selected_corpus",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "generate_evidence_report",
+          "discover_tools"
+        ],
+        "activeCount": 7,
+        "deferredCount": 58,
+        "jsonBytes": 4291
+      },
+      {
+        "phase": "REPORT_READY",
+        "activeTools": [
+          "read_file",
+          "list_selected_corpus",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "run_quality_gates",
+          "generate_evidence_report",
+          "scout_ideas",
+          "prioritize_ideas",
+          "save_idea",
+          "export_report",
+          "discover_tools"
+        ],
+        "activeCount": 11,
+        "deferredCount": 54,
+        "jsonBytes": 6392
+      },
+      {
+        "phase": "BLOCKED",
+        "activeTools": [
+          "read_file",
+          "list_selected_corpus",
+          "reject_corpus_items",
+          "assign_corpus_to_plan",
+          "read_corpus_item",
+          "read_full_text_batch",
+          "full_text_status",
+          "record_evidence",
+          "list_evidence",
+          "evidence_coverage_by_plan",
+          "verify_claims",
+          "run_quality_gates",
+          "gate_report",
+          "discover_tools"
+        ],
+        "activeCount": 14,
+        "deferredCount": 51,
+        "jsonBytes": 7500
+      }
+    ]
+  },
+  "sourceSha256": {
+    "electron/tool-loadouts.ts": "1af9e40164a00809806debee8d3565a9357b648ccf2104ce06c0d04e726fba28",
+    "electron/context-projection.ts": "7df1c2b23f6b3aaebfb31f81941ab5614377c848d5782fcdef48a59388d1c173",
+    "electron/context-summary.ts": "ab1b090804bffd99569f82b425ee7c27b6ae0a4867c34e1e03712c4c1a4b397c",
+    "electron/agent.ts": "5c126943b267847681d153fcf38d5261dffa80249290f02e7438bed5d1800cd5",
+    "electron/research-workflow.ts": "85d9bdb11c717bb305aa5f83c52e40af70e93b5eb5f90439a017ddd27f4beedc",
+    "electron/config.ts": "45118776619c713ccaa1e39b57881525cdb2b8339f51596f7b2030efe3bd75b3",
+    "electron/types.ts": "c394d125284def9f5a4225d0cd7f966c8fff57631b49c644e51478f0c4e0aa0b",
+    "electron/tool-registry.ts": "de4b4bf15e89b534432c2afb8d98e6c92857edd72294b93b2e034be6b3f0a034",
+    "src/hooks/useAgent.ts": "cbab5004956d4f1cc097449af11abd88f41b1b478ca96540752117cb986f223a",
+    "scripts/eval-engine.mjs": "ef3b9ec3a1b6d9f75cecfa6e9fac59680ab00ac7d3ce602220b73563eb14803b"
+  },
+  "limitations": [
+    "No full-task latency A/B claim",
+    "Windows/macOS native CI not executed locally",
+    "No full UI e2e or independent research quality benchmark",
+    "No complete immutable raw transcript archive added",
+    "Provider adapters and versioned RPC remain future work"
+  ]
+}

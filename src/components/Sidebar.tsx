@@ -940,7 +940,7 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
             className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[11px] text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200 transition-colors"
           >
             <span className="text-zinc-500">{sourceControlOpen ? '▼' : '▶'}</span>
-            <span className="font-medium">Source Control</span>
+            <span className="font-medium">{L ? 'Контроль версий' : 'Source Control'}</span>
             {gitStatus?.isRepo && gitStatus.files.length > 0 && (
               <span className="ml-auto text-zinc-500 tabular-nums">{gitStatus.files.length}</span>
             )}

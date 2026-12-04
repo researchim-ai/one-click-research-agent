@@ -1,12 +1,18 @@
-import { execSync, spawn, ChildProcess } from 'child_process'
+import { execSync, execFileSync, spawn, ChildProcess } from 'child_process'
 import { BrowserWindow } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import https from 'https'
 import { dataDir } from './model-manager'
 import * as config from './config'
-import { detect, computeOptimalArgs, pickBinaryVariant, applyGpuPreferences } from './resources'
+import { detect, computeOptimalArgs, pickBinaryVariant, applyGpuPreferences, MODEL_VARIANTS } from './resources'
+import { inferenceFlags, physicalBatchSize, validateDflashMetadata } from './inference-options'
+import { readGGUFMetadata } from './gguf'
+import { isKnownUnsupportedQwen4Backend } from '../backend-compatibility'
+import { activateInstall, findExtractedServer, findInstalledServer, readActiveInstall } from './llama-install'
+import { resolveAsset, hasBinaryAssets, type ReleaseAsset } from './llama-release'
 import type { ServerLaunchArgs } from './types'
+import { appendGpuTelemetry, assertStableGpuLaunch, classifyGpuFault, FailedLaunches, launchFingerprint, watchGpuSafety, type ServerFault } from './gpu-safety'
 
 let lastServerLog: string[] = []
 let activeCtxSize = 0
@@ -22,19 +28,25 @@ export function llamaApiUrl(): string {
 
 let serverProcess: ChildProcess | null = null
 
-// --- crash / GPU device-loss recovery state ---------------------------------
-// True while we are deliberately tearing the server down (stop/restart), so the
-// exit handler and the fatal-error watcher don't fight our own kill.
-let intentionalStop = false
-// Params of the last start() so we can bring the server back up with the same model/ctx.
-let lastStartCtx: { modelPath: string; win?: BrowserWindow; quant?: string; userCtxSize?: number | null } | null = null
-// Epoch-ms of recent auto-restarts, to cap restart storms when the GPU is truly wedged.
-let recentAutoRestarts: number[] = []
-let recovering = false
-// Fatal, non-recoverable-in-place GPU faults. When llama.cpp prints one of these the device is
-// lost/limping and every subsequent decode fails — the only fix is to kill + relaunch the server.
-// (Deliberately excludes plain load-time "out of memory" so a too-big model can't restart-loop.)
-const FATAL_GPU_RE = /ErrorDeviceLost|device lost|an illegal memory access|CUDA error|ErrorOutOfDeviceMemory/i
+// A failed GPU launch is stopped, recorded and never retried automatically.
+const intentionalStops = new WeakSet<ChildProcess>()
+const stopMonitors = new WeakMap<ChildProcess, () => void>()
+let failedLaunches: FailedLaunches | null = null
+function failures(): FailedLaunches {
+  return failedLaunches ??= new FailedLaunches(path.join(dataDir(), 'failed-launches.json'))
+}
+function terminateOwned(child: ChildProcess): void {
+  intentionalStops.add(child)
+  stopMonitors.get(child)?.()
+  if (child.exitCode !== null || child.signalCode !== null) return
+  child.kill('SIGTERM')
+  const timer = setTimeout(() => {
+    // Capture this exact child: a delayed kill must never hit a newer server.
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+  }, 3000)
+  timer.unref()
+  child.once('exit', () => clearTimeout(timer))
+}
 
 function binDir(): string {
   return path.join(dataDir(), 'llama-bin')
@@ -49,13 +61,11 @@ function tagFile(): string {
 }
 
 function getInstalledVariant(): string | null {
+  const active = readActiveInstall(binDir())
+  if (active) return active.variant
   try { return fs.readFileSync(variantFile(), 'utf-8').trim() } catch { return null }
 }
 
-function setInstalledVariant(variant: string): void {
-  fs.mkdirSync(binDir(), { recursive: true })
-  fs.writeFileSync(variantFile(), variant)
-}
 
 function backendOf(variant: string | null): 'cuda' | 'vulkan' | 'cpu' {
   const v = (variant || '').toLowerCase()
@@ -71,13 +81,11 @@ function isCpuVariant(variant: string | null): boolean {
 
 /** Release tag (e.g. "b4321") of the currently installed llama.cpp build, if known. */
 export function getInstalledTag(): string | null {
+  const active = readActiveInstall(binDir())
+  if (active) return active.tag
   try { return fs.readFileSync(tagFile(), 'utf-8').trim() || null } catch { return null }
 }
 
-function setInstalledTag(tag: string): void {
-  fs.mkdirSync(binDir(), { recursive: true })
-  fs.writeFileSync(tagFile(), tag)
-}
 
 /** Installed variant + release tag + backend info, for display in Settings. */
 export function getInstalledInfo(): {
@@ -117,18 +125,8 @@ function findServerBin(): string | null {
   const dir = binDir()
   if (!fs.existsSync(dir)) return null
 
-  const binPath = path.join(dir, serverBinName())
-  if (fs.existsSync(binPath)) return binPath
-
-  // release archives sometimes nest files in a subfolder
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        const nested = path.join(dir, entry.name, serverBinName())
-        if (fs.existsSync(nested)) return nested
-      }
-    }
-  } catch {}
+  const selected = findInstalledServer(dir, serverBinName())
+  if (selected || readActiveInstall(dir)) return selected
 
   // system-installed fallback
   try {
@@ -174,14 +172,14 @@ function fetchJson(url: string): Promise<any> {
   })
 }
 
-interface ReleaseAsset {
-  name: string
-  browser_download_url: string
-  size: number
-}
-
 async function getLatestRelease(): Promise<{ tag: string; assets: ReleaseAsset[] }> {
-  const body = await fetchJson(GITHUB_RELEASE_API)
+  let body = await fetchJson(GITHUB_RELEASE_API)
+  // Semantic releases can be marker-only (nightly-tag.txt) with no binaries.
+  if (!hasBinaryAssets(body)) {
+    const releases = await fetchJson('https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30')
+    body = Array.isArray(releases) ? releases.find((r: any) => !r.draft && hasBinaryAssets(r)) : null
+    if (!body) throw new Error('В последних релизах llama.cpp нет бинарных сборок.')
+  }
   return {
     tag: body.tag_name,
     assets: (body.assets ?? []).map((a: any) => ({
@@ -192,42 +190,8 @@ async function getLatestRelease(): Promise<{ tag: string; assets: ReleaseAsset[]
   }
 }
 
-function matchAsset(assets: ReleaseAsset[], variant: string): ReleaseAsset | null {
-  return assets.find((a) => a.name.includes(`-bin-${variant}.`)) ?? null
-}
-
-/**
- * Resolve a variant token to a concrete release asset.
- *
- * Most tokens map 1:1 to an asset name ("win-vulkan-x64", "win-cpu-x64", …). CUDA tokens are
- * carried as *major-only* ("win-cuda-12-x64" / "win-cuda-13-x64") because llama.cpp bumps the CUDA
- * minor version across releases (12.4, 13.1 → 13.3, …). A hardcoded minor would silently miss the
- * CUDA build and cascade all the way down to the slow CPU build. So for a major-only CUDA token we
- * pick the newest matching minor asset that actually exists in the release and report back its
- * concrete variant (e.g. "win-cuda-13.3-x64") so cudart download + .variant stay in sync.
- */
-function resolveAsset(assets: ReleaseAsset[], variant: string): { asset: ReleaseAsset; variant: string } | null {
-  const exact = matchAsset(assets, variant)
-  if (exact) return { asset: exact, variant }
-
-  const major = variant.match(/^win-cuda-(\d+)-x64$/)
-  if (major) {
-    const re = new RegExp(`-bin-(win-cuda-${major[1]}\\.(\\d+)-x64)\\.`)
-    let best: { asset: ReleaseAsset; variant: string; minor: number } | null = null
-    for (const a of assets) {
-      const m = a.name.match(re)
-      if (m) {
-        const minor = parseInt(m[2], 10)
-        if (!best || minor > best.minor) best = { asset: a, variant: m[1], minor }
-      }
-    }
-    if (best) return { asset: best.asset, variant: best.variant }
-  }
-  return null
-}
-
-function matchCudartAsset(assets: ReleaseAsset[], name: string): ReleaseAsset | null {
-  return assets.find((a) => a.name.startsWith(name)) ?? null
+function matchCudartAsset(assets: ReleaseAsset[], variant: string): ReleaseAsset | null {
+  return resolveAsset(assets, variant, 'cudart')?.asset ?? null
 }
 
 // ---------------------------------------------------------------------------
@@ -303,11 +267,17 @@ function extractArchive(archivePath: string, destDir: string): void {
 // Verify binary works
 // ---------------------------------------------------------------------------
 
-function verifyBinary(binPath: string): boolean {
+export function verifyBinary(binPath: string, variant = ''): boolean {
   try {
-    execSync(`"${binPath}" --version`, { timeout: 10000, encoding: 'utf-8' })
+    execFileSync(binPath, ['--version'], { timeout: 10000, encoding: 'utf-8' })
+    const deviceKind = variant.includes('cuda') ? 'CUDA' : variant.includes('vulkan') ? 'Vulkan' : null
+    if (deviceKind) {
+      const devices = execFileSync(binPath, ['--list-devices'], { timeout: 15000, encoding: 'utf-8', maxBuffer: 1024 * 1024 })
+      if (!new RegExp(`^\\s*${deviceKind}\\d+\\s*:`, 'im').test(devices)) throw new Error(`${deviceKind} devices not found in --list-devices`)
+    }
     return true
-  } catch {
+  } catch (error) {
+    appendServerDebug(`[install-check] ${variant}: ${String(error).slice(0, 1000)}`)
     return false
   }
 }
@@ -338,10 +308,8 @@ export async function ensureBinary(win: BrowserWindow): Promise<string> {
 }
 
 /**
- * Download the LATEST llama.cpp release and install it, overwriting any existing binary.
- * Used both for first-time install (ensureBinary) and for the explicit "update" action.
- * The old binary is only overwritten as the new archive extracts, so a failed download
- * leaves the previous working build in place.
+ * Download/extract/verify in staging, then atomically select the new installation.
+ * Failed downloads and verification leave the previous binary and metadata intact.
  */
 async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
   const res = detect()
@@ -369,14 +337,17 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
     const sizeMb = Math.round(asset.size / (1024 * 1024))
     emitBuild(win, `Скачивание ${variant} (${sizeMb} МБ)…`)
 
-    const dir = binDir()
-    fs.mkdirSync(dir, { recursive: true })
+    const root = binDir()
+    fs.mkdirSync(root, { recursive: true })
+    // Extract and verify in isolation; a failed upgrade must preserve the active backend.
+    const dir = fs.mkdtempSync(path.join(root, '.staging-'))
     const archivePath = path.join(dir, asset.name)
 
     try {
       await downloadFile(asset.browser_download_url, archivePath, win, variant)
     } catch (e: any) {
       emitBuild(win, `Ошибка скачивания ${variant}: ${e.message}`)
+      fs.rmSync(dir, { recursive: true, force: true })
       continue
     }
 
@@ -385,6 +356,7 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
       extractArchive(archivePath, dir)
     } catch (e: any) {
       emitBuild(win, `Ошибка распаковки: ${e.message}`)
+      fs.rmSync(dir, { recursive: true, force: true })
       continue
     }
 
@@ -392,7 +364,7 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
     // we're currently attempting (not just the primary) — otherwise a fallback CUDA build would
     // fail verification for lack of its runtime and cascade all the way down to the CPU build.
     if (selection.needsCudart && variant.includes('cuda')) {
-      const cudart = matchCudartAsset(release.assets, `cudart-llama-bin-${variant}`)
+      const cudart = matchCudartAsset(release.assets, variant)
       if (cudart) {
         emitBuild(win, 'Скачивание CUDA runtime…')
         const cudartPath = path.join(dir, cudart.name)
@@ -408,9 +380,10 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
 
     try { fs.unlinkSync(archivePath) } catch {}
 
-    const bin = findServerBin()
+    const bin = findExtractedServer(dir, serverBinName())
     if (!bin) {
       emitBuild(win, `llama-server не найден после распаковки ${variant}`)
+      fs.rmSync(dir, { recursive: true, force: true })
       continue
     }
 
@@ -418,9 +391,12 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
       try { fs.chmodSync(bin, 0o755) } catch {}
     }
 
-    if (verifyBinary(bin)) {
-      setInstalledVariant(variant)
-      setInstalledTag(release.tag)
+    if (verifyBinary(bin, variant)) {
+      const relativeBin = path.relative(dir, bin)
+      const installed = path.join(root, `install-${release.tag}-${variant}-${path.basename(dir)}`)
+      fs.renameSync(dir, installed)
+      const installedBin = path.join(installed, relativeBin)
+      activateInstall(root, { binary: path.relative(root, installedBin), tag: release.tag, variant })
       emitBuild(win, `llama-server (${variant} ${release.tag}) готов!`)
       // If we landed on the CPU build even though a GPU is present, the CUDA/Vulkan builds all
       // failed to verify (missing runtime, incompatible driver, etc). Generation will run on the
@@ -433,7 +409,7 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
           `GPU-сборки (CUDA/Vulkan) не запустились — генерация пойдёт на CPU и будет медленной. ` +
           `Проверьте драйвер NVIDIA/CUDA (или Vulkan runtime) и переустановите llama.cpp в настройках.`)
       }
-      return bin
+      return installedBin
     }
 
     emitBuild(win, `Бинарник ${variant} не запускается, пробуем следующий…`)
@@ -500,14 +476,58 @@ export async function queryActualCtxSize(): Promise<number | null> {
   }
 }
 
+/** Validate launch options without stopping a running server or loading weights. */
+export function validateInferenceSettings(cfg: config.AppConfig, quant?: string): { extraFlags: string[]; reserve: number; nativeFit: boolean } {
+  if (!['auto', 'on', 'off'].includes(cfg.cudaGraphs ?? 'auto')) throw new Error('CUDA graphs: укажите auto, on или off.')
+  physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch)
+  const bin = findServerBin()
+  if (!bin) throw new Error('Сначала установите llama-server.')
+  const family = MODEL_VARIANTS.find((v) => v.quant === quant)?.family ?? null
+  let help = ''
+  if (cfg.speculativeDecoding !== 'off' || cfg.reasoningEffort !== 'default' || family === 'qwen4-35b-a3b') {
+    help = execFileSync(bin, ['--help'], { encoding: 'utf-8', timeout: 15000, maxBuffer: 4 * 1024 * 1024 })
+  }
+  const extraFlags = inferenceFlags(cfg, help, family)
+  let nativeFit = false
+  if (family === 'qwen4-35b-a3b') {
+    const tag = getInstalledTag()
+    // Released Qwen4 uses a new pre-tokenizer, not only the older qwen4exp
+    // graph. Upstream PR #33626 is commit/tag b12969; b12900 fails vocabulary.
+    if (isKnownUnsupportedQwen4Backend(tag)) {
+      throw new Error('Для этой Qwen4 нужен llama.cpp b12969 или новее с tokenizer qwen4. Обновите движок кнопкой в настройках; автоматическая установка не выполняется.')
+    }
+    if (!help.includes('--override-tensor')) throw new Error('Для Qwen4 нужен актуальный llama.cpp с --override-tensor. Обновите движок в настройках.')
+    // Keep the large n-gram table off accelerator memory. Model sizing remains
+    // conservative until its exact per-tensor allocation has been measured.
+    if (help.includes('--load-mode') && help.includes('--lazy-mode')) {
+      extraFlags.push('--load-mode', 'mmap', '--lazy-mode', 'on')
+    }
+    nativeFit = ['--fit-target', '--fit-ctx', '--n-gpu-layers', '--load-mode', '--lazy-mode'].every(flag => help.includes(flag))
+    // Modern qwen4exp places lazy PLE tables on the host itself. A manual
+    // tensor override makes common_params_fit refuse to fit MoE overflow.
+    if (!nativeFit) extraFlags.push('--override-tensor', 'per_layer_token_embd=CPU')
+    if (nativeFit) extraFlags.push('--fit', 'on', '--fit-target', '2048')
+  }
+  let draftWeightMb = 0
+  if (cfg.speculativeDecoding === 'dflash2') {
+    const draftPath = cfg.speculativeDraftModelPath!.trim()
+    const stat = fs.statSync(draftPath)
+    if (!stat.isFile()) throw new Error('Draft GGUF должен быть обычным файлом.')
+    validateDflashMetadata(readGGUFMetadata(draftPath))
+    draftWeightMb = Math.ceil(stat.size / (1024 * 1024))
+  }
+  // Speculation needs state/compute buffers plus external draft weights when used.
+  // Reserve it on every participating GPU;
+  // this is conservative on split setups until measured backend allocation is available.
+  const reserve = cfg.speculativeDecoding !== 'off' ? 2048 + draftWeightMb : 0
+  return { extraFlags, reserve, nativeFit }
+}
+
 export function start(
   modelPath: string, win?: BrowserWindow, args?: ServerLaunchArgs,
   quant?: string, userCtxSize?: number | null,
 ): void {
   if (isRunning()) throw new Error('Server already running')
-
-  // Kill any orphan llama-server processes from previous app sessions
-  killOrphanServers()
 
   const bin = findServerBin()
   if (!bin) throw new Error('llama-server not found — run ensureBinary first')
@@ -516,11 +536,18 @@ export function start(
   const detected = detect()
   const effectiveResources = applyGpuPreferences(detected, cfg.gpuMode, cfg.gpuIndex)
   const selectedGpu = effectiveResources.gpus[0] ?? null
-  const la = args ?? computeOptimalArgs(effectiveResources, quant, userCtxSize)
+  const { extraFlags, reserve, nativeFit } = validateInferenceSettings(cfg, quant)
+  const budgetResources = { ...effectiveResources,
+    ramAvailableMb: Math.max(0, effectiveResources.ramAvailableMb - reserve),
+    gpus: effectiveResources.gpus.map((gpu) => ({ ...gpu, vramFreeMb: Math.max(0, gpu.vramFreeMb - reserve) })),
+  }
+  const la = { ...(args ?? computeOptimalArgs(budgetResources, quant, userCtxSize)) }
+  if (!args && userCtxSize == null && backendOf(getInstalledVariant()) === 'vulkan'
+      && effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name))) {
+    la.ctxSize = Math.min(la.ctxSize, 131072)
+  }
+  assertStableGpuLaunch(backendOf(getInstalledVariant()), effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name)), la.ctxSize, la.nGpuLayers)
   activeCtxSize = la.ctxSize
-  // Remember how to bring this exact server back up if the GPU device is lost mid-run.
-  intentionalStop = false
-  lastStartCtx = { modelPath, win, quant, userCtxSize }
   // Loud warning if we're about to run on a CPU-only build while a GPU is present: `--n-gpu-layers`
   // is silently ignored by CPU builds, so the app would otherwise look like it's using the GPU
   // (GPU selected in UI, layers=999) while actually running on CPU at a few tok/s.
@@ -535,17 +562,15 @@ export function start(
     '--host', LLAMA_HOST,
     '--port', String(LLAMA_PORT),
     '--jinja',
-    '--n-gpu-layers', String(la.nGpuLayers),
+    '--n-gpu-layers', nativeFit && !args && la.nGpuLayers > 0 ? 'auto' : String(la.nGpuLayers),
     '--ctx-size', String(la.ctxSize),
     '--threads', String(la.threads),
     '--cache-type-k', la.cacheTypeK,
     '--cache-type-v', la.cacheTypeV,
   ]
-  // Thinking vs Instruct is controlled HERE, at server launch — not per request. On current
-  // llama.cpp (≥ ~b8322) the per-request `chat_template_kwargs.enable_thinking` is deprecated and
-  // silently ignored (see llama.cpp #20182 / discussion #23351), so the only reliable switch is the
-  // `--reasoning-budget` launch flag: 0 forces enable_thinking=false + hard sampler stop (Instruct),
-  // -1 leaves reasoning unlimited (Thinking). Changing generationMode therefore restarts the server.
+  // Establish the server's default reasoning budget. Auxiliary requests additionally
+  // use reasoning_effort=none so screening/summaries need not inherit full thinking.
+  // Template/API behavior varies by build: validate both regimes in live smoke tests.
   cmdArgs.push('--reasoning-budget', cfg.generationMode === 'instruct' ? '0' : '-1')
   // Single slot. This is a single-user desktop agent whose turns are strictly SEQUENTIAL, and the
   // whole workflow leans hard on KV prefix reuse (stable system+history prefix + `cache_prompt`).
@@ -553,23 +578,18 @@ export function start(
   // screening calls land on DIFFERENT slots and evict each other's KV, so the growing conversation
   // is re-prefilled from scratch (observed prompt-eval of 40–150s for 24k–65k tokens every turn).
   // One slot keeps the conversation KV resident across turns → only new tokens are prefilled.
-  cmdArgs.push('--parallel', '1')
-  // Prompt-processing (prefill) throughput scales with the logical batch size. In llama.cpp
-  // the compute-buffer VRAM cost is driven by the *physical* micro-batch (--ubatch-size),
-  // NOT the logical --batch-size, so a large --batch-size speeds up prefill at negligible
-  // memory cost. The previous code forced --batch-size 512 (a quarter of the 2048 default)
-  // at large contexts, which throttled prefill without saving VRAM. Restore a healthy
-  // logical batch and only scale the physical micro-batch up when there's VRAM headroom.
-  // The physical micro-batch (--ubatch-size 512) is kept at the default to bound activation
-  // VRAM (raising it yields only a marginal, usually imperceptible prefill gain). The logical
-  // --batch-size is restored to the 2048 default so large-context runs ingest prompts at full
-  // speed instead of being throttled to 512.
+  cmdArgs.push('--parallel', '1', ...extraFlags)
+  // Keep the logical batch large; use a smaller physical batch on Vulkan to
+  // reduce transient memory use and the duration of individual GPU submissions.
   if (la.nGpuLayers > 0) {
-    cmdArgs.push('--batch-size', '2048', '--ubatch-size', '512')
+    const ubatch = physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch)
+    cmdArgs.push('--batch-size', '2048', '--ubatch-size', String(ubatch))
   }
-  // Lock model in RAM to avoid swap (consistent speed on local machine)
-  if (process.platform !== 'win32') cmdArgs.push('--mlock')
-  if (la.tensorSplit) cmdArgs.push('--tensor-split', la.tensorSplit)
+  // Keep the backend's mmap/page-cache policy. Locking the entire model also
+  // pins host copies of GPU weights and prevents reclaim under RAM pressure.
+  // An explicit tensor split disables native fitting. Let it use actual free
+  // memory per device instead of freezing our rounded aggregate estimate.
+  if (la.tensorSplit && !(nativeFit && !args)) cmdArgs.push('--tensor-split', la.tensorSplit)
   if (la.flashAttn) cmdArgs.push('--flash-attn', 'on')
 
   lastServerLog = []
@@ -578,15 +598,16 @@ export function start(
   appendServerDebug(`args=${cmdArgs.map((a) => JSON.stringify(a)).join(' ')}`)
   appendServerDebug(`gpuMode=${cfg.gpuMode}, gpuIndex=${cfg.gpuIndex}, detectedGpus=${detected.gpus.map((gpu) => `${gpu.index}:${gpu.name}:${gpu.vramFreeMb}/${gpu.vramTotalMb}MB`).join('; ')}`)
   appendServerDebug(`launch: nGpuLayers=${la.nGpuLayers}, ctx=${la.ctxSize}, threads=${la.threads}, cache=${la.cacheTypeK}/${la.cacheTypeV}, tensorSplit=${la.tensorSplit ?? '-'}, flashAttn=${la.flashAttn}`)
+  if (nativeFit && !args && la.nGpuLayers > 0) appendServerDebug('placement: native tensor-aware GPU fit, fixed requested context, 2048 MiB device margin; PLE=CPU/lazy mmap')
   // CUDA graphs give a meaningful (~5–15%) decode speedup on a single GPU, but can be
   // unstable across multiple GPUs (P2P). Only disable them when we're actually spanning
   // more than one device; keep them ON for the common single-GPU case.
   const singleGpuPinned = cfg.gpuMode === 'single' && !!selectedGpu
   const usingMultiGpu = !singleGpuPinned && effectiveResources.gpus.length > 1
+  const disableGraphs = cfg.cudaGraphs === 'off' || ((cfg.cudaGraphs ?? 'auto') === 'auto' && usingMultiGpu)
   if (win) {
     emitBuild(win, `Запуск: ${path.basename(bin)}`)
-    if (usingMultiGpu) emitBuild(win, 'GGML_CUDA_DISABLE_GRAPHS=1 (multi-GPU stability)')
-    else emitBuild(win, 'CUDA graphs: on (single-GPU)')
+    emitBuild(win, `CUDA graphs: ${disableGraphs ? 'off' : 'on'} (${cfg.cudaGraphs ?? 'auto'})`)
     if (cfg.gpuMode === 'single' && selectedGpu) {
       emitBuild(win, `GPU mode: single (GPU ${selectedGpu.index}: ${selectedGpu.name})`)
       emitBuild(win, `Visible GPU env: CUDA_VISIBLE_DEVICES=${selectedGpu.index}, GGML_VK_VISIBLE_DEVICES=${selectedGpu.index}`)
@@ -600,7 +621,7 @@ export function start(
   }
 
   const spawnEnv: NodeJS.ProcessEnv = { ...process.env }
-  if (usingMultiGpu) spawnEnv.GGML_CUDA_DISABLE_GRAPHS = '1'
+  if (disableGraphs) spawnEnv.GGML_CUDA_DISABLE_GRAPHS = '1'
   else delete spawnEnv.GGML_CUDA_DISABLE_GRAPHS
   if (cfg.gpuMode === 'single' && selectedGpu) {
     spawnEnv.CUDA_VISIBLE_DEVICES = String(selectedGpu.index)
@@ -610,112 +631,81 @@ export function start(
     delete spawnEnv.GGML_VK_VISIBLE_DEVICES
   }
   appendServerDebug(`env: CUDA_VISIBLE_DEVICES=${spawnEnv.CUDA_VISIBLE_DEVICES ?? '-'}, GGML_VK_VISIBLE_DEVICES=${spawnEnv.GGML_VK_VISIBLE_DEVICES ?? '-'}, GGML_CUDA_DISABLE_GRAPHS=${spawnEnv.GGML_CUDA_DISABLE_GRAPHS ?? '-'}`)
-  serverProcess = spawn(bin, cmdArgs, { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: spawnEnv })
-
-  const handleOutput = (data: Buffer) => {
-    const lines = data.toString().split('\n').filter(Boolean)
-    for (const line of lines) {
-      lastServerLog.push(line)
-      if (lastServerLog.length > 200) lastServerLog.shift()
-      appendServerDebug(`[server] ${line}`)
-      if (win) emitBuild(win, `[server] ${line}`)
-      // A lost GPU device never recovers in place — llama.cpp keeps failing every decode. Kill &
-      // relaunch so the app self-heals instead of appearing to "crash" (all requests error out).
-      if (FATAL_GPU_RE.test(line)) scheduleGpuRecovery(win, line)
-    }
+  const fingerprint = launchFingerprint(bin, cmdArgs, JSON.stringify({
+    variant: getInstalledVariant(), devices: effectiveResources.gpus.map(g => g.index),
+    cuda: spawnEnv.CUDA_VISIBLE_DEVICES, vulkan: spawnEnv.GGML_VK_VISIBLE_DEVICES,
+    graphs: spawnEnv.GGML_CUDA_DISABLE_GRAPHS,
+  }))
+  failures().assertAllowed(fingerprint)
+  const child = spawn(bin, cmdArgs, { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: spawnEnv })
+  serverProcess = child
+  let faulted = false
+  const fail = (kind: ServerFault, reason: string) => {
+    if (faulted || intentionalStops.has(child)) return
+    faulted = true
+    appendServerDebug(`[safety-stop] ${kind}: ${reason}; automatic restart disabled`)
+    try { failures().record(fingerprint, kind, reason) }
+    catch (err) { appendServerDebug(`[safety-stop] Cannot persist failure: ${err}`) }
+    if (win) emitBuild(win, `Сервер остановлен: ${kind}: ${reason}. Автоповтор отключён. Уменьшите контекст/нагрузку или смените backend/GPU.`)
+    terminateOwned(child)
   }
-
-  serverProcess.stdout?.on('data', handleOutput)
-  serverProcess.stderr?.on('data', handleOutput)
-  serverProcess.on('error', (err) => {
-    appendServerDebug(`[process-error] ${err.message}`)
-  })
-  serverProcess.on('exit', (code, signal) => {
+  const handleLine = (line: string) => {
+    if (!line) return
+    lastServerLog.push(line)
+    if (lastServerLog.length > 200) lastServerLog.shift()
+    appendServerDebug(`[server] ${line}`)
+    if (win) emitBuild(win, `[server] ${line}`)
+    const kind = classifyGpuFault(line)
+    if (kind) fail(kind, line)
+  }
+  const attachOutput = (stream: NodeJS.ReadableStream | null) => {
+    let pending = ''
+    stream?.on('data', (data: Buffer) => {
+      pending += data.toString()
+      const lines = pending.split(/\r?\n/); pending = lines.pop() ?? ''
+      for (const line of lines) handleLine(line)
+      // Also stop on an error that has not yet been followed by a newline.
+      const kind = classifyGpuFault(pending)
+      if (kind && kind !== 'backend_error') fail(kind, pending)
+      if (pending.length > 65536) { handleLine(pending); pending = '' }
+    })
+    stream?.on('end', () => { if (pending) handleLine(pending) })
+  }
+  attachOutput(child.stdout)
+  attachOutput(child.stderr)
+  if (la.nGpuLayers > 0 && effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name))) {
+    const stopMonitor = watchGpuSafety({
+      indices: effectiveResources.gpus.filter(g => /nvidia|geforce|quadro|tesla/i.test(g.name)).map(g => g.index),
+      onSample: sample => {
+        appendGpuTelemetry(path.join(dataDir(), 'gpu-telemetry.jsonl'), sample)
+      },
+      onFault: fail,
+    })
+    stopMonitors.set(child, stopMonitor)
+  }
+  child.on('error', err => fail('process_exit', err.message))
+  child.on('exit', (code, signal) => {
+    stopMonitors.get(child)?.()
     appendServerDebug(`[exit] code=${code ?? 'null'} signal=${signal ?? 'null'}`)
-    if (win && code !== null && code !== 0) {
-      emitBuild(win, `llama-server завершился с кодом ${code}`)
+    if (!intentionalStops.has(child) && (signal !== null || code !== 0)) {
+      // SIGKILL can come from OOM killer or an external action; it is not proof of GPU loss.
+      fail('process_exit', `exit code=${code ?? 'null'} signal=${signal ?? 'null'}`)
     }
-    serverProcess = null
-    // Abnormal, unrequested exit (crash / killed by driver) → try to self-heal. Intentional
-    // stops/restarts set `intentionalStop`, so this only fires on genuine crashes.
-    const abnormal = intentionalStop ? false : (code === null ? signal !== 'SIGTERM' : code !== 0)
-    if (abnormal && !recovering) scheduleGpuRecovery(win, `exit code=${code ?? 'null'} signal=${signal ?? 'null'}`)
+    if (serverProcess === child) serverProcess = null
   })
 }
 
-export function stop(): void {
-  intentionalStop = true
-  if (serverProcess && serverProcess.exitCode === null) {
-    serverProcess.kill('SIGTERM')
-    setTimeout(() => {
-      if (serverProcess && serverProcess.exitCode === null) serverProcess.kill('SIGKILL')
-    }, 10000)
-  }
-  serverProcess = null
-  killOrphanServers()
-}
-
-function killOrphanServers(): void {
-  try {
-    if (process.platform === 'win32') {
-      execSync(`for /f "tokens=5" %a in ('netstat -aon ^| findstr :${LLAMA_PORT} ^| findstr LISTENING') do taskkill /F /PID %a`, { timeout: 5000, stdio: 'ignore' })
-    } else {
-      // CRITICAL: filter to processes LISTENING on the port (the llama-server itself), NOT
-      // every process with a socket on it. A plain `lsof -ti :PORT` also returns CLIENT
-      // connections — including this Electron app's own keep-alive sockets to llama-server —
-      // so SIGKILLing those PIDs would kill the app (it "just closed" on the user). The
-      // -sTCP:LISTEN state filter keeps only the server; we also never kill our own PID.
-      const out = execSync(`lsof -ti tcp:${LLAMA_PORT} -sTCP:LISTEN 2>/dev/null || true`, { timeout: 5000, encoding: 'utf-8' }).trim()
-      if (out) {
-        const killed: string[] = []
-        for (const pid of out.split('\n').filter(Boolean)) {
-          const n = parseInt(pid)
-          if (!Number.isFinite(n) || n === process.pid || n === process.ppid) continue
-          try { process.kill(n, 'SIGKILL'); killed.push(pid) } catch {}
-        }
-        if (killed.length) console.log(`[server-manager] Killed orphan llama-server(s) on port ${LLAMA_PORT}: ${killed.join(', ')}`)
-      }
-    }
-  } catch {}
-}
-
-/**
- * Recover from a fatal GPU fault (Vulkan `ErrorDeviceLost`, CUDA illegal access, or an abnormal
- * crash): kill the wedged server and relaunch it with the same model/ctx so the app self-heals
- * instead of silently dying on the user. Capped at 3 attempts / 5 min — if the GPU stays wedged
- * (often needs a driver/system reboot) we stop and surface a clear message rather than loop.
- */
-function scheduleGpuRecovery(win: BrowserWindow | undefined, reason: string): void {
-  if (recovering) return
-  recovering = true
-  const now = Date.now()
-  recentAutoRestarts = recentAutoRestarts.filter((t) => now - t < 5 * 60_000)
-  if (recentAutoRestarts.length >= 3) {
-    appendServerDebug(`[gpu-recovery] giving up after repeated restarts (${reason}) — GPU likely wedged`)
-    if (win) emitBuild(win, 'GPU повторно теряет устройство. Похоже, драйвер завис — помогает перезагрузка системы/драйвера.')
-    recovering = false
-    return
-  }
-  recentAutoRestarts.push(now)
-  appendServerDebug(`[gpu-recovery] fatal GPU fault (${reason}) — restarting llama-server`)
-  if (win) emitBuild(win, 'GPU device lost — автоматически перезапускаю модельный сервер…')
-
-  const ctx = lastStartCtx
-  intentionalStop = true
-  try { serverProcess?.kill('SIGKILL') } catch {}
-  setTimeout(() => {
-    try { killOrphanServers() } catch {}
-    intentionalStop = false
-    recovering = false
-    if (!ctx) return
-    try {
-      start(ctx.modelPath, ctx.win ?? win, undefined, ctx.quant, ctx.userCtxSize)
-      void waitReady(300, ctx.win ?? win).catch((e) =>
-        appendServerDebug(`[gpu-recovery] waitReady after restart failed: ${String(e?.message || e)}`))
-    } catch (e: any) {
-      appendServerDebug(`[gpu-recovery] restart failed: ${String(e?.message || e)}`)
-    }
-  }, 2500)
+export async function stop(): Promise<void> {
+  const child = serverProcess
+  if (!child) return
+  terminateOwned(child)
+  // Retain the process reference until exit, preventing a new launch while it still owns VRAM.
+  if (child.exitCode !== null || child.signalCode !== null) return
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => { child.removeListener('exit', done); reject(new Error('llama-server не завершился; повторный запуск запрещён, пока он удерживает GPU.')) }, 5000)
+    const done = () => { clearTimeout(timer); resolve() }
+    child.once('exit', done)
+  })
 }
 
 export async function waitReady(timeoutSecs = 300, win?: BrowserWindow): Promise<boolean> {

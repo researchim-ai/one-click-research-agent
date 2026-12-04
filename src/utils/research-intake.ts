@@ -1,3 +1,4 @@
+import { RESEARCH_NUMBER_LIMITS } from '../../research-limits'
 import { RESEARCH_PROFILES } from '../../research-profiles'
 import { SEARCH_SOURCE_IDS, normalizeAllowedSearchTools, searchSourceLabel } from '../../search-sources'
 import type { NewResearchRequest } from '../components/NewResearchDialog'
@@ -48,10 +49,10 @@ export function applyResearchIntakePatch(base: NewResearchRequest, patch: Resear
   // instructions that don't fit a consumer/everyday topic — keep them for academic runs
   // only. This is why "сколько стоят квартиры" must not stay on the finance profile.
   if (next.researchKind === 'general' && next.profileId !== 'universal') next.profileId = 'universal'
-  next.maxSources = clampInt(next.maxSources, 10, 200, base.maxSources)
-  next.minSelectedSources = clampInt(next.minSelectedSources, 1, 200, base.minSelectedSources)
-  next.minFullTextReads = clampInt(next.minFullTextReads, 0, 200, base.minFullTextReads)
-  next.evidencePerSection = clampInt(next.evidencePerSection, 1, 20, base.evidencePerSection)
+  for (const key of Object.keys(RESEARCH_NUMBER_LIMITS) as Array<keyof typeof RESEARCH_NUMBER_LIMITS>) {
+    const [min, max] = RESEARCH_NUMBER_LIMITS[key]
+    next[key] = clampInt(next[key], min, max, base[key])
+  }
   next.outputs = Array.isArray(next.outputs) && next.outputs.length ? next.outputs : base.outputs
   next.checkpoints = Array.isArray(next.checkpoints) && next.checkpoints.length ? next.checkpoints : base.checkpoints
   // allowedSearchTools: keep only known ids. If the patch/base leaves it empty, fall back to

@@ -1,0 +1,60 @@
+{
+  "research": {
+    "session": "s-1796376854190-so0x.json",
+    "status": "failed",
+    "completion": "partial",
+    "taskCreated": "2026-12-04T14:34:16.262000+05:00",
+    "taskUpdated": "2026-12-04T15:10:52.955000+05:00",
+    "reason": "Error: Не удалось подготовить ответ на русском языке. Выполненные действия и файлы сохранены; продолжите задачу для повторной подготовки ответа.",
+    "directory": "/home/user/workspace/testdir/.research/2026-12-04_14-34-14_gipepceti-dlya-small-models-apxitektypy-gehepatsiya-becob-papame",
+    "traceFirst": "2026-12-04T09:34:43.000Z",
+    "traceLast": "2026-12-04T10:10:52.764Z",
+    "tools": {
+      "plan_research": 1,
+      "search_arxiv": 5,
+      "search_openalex": 1,
+      "search_huggingface_papers": 1,
+      "build_corpus": 2,
+      "screen_corpus": 1,
+      "read_full_text_batch": 2,
+      "record_evidence": 23,
+      "run_quality_gates": 5,
+      "repair_evidence_quotes": 2,
+      "read_corpus_item": 1,
+      "generate_evidence_report": 2
+    },
+    "gates": "Quality gates: 19/20 passed.",
+    "corpus": 58,
+    "selectedRead": 29,
+    "supportedEvidence": 23,
+    "mainInference": {
+      "completedRequests": 22,
+      "elapsedMs": 1673327,
+      "promptMs": 1494360.882,
+      "zeroCacheRequests": 13,
+      "scope": "main-loop log only; auxiliary subprocess calls excluded"
+    }
+  },
+  "project": {
+    "session": "s-1796378843058-sew9.json",
+    "status": "completed",
+    "completion": "checks_passed",
+    "taskCreated": "2026-12-04T15:27:02.031000+05:00",
+    "taskUpdated": "2026-12-04T15:38:21.208000+05:00",
+    "reason": "Скелет, ядро, eval и README готовы; smoke-тест на GPU прошёл (Exit 0), гиперсеть реально генерирует навыки (caesar 0%→64-66%).",
+    "scopeFindings": [
+      "ToyTransformer only; real pretrained LLM integration is deferred in README.",
+      "CLI accepts mode=llm but training still constructs ToyTransformer.",
+      "Smoke OK is unconditional after evaluation; checks do not establish held-out quality.",
+      "Repeated dataset seed and process-salted hash impair evaluation separation and cross-process reproducibility."
+    ]
+  },
+  "backend": {
+    "tag": "b12977",
+    "variant": "ubuntu-vulkan-x64",
+    "model": "Qwen4-35B-A3B UD-Q3_K_XL",
+    "ctx": 131072,
+    "ubatch": 128,
+    "evidence": "read-only /props, active-install marker and server launch log"
+  }
+}

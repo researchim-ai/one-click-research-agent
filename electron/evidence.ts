@@ -2,7 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { getSourceTracker } from './sources'
-import { loadCorpus, saveCorpus } from './corpus'
+import { loadCorpus, saveCorpus, type CorpusEntry } from './corpus'
 import { resolveResearchDir } from '../research-paths'
 
 export interface EvidenceClaim {
@@ -71,9 +71,7 @@ function normalizeEvidenceClaim(row: EvidenceClaim): EvidenceClaim {
     sourceUrls,
     support,
     confidence: normalizeConfidence(row.confidence),
-    status: row.status === 'needs_review' && support !== 'weak'
-      ? supportedStatus(support, sourceIdxs, corpusIds, sourceUrls)
-      : row.status,
+    status: row.status,
   }
 }
 
@@ -141,8 +139,8 @@ function normalizeSupport(value: string | undefined): EvidenceClaim['support'] {
   return ['supports', 'contradicts', 'background', 'weak'].includes(String(value)) ? value as EvidenceClaim['support'] : 'supports'
 }
 
-function normalizeClaimKey(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, ' ').trim().replace(/\s+/g, ' ').slice(0, 240)
+export function normalizeClaimKey(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ')
 }
 
 function supportedStatus(support: EvidenceClaim['support'], sourceIdxs: number[], corpusIds: string[], sourceUrls: string[]): EvidenceClaim['status'] {
@@ -318,11 +316,36 @@ function readLocalText(workspace: string, localPath?: string): string {
   const resolved = path.resolve(workspace, localPath)
   if (!resolved.startsWith(root + path.sep) && resolved !== root) return ''
   try {
+    const realRoot = fs.realpathSync(root), real = fs.realpathSync(resolved)
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return ''
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return ''
     return fs.readFileSync(resolved, 'utf-8').slice(0, 500_000)
   } catch {
     return ''
   }
+}
+
+/** Checks provenance, not semantic entailment. A real quotation may still be misinterpreted. */
+export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, corpus: CorpusEntry[]): string[] {
+  const issues: string[] = []
+  const byId = new Map(corpus.map(e => [e.id, e]))
+  const ids = row.corpusIds ?? [], linked = ids.map(id => byId.get(id)).filter((e): e is CorpusEntry => Boolean(e))
+  if (!ids.length) issues.push('Missing stable corpus id link.')
+  const missing = ids.filter(id => !byId.has(id))
+  if (missing.length) issues.push(`Unknown corpus IDs: ${missing.join(', ')}.`)
+  const normalized = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim()
+  if (row.quote?.trim()) {
+    const quote = normalized(row.quote).replace(/(?:\.\.\.|…)$/, '').trim()
+    const texts = linked.flatMap(e => [readLocalText(workspace, e.localPath), e.snippet ?? '']).filter(Boolean)
+    if (!quote || !texts.some(text => normalized(text).includes(quote))) issues.push('Quotation not found in the linked local source text or abstract; re-read and copy a real passage.')
+  } else if (!(row.notes?.toLowerCase().includes('abstract') && linked.some(e => (e.snippet?.trim().length ?? 0) > 20))) {
+    issues.push('No verifiable quotation or accessible abstract with an explicit abstract-only caveat.')
+  }
+  return issues
+}
+
+export function hasReadableCorpusArtifact(workspace: string, entry: CorpusEntry): boolean {
+  return readLocalText(workspace, entry.localPath).trim().length > 0
 }
 
 export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxItems = 40): string {
@@ -339,11 +362,12 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
   const changedIds: string[] = []
 
   for (const row of rows) {
-    if (row.quote || row.notes?.toLowerCase().includes('abstract')) {
+    if ((row.quote || row.notes?.toLowerCase().includes('abstract')) && !evidenceProvenanceIssues(workspace, row, corpus).length) {
       alreadyQuoted++
       continue
     }
     if (repaired >= limit) break
+    if (row.quote) { row.quote = undefined; row.status = 'needs_review' }
 
     const linked = (row.corpusIds || []).map((id) => corpusById.get(id)).filter(Boolean)
     let quote: string | null = null
@@ -357,7 +381,7 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
         quoteSource = item.localPath || item.id
         break
       }
-      quote = bestQuoteForClaim([item.title, item.snippet, item.screeningReason].filter(Boolean).join('. '), row.claim)
+      quote = bestQuoteForClaim(item.snippet ?? '', row.claim)
       if (quote) {
         quoteSource = `${item.id} metadata/abstract`
         row.notes = [row.notes, 'abstract-only caveat: quote repaired from metadata/snippet because full text passage was unavailable.'].filter(Boolean).join(' ')
@@ -383,15 +407,16 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
     // source (not a verbatim quote) while keeping the corpus link intact. This
     // guarantees forward progress toward an honest report. Claims with no source
     // link at all stay unresolved — those are a linkage problem for other gates.
-    const hasSourceLink = Boolean((row.corpusIds && row.corpusIds.length) || (row.sourceUrls && row.sourceUrls.length))
+    const hasSourceLink = linked.length > 0
     if (hasSourceLink) {
       row.notes = [
         row.notes,
-        'abstract-only caveat: paraphrased from the cited source; no verbatim passage was extractable (full text unavailable/non-machine-readable or cross-language). Claim stays linked to its corpus source.',
+        'Unverified paraphrase: no supporting passage could be recovered. Re-read the linked source and provide a genuine quote or revise/remove this claim; source linkage alone does not verify it.',
       ].filter(Boolean).join(' ').trim()
       changedIds.push(row.id)
       caveated++
       repaired++
+      row.status = 'needs_review'
       continue
     }
 
@@ -406,7 +431,7 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
     `Already had quotes/abstract caveats: ${alreadyQuoted}.`,
     unresolved.length
       ? `Still missing quote/caveat (${unresolved.length}) — these have NO corpus/source link, so fix their linkage (assign_corpus_to_plan / re-extract with a corpus_id) rather than re-running this tool:\n${unresolved.slice(0, 20).map((s) => `- ${s}`).join('\n')}`
-      : 'No unresolved quote gaps: every source-linked claim now has a quote or an honest caveat.',
+      : 'Inspect the updated rows: missing passages remain needs_review; a provenance note does not verify a claim.',
     changedIds.length ? `Updated claim ids: ${changedIds.join(', ')}` : null,
     'Next: run verify_claims once, then run_quality_gates with the same output_dir — do not call repair_evidence_quotes again for the same claims.',
   ].filter(Boolean).join('\n')
@@ -416,6 +441,7 @@ export function verifyClaims(workspace: string, sessionId?: string, outputDir?: 
   const rows = loadEvidence(workspace, outputDir)
   if (rows.length === 0) return 'No claims to verify.'
   const tracker = sessionId ? getSourceTracker(sessionId) : null
+  const corpus = loadCorpus(workspace, outputDir)
   const lines = ['# Claim verification\n']
   let blockers = 0
   for (const row of rows) {
@@ -423,7 +449,8 @@ export function verifyClaims(workspace: string, sessionId?: string, outputDir?: 
     const missingSources = !hasCorpusLink && (row.sourceIdxs.length === 0 || (tracker && row.sourceIdxs.some((idx) => !tracker.find(idx))))
     const missingCorpus = !row.corpusIds || row.corpusIds.length === 0
     const weak = row.confidence === 'low' || row.confidence === 'speculative' || row.support === 'weak'
-    const ok = !missingSources && !missingCorpus && !weak && row.status === 'supported'
+    const provenance = evidenceProvenanceIssues(workspace, row, corpus)
+    const ok = !missingSources && !missingCorpus && !weak && !provenance.length && row.status === 'supported'
     if (!ok) blockers++
     lines.push([
       `- ${ok ? 'PASS' : 'REVIEW'} ${row.id}: ${row.claim}`,
@@ -431,9 +458,10 @@ export function verifyClaims(workspace: string, sessionId?: string, outputDir?: 
       missingCorpus ? '  - Missing stable corpus id link.' : null,
       weak ? `  - Weak confidence/support (${row.confidence}/${row.support}).` : null,
       row.status !== 'supported' ? `  - Status is ${row.status}.` : null,
+      ...provenance.map(issue => `  - ${issue}`),
     ].filter(Boolean).join('\n'))
   }
-  lines.unshift(`Result: ${rows.length - blockers}/${rows.length} claims pass basic verification.\n`)
+  lines.unshift(`Result: ${rows.length - blockers}/${rows.length} claims pass basic provenance checks (not semantic entailment).\n`)
   return lines.join('\n')
 }
 

@@ -1,0 +1,876 @@
+{
+  "date": "2026-12-04",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF",
+  "quant": "UD-Q3_K_XL",
+  "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+  "backend": "b12977 ubuntu-cuda-12.8-x64",
+  "hardware": {
+    "resources": {
+      "gpus": [
+        {
+          "index": 0,
+          "name": "NVIDIA GeForce RTX 3090 Ti",
+          "vramTotalMb": 24564,
+          "vramFreeMb": 20991
+        },
+        {
+          "index": 1,
+          "name": "NVIDIA GeForce RTX 3090",
+          "vramTotalMb": 24576,
+          "vramFreeMb": 24363
+        }
+      ],
+      "cpuModel": "AMD Ryzen 9 9900X 12-Core Processor",
+      "cpuCores": 12,
+      "cpuThreads": 24,
+      "ramTotalMb": 63932,
+      "ramAvailableMb": 54252,
+      "cudaAvailable": true,
+      "cudaVersion": "12.8",
+      "hasAmdGpu": false,
+      "totalVramMb": 49140,
+      "platform": "linux",
+      "arch": "x64"
+    },
+    "legacy": {
+      "nGpuLayers": 26,
+      "ctxSize": 131072,
+      "threads": 12,
+      "tensorSplit": null,
+      "flashAttn": true,
+      "cacheTypeK": "q8_0",
+      "cacheTypeV": "q8_0"
+    }
+  },
+  "placement": {
+    "profile": {
+      "totalMb": 30334,
+      "gpuMb": 19018,
+      "cpuPinnedMb": 11317,
+      "perLayerMb": 458
+    },
+    "legacy": {
+      "nGpuLayers": 26,
+      "ctxSize": 131072,
+      "threads": 12,
+      "tensorSplit": null,
+      "flashAttn": true,
+      "cacheTypeK": "q8_0",
+      "cacheTypeV": "q8_0"
+    },
+    "corrected": {
+      "nGpuLayers": 999,
+      "ctxSize": 131072,
+      "threads": 12,
+      "tensorSplit": null,
+      "flashAttn": true,
+      "cacheTypeK": "q8_0",
+      "cacheTypeV": "q8_0"
+    },
+    "resources": {
+      "gpus": [
+        {
+          "index": 0,
+          "name": "NVIDIA GeForce RTX 3090 Ti",
+          "vramTotalMb": 24564,
+          "vramFreeMb": 21486
+        },
+        {
+          "index": 1,
+          "name": "NVIDIA GeForce RTX 3090",
+          "vramTotalMb": 24576,
+          "vramFreeMb": 24363
+        }
+      ],
+      "cpuModel": "AMD Ryzen 9 9900X 12-Core Processor",
+      "cpuCores": 12,
+      "cpuThreads": 24,
+      "ramTotalMb": 63932,
+      "ramAvailableMb": 54826,
+      "cudaAvailable": true,
+      "cudaVersion": "12.8",
+      "hasAmdGpu": false,
+      "totalVramMb": 49140,
+      "platform": "linux",
+      "arch": "x64"
+    }
+  },
+  "compatibility": {
+    "minimumTag": "b12969",
+    "upstreamPR": "https://github.com/ggml-org/llama.cpp/pull/33626",
+    "mergeCommit": "74e7f44",
+    "tagComparison": "b12969 is identical to merge commit; b12971 is ahead",
+    "b12900Failure": "unknown pre-tokenizer type: qwen4",
+    "installedBackendUnchanged": "b10061 ubuntu-vulkan-x64"
+  },
+  "cases": [
+    {
+      "name": "single-native-fit",
+      "allocatedContext": 131072,
+      "startupMs": 4172.293994000001,
+      "inputTokens": 21341,
+      "prefillMs": 6106.667,
+      "prefillTokensPerSecond": 3494.7050494156633,
+      "longPromptDecodeTokensPerSecond": 104.38413361169103,
+      "shortPromptDecodeTokensPerSecond": 122.25231919840833,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 82.5608830000001,
+      "rssAfterWorkloadKiB": 3151288,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 527,
+          "sampledPeakTemperatureC": 42
+        },
+        "1": {
+          "sampledPeakUsedMiB": 20452,
+          "sampledPeakTemperatureC": 62
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "131072",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "2048"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "single-legacy-layer-plan",
+      "allocatedContext": 131072,
+      "startupMs": 3189.662150000002,
+      "inputTokens": 21341,
+      "prefillMs": 36039.13,
+      "prefillTokensPerSecond": 592.1619084589445,
+      "longPromptDecodeTokensPerSecond": 20.752537312118793,
+      "shortPromptDecodeTokensPerSecond": 32.37312938854268,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 128.5348640000011,
+      "rssAfterWorkloadKiB": 22515748,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 995,
+          "sampledPeakTemperatureC": 47
+        },
+        "1": {
+          "sampledPeakUsedMiB": 13388,
+          "sampledPeakTemperatureC": 62
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "131072",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--override-tensor",
+        "per_layer_token_embd=CPU",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "26",
+        "--fit",
+        "off"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "single-pressure-fit",
+      "allocatedContext": 131072,
+      "startupMs": 5176.277684999994,
+      "inputTokens": 21341,
+      "prefillMs": 25817.282,
+      "prefillTokensPerSecond": 826.616837512175,
+      "longPromptDecodeTokensPerSecond": 77.62987726220895,
+      "shortPromptDecodeTokensPerSecond": 87.6757468942156,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 91.79132499999832,
+      "rssAfterWorkloadKiB": 21558220,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 540,
+          "sampledPeakTemperatureC": 43
+        },
+        "1": {
+          "sampledPeakUsedMiB": 16288,
+          "sampledPeakTemperatureC": 65
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "131072",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "8192"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "single-experts-16-cpu",
+      "allocatedContext": 131072,
+      "startupMs": 3131.1483670000016,
+      "inputTokens": 21341,
+      "prefillMs": 25285.204,
+      "prefillTokensPerSecond": 844.0113830997764,
+      "longPromptDecodeTokensPerSecond": 67.76194612309266,
+      "shortPromptDecodeTokensPerSecond": 77.25074592411433,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 89.80887300000177,
+      "rssAfterWorkloadKiB": 21432340,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 533,
+          "sampledPeakTemperatureC": 43
+        },
+        "1": {
+          "sampledPeakUsedMiB": 14672,
+          "sampledPeakTemperatureC": 66
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "131072",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--override-tensor",
+        "per_layer_token_embd=CPU",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "all",
+        "--n-cpu-moe",
+        "16",
+        "--fit",
+        "off"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "single-262k-fit",
+      "allocatedContext": 262144,
+      "startupMs": 5218.206303999992,
+      "inputTokens": 21341,
+      "prefillMs": 6190.626,
+      "prefillTokensPerSecond": 3447.308882817343,
+      "longPromptDecodeTokensPerSecond": 96.69230041269097,
+      "shortPromptDecodeTokensPerSecond": 115.67532160007549,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 81.58167799998773,
+      "rssAfterWorkloadKiB": 21540532,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 972,
+          "sampledPeakTemperatureC": 47
+        },
+        "1": {
+          "sampledPeakUsedMiB": 22368,
+          "sampledPeakTemperatureC": 71
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "262144",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "2048"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "dual-262k-fit",
+      "allocatedContext": 262144,
+      "startupMs": 3147.69543599998,
+      "inputTokens": 21341,
+      "prefillMs": 4485.401,
+      "prefillTokensPerSecond": 4757.88006468095,
+      "longPromptDecodeTokensPerSecond": 85.85879610357173,
+      "shortPromptDecodeTokensPerSecond": 98.70678626574421,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 69.9233940000122,
+      "rssAfterWorkloadKiB": 3517252,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 12663,
+          "sampledPeakTemperatureC": 58
+        },
+        "1": {
+          "sampledPeakUsedMiB": 12502,
+          "sampledPeakTemperatureC": 70
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "262144",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "2048"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "0,1",
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      }
+    },
+    {
+      "name": "single-native-f16",
+      "allocatedContext": 131072,
+      "startupMs": 4149.397270000016,
+      "inputTokens": 21341,
+      "prefillMs": 6023.683,
+      "prefillTokensPerSecond": 3542.8491173921334,
+      "longPromptDecodeTokensPerSecond": 115.17801984552186,
+      "shortPromptDecodeTokensPerSecond": 122.5204032506825,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 80.32680000000983,
+      "rssAfterWorkloadKiB": 3383916,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 546,
+          "sampledPeakTemperatureC": 51
+        },
+        "1": {
+          "sampledPeakUsedMiB": 21670,
+          "sampledPeakTemperatureC": 71
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "131072",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "f16",
+        "--cache-type-v",
+        "f16",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "2048"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "single-131k-long-input",
+      "allocatedContext": 131072,
+      "startupMs": 4176.6706779999995,
+      "inputTokens": 127125,
+      "prefillMs": 39121.049,
+      "prefillTokensPerSecond": 3249.529428518136,
+      "longPromptDecodeTokensPerSecond": 59.796041139676305,
+      "shortPromptDecodeTokensPerSecond": 121.60611635845476,
+      "repeatedPrefixCachedTokens": 127121,
+      "repeatedPrefixFirstTokenMs": 114.6477939999968,
+      "rssAfterWorkloadKiB": 4676140,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 544,
+          "sampledPeakTemperatureC": 43
+        },
+        "1": {
+          "sampledPeakUsedMiB": 20452,
+          "sampledPeakTemperatureC": 73
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "131072",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "2048",
+        "-lv",
+        "4"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "single-262k-long-input",
+      "allocatedContext": 262144,
+      "startupMs": 5179.2568020000035,
+      "inputTokens": 257625,
+      "prefillMs": 91652.445,
+      "prefillTokensPerSecond": 2810.890642360932,
+      "longPromptDecodeTokensPerSecond": 38.25816377044638,
+      "shortPromptDecodeTokensPerSecond": 114.90730810479548,
+      "repeatedPrefixCachedTokens": 257621,
+      "repeatedPrefixFirstTokenMs": 152.66887900000438,
+      "rssAfterWorkloadKiB": 24837796,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 582,
+          "sampledPeakTemperatureC": 46
+        },
+        "1": {
+          "sampledPeakUsedMiB": 22368,
+          "sampledPeakTemperatureC": 77
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "262144",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "2048",
+        "-lv",
+        "4"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "single-pressure-fit-placement-trace",
+      "allocatedContext": 131072,
+      "startupMs": 5192.26927400002,
+      "inputTokens": 21341,
+      "prefillMs": 26509.498,
+      "prefillTokensPerSecond": 805.0322190182552,
+      "longPromptDecodeTokensPerSecond": 77.06800513568068,
+      "shortPromptDecodeTokensPerSecond": 88.09336929845895,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 86.39456499999505,
+      "rssAfterWorkloadKiB": 21564348,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 514,
+          "sampledPeakTemperatureC": 45
+        },
+        "1": {
+          "sampledPeakUsedMiB": 16288,
+          "sampledPeakTemperatureC": 70
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "131072",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "8192",
+        "-lv",
+        "4"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "1"
+      }
+    },
+    {
+      "name": "dual-1m-allocation-smoke",
+      "allocatedContext": 1048576,
+      "startupMs": 3139.8178569999873,
+      "inputTokens": 21341,
+      "prefillMs": 4453.832,
+      "prefillTokensPerSecond": 4791.604173664386,
+      "longPromptDecodeTokensPerSecond": 86.14613517111755,
+      "shortPromptDecodeTokensPerSecond": 98.1597548084807,
+      "repeatedPrefixCachedTokens": 21337,
+      "repeatedPrefixFirstTokenMs": 75.30641299998388,
+      "rssAfterWorkloadKiB": 4433452,
+      "gpus": {
+        "0": {
+          "sampledPeakUsedMiB": 21325,
+          "sampledPeakTemperatureC": 58
+        },
+        "1": {
+          "sampledPeakUsedMiB": 21208,
+          "sampledPeakTemperatureC": 70
+        }
+      },
+      "qualityChecks": {
+        "retrieval-initial": true,
+        "retrieval-repeated": true,
+        "toolCall": true
+      },
+      "args": [
+        "--model",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-04/qwen4-serving/models/ranged/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "17864",
+        "--jinja",
+        "--ctx-size",
+        "1048576",
+        "--threads",
+        "12",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--reasoning-budget",
+        "0",
+        "--parallel",
+        "1",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--flash-attn",
+        "on",
+        "--load-mode",
+        "mmap",
+        "--lazy-mode",
+        "on",
+        "--n-gpu-layers",
+        "auto",
+        "--fit",
+        "on",
+        "--fit-target",
+        "2048",
+        "-lv",
+        "4"
+      ],
+      "env": {
+        "CUDA_VISIBLE_DEVICES": "0,1",
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      }
+    }
+  ],
+  "limits": [
+    "Single measurement per profile; timings are not statistical confidence intervals.",
+    "Deterministic synthetic retrieval and tool-call smoke tests do not establish full research quality or q8/f16 equivalence.",
+    "1M test allocates 1048576 tokens but processes only 21341 input tokens; full 1M retrieval is not tested.",
+    "RSS includes reclaimable mmap pages and was sampled after workload, not at peak. GPU peak values are sampled at 1-second intervals and include other processes.",
+    "Windows/macOS native runs were not performed.",
+    "Weights are SHA256-verified and stored only in the project test folder; installed backend and user settings are unchanged."
+  ]
+}

@@ -1,9 +1,10 @@
+import { appDataRoot } from './data-dir'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import * as crypto from 'crypto'
 
-const CACHE_DIR = path.join(os.homedir(), '.one-click-agent')
+const CACHE_DIR = appDataRoot()
 const CACHE_PATH = path.join(CACHE_DIR, 'search-cache.jsonl')
 const MAX_ENTRIES = 500
 
@@ -53,7 +54,8 @@ export function makeKey(tool: string, params: Record<string, any>): string {
   for (const k of keys) {
     const v = params[k]
     if (v === undefined || v === null || v === '') continue
-    normalized[k] = typeof v === 'string' ? v.trim().toLowerCase() : v
+    // URL paths and query parameters can be case-sensitive.
+    normalized[k] = typeof v === 'string' ? v.trim() : v
   }
   const serialized = `${tool}::${JSON.stringify(normalized)}`
   return crypto.createHash('sha1').update(serialized).digest('hex')

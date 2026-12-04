@@ -1,58 +1,82 @@
-import { useState, useEffect, useRef } from 'react'
-import type { AppStatus, DownloadProgress, GpuMode, ModelFamily, ModelVariantInfo, SystemResources } from '../../electron/types'
-import type { WebSearchProvider } from '../../electron/config'
+import { useState, useEffect, useRef } from "react";
+import type {
+  AppStatus,
+  DownloadProgress,
+  GpuMode,
+  ModelFamily,
+  ModelVariantInfo,
+  SystemResources,
+} from "../../electron/types";
+import type { WebSearchProvider } from "../../electron/config";
+import { SetupBackendUpdate, setupErrorText } from "./SetupBackendUpdate";
+import "./setup.css";
+import {
+  isKnownUnsupportedQwen4Backend,
+  QWEN4_MIN_BACKEND_BUILD,
+} from "../../backend-compatibility";
 
 interface Props {
-  status: AppStatus | null
-  downloadProgress: DownloadProgress | null
-  buildStatus: string | null
-  onComplete: () => void
-  appLanguage?: 'ru' | 'en'
-  onLanguageChange?: (lang: 'ru' | 'en') => void
+  status: AppStatus | null;
+  downloadProgress: DownloadProgress | null;
+  buildStatus: string | null;
+  onComplete: () => void;
+  appLanguage?: "ru" | "en";
+  onLanguageChange?: (lang: "ru" | "en") => void;
 }
 
-type Phase = 'idle' | 'installing' | 'search' | 'downloading' | 'starting' | 'done' | 'error'
+type Phase =
+  | "idle"
+  | "installing"
+  | "search"
+  | "downloading"
+  | "starting"
+  | "done"
+  | "error";
 
-const DEFAULT_QUANT = '27-UD-Q4_K_XL'
+const DEFAULT_QUANT = "27-UD-Q4_K_XL";
 
 const CTX_OPTIONS = [
-  { value: 262144, label: '262K' },
-  { value: 131072, label: '131K' },
-  { value: 65536,  label: '65K' },
-  { value: 32768,  label: '32K' },
-  { value: 16384,  label: '16K' },
-  { value: 8192,   label: '8K' },
-  { value: 4096,   label: '4K' },
-]
+  { value: 1048576, label: "1M" },
+  { value: 524288, label: "512K" },
+  { value: 262144, label: "262K" },
+  { value: 131072, label: "131K" },
+  { value: 65536, label: "65K" },
+  { value: 32768, label: "32K" },
+  { value: 16384, label: "16K" },
+  { value: 8192, label: "8K" },
+  { value: 4096, label: "4K" },
+];
 
-function formatSize(mb: number, lang: 'ru' | 'en' = 'ru'): string {
-  return (mb / 1024).toFixed(1) + (lang === 'ru' ? ' ГБ' : ' GB')
+function formatSize(mb: number, lang: "ru" | "en" = "ru"): string {
+  return (mb / 1024).toFixed(1) + (lang === "ru" ? " ГБ" : " GB");
 }
 
 function formatCtx(tokens: number): string {
-  if (tokens >= 1024) return Math.round(tokens / 1024) + 'K'
-  return String(tokens)
+  if (tokens >= 1048576) return `${tokens / 1048576}M`;
+  if (tokens >= 1024) return Math.round(tokens / 1024) + "K";
+  return String(tokens);
 }
 
-const BITS_COLOR: Record<number, string> = {
-  2: 'text-red-400',
-  3: 'text-orange-400',
-  4: 'text-yellow-300',
-  5: 'text-lime-400',
-  6: 'text-emerald-400',
-  8: 'text-cyan-400',
+function pickQuantForVariants(
+  variants: ModelVariantInfo[],
+  preferredQuant: string,
+): string {
+  const preferred = variants.find(
+    (variant) => variant.quant === preferredQuant && variant.fits,
+  );
+  if (preferred) return preferred.quant;
+  return (
+    variants.find((variant) => variant.recommended)?.quant ??
+    variants.find((variant) => variant.fits)?.quant ??
+    preferredQuant
+  );
 }
 
-function pickQuantForVariants(variants: ModelVariantInfo[], preferredQuant: string): string {
-  const preferred = variants.find((variant) => variant.quant === preferredQuant && variant.fits)
-  if (preferred) return preferred.quant
-  return variants.find((variant) => variant.recommended)?.quant
-    ?? variants.find((variant) => variant.fits)?.quant
-    ?? preferredQuant
-}
-
-function variantsForFamily(variants: ModelVariantInfo[], familyId: string): ModelVariantInfo[] {
-  return variants.filter((v) => v.family === familyId)
+function variantsForFamily(
+  variants: ModelVariantInfo[],
+  familyId: string,
+): ModelVariantInfo[] {
+  return variants.filter((v) => v.family === familyId);
 }
 
 function pickQuantForFamily(
@@ -60,110 +84,116 @@ function pickQuantForFamily(
   family: ModelFamily,
   preferredQuant: string,
 ): string {
-  const pool = variantsForFamily(variants, family.id)
-  if (pool.length === 0) return preferredQuant
-  const preferred = pool.find((v) => v.quant === preferredQuant && v.fits)
-  if (preferred) return preferred.quant
-  const defaultFit = pool.find((v) => v.quant === family.defaultQuant && v.fits)
-  if (defaultFit) return defaultFit.quant
-  return pool.find((v) => v.recommended)?.quant
-    ?? pool.find((v) => v.fits)?.quant
-    ?? family.defaultQuant
+  const pool = variantsForFamily(variants, family.id);
+  if (pool.length === 0) return preferredQuant;
+  const preferred = pool.find((v) => v.quant === preferredQuant && v.fits);
+  if (preferred) return preferred.quant;
+  const defaultFit = pool.find(
+    (v) => v.quant === family.defaultQuant && v.fits,
+  );
+  if (defaultFit) return defaultFit.quant;
+  return (
+    pool.find((v) => v.recommended)?.quant ??
+    pool.find((v) => v.fits)?.quant ??
+    family.defaultQuant
+  );
 }
 
 function displayQuant(quant: string): string {
-  return quant.replace(/^9B-/, '').replace(/^36-/, '').replace(/^UD-/, '')
+  return quant
+    .replace(/^9B-/, "")
+    .replace(/^4-/, "")
+    .replace(/^27-/, "")
+    .replace(/^UD-/, "");
 }
 
-function isFullGpuCtx(optionValue: number, selected?: ModelVariantInfo | null): boolean {
-  return optionValue <= (selected?.fullGpuMaxCtx ?? 0)
-}
+export function SetupWizard({
+  status,
+  downloadProgress,
+  buildStatus,
+  onComplete,
+  appLanguage = "ru",
+  onLanguageChange,
+}: Props) {
+  const L = appLanguage === "ru";
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [backendBusy, setBackendBusy] = useState(false);
+  const [backendTag, setBackendTag] = useState<string | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [startTime, setStartTime] = useState<number | null>(null);
+  const logRef = useRef<HTMLDivElement>(null);
 
-export function SetupWizard({ status, downloadProgress, buildStatus, onComplete, appLanguage = 'ru', onLanguageChange }: Props) {
-  const L = appLanguage === 'ru'
-  const [phase, setPhase] = useState<Phase>('idle')
-  const [error, setError] = useState<string | null>(null)
-  const [logs, setLogs] = useState<string[]>([])
-  const [startTime, setStartTime] = useState<number | null>(null)
-  const logRef = useRef<HTMLDivElement>(null)
-
-  const [variants, setVariants] = useState<ModelVariantInfo[]>([])
-  const [families, setFamilies] = useState<ModelFamily[]>([])
-  const [selectedFamilyId, setSelectedFamilyId] = useState<string>('')
-  const [resources, setResources] = useState<SystemResources | null>(null)
-  const [selectedQuant, setSelectedQuant] = useState(DEFAULT_QUANT)
-  const [selectedCtx, setSelectedCtx] = useState<number>(32768)
-  const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>('single')
-  const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0)
-  const [familyDropdownOpen, setFamilyDropdownOpen] = useState(false)
-  const familyDropdownRef = useRef<HTMLDivElement>(null)
-  const [useSearxngSearch, setUseSearxngSearch] = useState(false)
-  const [savedWebSearchProvider, setSavedWebSearchProvider] = useState<WebSearchProvider>('disabled')
-  const [savedSearxngBaseUrl, setSavedSearxngBaseUrl] = useState<string | null>(null)
-  const [dropdownOpen, setDropdownOpen] = useState(false)
-  const [ctxDropdownOpen, setCtxDropdownOpen] = useState(false)
-  const dropdownRef = useRef<HTMLDivElement>(null)
-  const ctxDropdownRef = useRef<HTMLDivElement>(null)
+  const [variants, setVariants] = useState<ModelVariantInfo[]>([]);
+  const [families, setFamilies] = useState<ModelFamily[]>([]);
+  const [selectedFamilyId, setSelectedFamilyId] = useState<string>("");
+  const [resources, setResources] = useState<SystemResources | null>(null);
+  const [selectedQuant, setSelectedQuant] = useState(DEFAULT_QUANT);
+  const [selectedCtx, setSelectedCtx] = useState<number>(32768);
+  const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>("single");
+  const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0);
+  const [useSearxngSearch, setUseSearxngSearch] = useState(false);
+  const [savedWebSearchProvider, setSavedWebSearchProvider] =
+    useState<WebSearchProvider>("disabled");
+  const [savedSearxngBaseUrl, setSavedSearxngBaseUrl] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     Promise.all([
       window.api.getConfig(),
       window.api.detectResources(),
       window.api.getModelFamilies(),
-    ]).then(async ([cfg, detected, fams]) => {
-      const gpuMode = cfg.gpuMode ?? 'single'
-      const gpuIndex = cfg.gpuIndex ?? detected.gpus[0]?.index ?? 0
-      const v = await window.api.getModelVariants({ gpuMode, gpuIndex })
+    ])
+      .then(async ([cfg, detected, fams]) => {
+        const gpuMode = cfg.gpuMode ?? "single";
+        const gpuIndex = cfg.gpuIndex ?? detected.gpus[0]?.index ?? 0;
+        const v = await window.api.getModelVariants({ gpuMode, gpuIndex });
 
-      setResources(detected)
-      setVariants(v)
-      setFamilies(fams)
-      setSelectedGpuMode(gpuMode)
-      setSelectedGpuIndex(gpuIndex)
-      const currentProvider = cfg.webSearchProvider ?? (cfg.searxngBaseUrl ? 'custom-searxng' : 'disabled')
-      setSavedWebSearchProvider(currentProvider)
-      setSavedSearxngBaseUrl(cfg.searxngBaseUrl ?? null)
-      setUseSearxngSearch(currentProvider !== 'disabled')
-      const quant = pickQuantForVariants(v, cfg.lastQuant || DEFAULT_QUANT)
-      setSelectedQuant(quant)
-      const activeVariant = v.find((vi: ModelVariantInfo) => vi.quant === quant)
-      const familyId = activeVariant?.family
-        ?? fams.find((f) => f.recommended)?.id
-        ?? fams[0]?.id
-        ?? ''
-      setSelectedFamilyId(familyId)
-      window.api.selectModelVariant(quant).catch(() => {})
-      const max = activeVariant?.selectableMaxCtx ?? activeVariant?.maxCtx ?? 32768
-      if (cfg.ctxSize && cfg.ctxSize > 0) {
-        setSelectedCtx(Math.min(cfg.ctxSize, max))
-      } else {
-        setSelectedCtx(max)
-        window.api.saveConfig({ ctxSize: max }).catch(() => {})
-      }
-    }).catch(() => {})
-  }, [])
+        setResources(detected);
+        setVariants(v);
+        setFamilies(fams);
+        setSelectedGpuMode(gpuMode);
+        setSelectedGpuIndex(gpuIndex);
+        const currentProvider =
+          cfg.webSearchProvider ??
+          (cfg.searxngBaseUrl ? "custom-searxng" : "disabled");
+        setSavedWebSearchProvider(currentProvider);
+        setSavedSearxngBaseUrl(cfg.searxngBaseUrl ?? null);
+        setUseSearxngSearch(currentProvider !== "disabled");
+        const quant = pickQuantForVariants(v, cfg.lastQuant || DEFAULT_QUANT);
+        setSelectedQuant(quant);
+        const activeVariant = v.find(
+          (vi: ModelVariantInfo) => vi.quant === quant,
+        );
+        const familyId =
+          activeVariant?.family ??
+          fams.find((f) => f.recommended)?.id ??
+          fams[0]?.id ??
+          "";
+        setSelectedFamilyId(familyId);
+        window.api.selectModelVariant(quant).catch(() => {});
+        const max =
+          activeVariant?.selectableMaxCtx ?? activeVariant?.maxCtx ?? 32768;
+        if (cfg.ctxSize && cfg.ctxSize > 0) {
+          setSelectedCtx(Math.min(cfg.ctxSize, max));
+        } else {
+          setSelectedCtx(max);
+          window.api.saveConfig({ ctxSize: max }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, []);
 
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setDropdownOpen(false)
-      }
-      if (ctxDropdownRef.current && !ctxDropdownRef.current.contains(e.target as Node)) {
-        setCtxDropdownOpen(false)
-      }
-      if (familyDropdownRef.current && !familyDropdownRef.current.contains(e.target as Node)) {
-        setFamilyDropdownOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClick)
-    return () => document.removeEventListener('mousedown', handleClick)
-  }, [])
-
-  const selected = variants.find((v) => v.quant === selectedQuant)
-  const selectedFamily = families.find((f) => f.id === selectedFamilyId) ?? null
-  const availableGpus = resources?.gpus ?? []
-  const hasMultipleGpus = availableGpus.length > 1
-  const selectedGpu = availableGpus.find((gpu) => gpu.index === selectedGpuIndex) ?? availableGpus[0] ?? null
+  const selected = variants.find((v) => v.quant === selectedQuant);
+  const selectedFamily =
+    families.find((f) => f.id === selectedFamilyId) ?? null;
+  const availableGpus = resources?.gpus ?? [];
+  const hasMultipleGpus = availableGpus.length > 1;
+  const selectedGpu =
+    availableGpus.find((gpu) => gpu.index === selectedGpuIndex) ??
+    availableGpus[0] ??
+    null;
 
   const refreshVariantsForGpu = async (
     gpuMode: GpuMode,
@@ -172,94 +202,120 @@ export function SetupWizard({ status, downloadProgress, buildStatus, onComplete,
     preferredCtx = selectedCtx,
     preferredFamilyId = selectedFamilyId,
   ) => {
-    const nextVariants = await window.api.getModelVariants({ gpuMode, gpuIndex })
-    setVariants(nextVariants)
-    const family = families.find((f) => f.id === preferredFamilyId) ?? null
-    const nextQuant = family
-      ? pickQuantForFamily(nextVariants, family, preferredQuant)
-      : pickQuantForVariants(nextVariants, preferredQuant)
-    setSelectedQuant(nextQuant)
-    const nextVariant = nextVariants.find((variant) => variant.quant === nextQuant)
-    if (nextVariant?.family && nextVariant.family !== preferredFamilyId) {
-      setSelectedFamilyId(nextVariant.family)
-    }
-    window.api.selectModelVariant(nextQuant).catch(() => {})
-    const nextMaxCtx = nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768
-    const nextCtx = Math.min(preferredCtx, nextMaxCtx)
-    setSelectedCtx(nextCtx)
-    await window.api.saveConfig({
-      lastQuant: nextQuant,
-      ctxSize: nextCtx,
+    const nextVariants = await window.api.getModelVariants({
       gpuMode,
       gpuIndex,
-    }).catch(() => {})
-  }
+    });
+    setVariants(nextVariants);
+    const family = families.find((f) => f.id === preferredFamilyId) ?? null;
+    const nextQuant = family
+      ? pickQuantForFamily(nextVariants, family, preferredQuant)
+      : pickQuantForVariants(nextVariants, preferredQuant);
+    setSelectedQuant(nextQuant);
+    const nextVariant = nextVariants.find(
+      (variant) => variant.quant === nextQuant,
+    );
+    if (nextVariant?.family && nextVariant.family !== preferredFamilyId) {
+      setSelectedFamilyId(nextVariant.family);
+    }
+    window.api.selectModelVariant(nextQuant).catch(() => {});
+    const nextMaxCtx =
+      nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768;
+    const nextCtx = Math.min(preferredCtx, nextMaxCtx);
+    setSelectedCtx(nextCtx);
+    await window.api
+      .saveConfig({
+        lastQuant: nextQuant,
+        ctxSize: nextCtx,
+        gpuMode,
+        gpuIndex,
+      })
+      .catch(() => {});
+  };
 
   const handleSelectVariant = async (quant: string) => {
-    setSelectedQuant(quant)
-    setDropdownOpen(false)
-    const v = variants.find((vi) => vi.quant === quant)
-    if (v?.family) setSelectedFamilyId(v.family)
-    const newMax = v?.selectableMaxCtx ?? v?.maxCtx ?? 32768
-    const newCtx = Math.min(selectedCtx, newMax)
-    setSelectedCtx(newCtx)
-    await window.api.selectModelVariant(quant).catch(() => {})
-    await window.api.saveConfig({ lastQuant: quant, ctxSize: newCtx }).catch(() => {})
-  }
+    setSelectedQuant(quant);
+    const v = variants.find((vi) => vi.quant === quant);
+    if (v?.family) setSelectedFamilyId(v.family);
+    const newMax = v?.selectableMaxCtx ?? v?.maxCtx ?? 32768;
+    const newCtx = Math.min(selectedCtx, newMax);
+    setSelectedCtx(newCtx);
+    await window.api.selectModelVariant(quant).catch(() => {});
+    await window.api
+      .saveConfig({ lastQuant: quant, ctxSize: newCtx })
+      .catch(() => {});
+  };
 
   const handleSelectFamily = async (familyId: string) => {
-    const family = families.find((f) => f.id === familyId)
-    if (!family) return
-    setSelectedFamilyId(familyId)
-    setFamilyDropdownOpen(false)
-    const nextQuant = pickQuantForFamily(variants, family, selectedQuant)
-    setSelectedQuant(nextQuant)
-    const nextVariant = variants.find((v) => v.quant === nextQuant)
-    const newMax = nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768
-    const newCtx = Math.min(selectedCtx, newMax)
-    setSelectedCtx(newCtx)
-    await window.api.selectModelVariant(nextQuant).catch(() => {})
-    await window.api.saveConfig({ lastQuant: nextQuant, ctxSize: newCtx }).catch(() => {})
-  }
+    const family = families.find((f) => f.id === familyId);
+    if (!family) return;
+    setSelectedFamilyId(familyId);
+    const nextQuant = pickQuantForFamily(variants, family, selectedQuant);
+    setSelectedQuant(nextQuant);
+    const nextVariant = variants.find((v) => v.quant === nextQuant);
+    const newMax =
+      nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768;
+    const newCtx = Math.min(selectedCtx, newMax);
+    setSelectedCtx(newCtx);
+    await window.api.selectModelVariant(nextQuant).catch(() => {});
+    await window.api
+      .saveConfig({ lastQuant: nextQuant, ctxSize: newCtx })
+      .catch(() => {});
+  };
 
   const handleSelectCtx = async (value: number) => {
-    setSelectedCtx(value)
-    setCtxDropdownOpen(false)
-    await window.api.saveConfig({ ctxSize: value }).catch(() => {})
-  }
+    setSelectedCtx(value);
+    await window.api.saveConfig({ ctxSize: value }).catch(() => {});
+  };
 
   const addLog = (msg: string) => {
-    setLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`])
-  }
+    setLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
+  };
 
   useEffect(() => {
-    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
-  }, [logs])
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [logs]);
 
   useEffect(() => {
-    if (buildStatus && (phase === 'installing' || phase === 'starting')) addLog(buildStatus)
-  }, [buildStatus])
+    if (buildStatus && (phase === "installing" || phase === "starting"))
+      addLog(buildStatus);
+  }, [buildStatus]);
 
   useEffect(() => {
-    if (downloadProgress && phase === 'downloading') {
+    if (downloadProgress && phase === "downloading") {
       if (downloadProgress.totalMb > 0) {
-        addLog(`\u{1F4E5} ${downloadProgress.status}`)
+        addLog(`\u{1F4E5} ${downloadProgress.status}`);
       } else if (downloadProgress.status) {
-        addLog(downloadProgress.status)
+        addLog(downloadProgress.status);
       }
     }
-  }, [downloadProgress?.status])
+  }, [downloadProgress?.status]);
 
   const handleStart = async () => {
-    setPhase('installing')
-    setError(null)
-    setLogs([])
-    setStartTime(Date.now())
+    if (backendBusy) return;
+    if (
+      selectedQuant.startsWith("4-") &&
+      isKnownUnsupportedQwen4Backend(backendTag)
+    ) {
+      setError(
+        L
+          ? `Обновите llama-server кнопкой выше: для Qwen4 нужна версия b${QWEN4_MIN_BACKEND_BUILD} или новее.`
+          : `Update llama-server using the button above: Qwen4 requires b${QWEN4_MIN_BACKEND_BUILD} or newer.`,
+      );
+      setPhase("error");
+      return;
+    }
+    setPhase("installing");
+    setError(null);
+    setLogs([]);
+    setStartTime(Date.now());
 
     try {
       const nextWebSearchProvider: WebSearchProvider = useSearxngSearch
-        ? (savedWebSearchProvider === 'custom-searxng' && savedSearxngBaseUrl ? 'custom-searxng' : 'managed-searxng')
-        : 'disabled'
+        ? savedWebSearchProvider === "custom-searxng" && savedSearxngBaseUrl
+          ? "custom-searxng"
+          : "managed-searxng"
+        : "disabled";
 
       await window.api.saveConfig({
         lastQuant: selectedQuant,
@@ -267,607 +323,700 @@ export function SetupWizard({ status, downloadProgress, buildStatus, onComplete,
         gpuMode: selectedGpuMode,
         gpuIndex: selectedGpuIndex,
         webSearchProvider: nextWebSearchProvider,
-      })
+      });
 
       if (!status?.llamaReady) {
-        addLog(L ? '\u{1F50D} Определение оптимального бинарника для вашей системы…' : '\u{1F50D} Detecting optimal binary for your system…')
-        await window.api.ensureLlama()
-        addLog(L ? '\u2705 llama-server установлен!' : '\u2705 llama-server installed!')
+        addLog(
+          L
+            ? "\u{1F50D} Определение оптимального бинарника для вашей системы…"
+            : "\u{1F50D} Detecting optimal binary for your system…",
+        );
+        await window.api.ensureLlama();
+        addLog(
+          L
+            ? "\u2705 llama-server установлен!"
+            : "\u2705 llama-server installed!",
+        );
       } else {
-        addLog(L ? '\u2705 llama-server уже установлен — пропускаем' : '\u2705 llama-server already installed — skipping')
+        addLog(
+          L
+            ? "\u2705 llama-server уже установлен — пропускаем"
+            : "\u2705 llama-server already installed — skipping",
+        );
       }
 
       if (useSearxngSearch) {
-        setPhase('search')
-        if (nextWebSearchProvider === 'managed-searxng') {
-          addLog(L ? '\u{1F50D} Подготавливаем локальный SearXNG через Docker…' : '\u{1F50D} Preparing local SearXNG via Docker…')
+        setPhase("search");
+        if (nextWebSearchProvider === "managed-searxng") {
+          addLog(
+            L
+              ? "\u{1F50D} Подготавливаем локальный SearXNG через Docker…"
+              : "\u{1F50D} Preparing local SearXNG via Docker…",
+          );
         } else {
-          addLog(L ? '\u{1F50D} Проверяем доступность внешнего SearXNG…' : '\u{1F50D} Checking external SearXNG availability…')
+          addLog(
+            L
+              ? "\u{1F50D} Проверяем доступность внешнего SearXNG…"
+              : "\u{1F50D} Checking external SearXNG availability…",
+          );
         }
         const webSearchStatus = await window.api.ensureWebSearch({
           webSearchProvider: nextWebSearchProvider,
           searxngBaseUrl: savedSearxngBaseUrl,
-        })
-        addLog(L ? `\u2705 Web search готов: ${webSearchStatus.effectiveBaseUrl ?? webSearchStatus.detail}` : `\u2705 Web search ready: ${webSearchStatus.effectiveBaseUrl ?? webSearchStatus.detail}`)
+        });
+        addLog(
+          L
+            ? `\u2705 Web search готов: ${webSearchStatus.effectiveBaseUrl ?? webSearchStatus.detail}`
+            : `\u2705 Web search ready: ${webSearchStatus.effectiveBaseUrl ?? webSearchStatus.detail}`,
+        );
       }
 
-      setPhase('downloading')
+      setPhase("downloading");
       // Re-query status for the CURRENTLY selected variant (user may have
       // switched model family after the initial status was computed).
-      const freshStatus = await window.api.getStatus().catch(() => null)
+      const freshStatus = await window.api.getStatus().catch(() => null);
       if (!freshStatus?.modelDownloaded) {
-        addLog(L ? `\u{1F4E5} Начинаем скачивание модели (${selectedFamily?.label ?? ''} · ${displayQuant(selectedQuant)})…` : `\u{1F4E5} Starting model download (${selectedFamily?.label ?? ''} · ${displayQuant(selectedQuant)})…`)
-        const modelPath = await window.api.downloadModel()
-        addLog(L ? `\u2705 Модель скачана: ${modelPath.split(/[\\/]/).pop()}` : `\u2705 Model downloaded: ${modelPath.split(/[\\/]/).pop()}`)
+        addLog(
+          L
+            ? `\u{1F4E5} Начинаем скачивание модели (${selectedFamily?.label ?? ""} · ${displayQuant(selectedQuant)})…`
+            : `\u{1F4E5} Starting model download (${selectedFamily?.label ?? ""} · ${displayQuant(selectedQuant)})…`,
+        );
+        const modelPath = await window.api.downloadModel();
+        addLog(
+          L
+            ? `\u2705 Модель скачана: ${modelPath.split(/[\\/]/).pop()}`
+            : `\u2705 Model downloaded: ${modelPath.split(/[\\/]/).pop()}`,
+        );
       } else {
-        addLog(L ? '\u2705 Модель уже скачана — пропускаем' : '\u2705 Model already downloaded — skipping')
+        addLog(
+          L
+            ? "\u2705 Модель уже скачана — пропускаем"
+            : "\u2705 Model already downloaded — skipping",
+        );
       }
 
-      setPhase('starting')
-      addLog(L ? '\u{1F680} Запускаем llama-server…' : '\u{1F680} Starting llama-server…')
-      await window.api.startServer()
-      addLog(L ? '\u2705 Сервер запущен и готов к работе!' : '\u2705 Server started and ready!')
+      setPhase("starting");
+      addLog(
+        L
+          ? "\u{1F680} Запускаем llama-server…"
+          : "\u{1F680} Starting llama-server…",
+      );
+      await window.api.startServer();
+      addLog(
+        L
+          ? "\u2705 Сервер запущен и готов к работе!"
+          : "\u2705 Server started and ready!",
+      );
 
-      setPhase('done')
+      setPhase("done");
     } catch (e: any) {
-      const msg = e.message ?? String(e)
-      setError(msg)
-      addLog(L ? `\u274C Ошибка: ${msg}` : `\u274C Error: ${msg}`)
-      setPhase('error')
+      const msg = setupErrorText(e);
+      setError(msg);
+      addLog(L ? `\u274C Ошибка: ${msg}` : `\u274C Error: ${msg}`);
+      setPhase("error");
     }
-  }
+  };
 
-  const elapsed = startTime ? Math.round((Date.now() - startTime) / 1000) : 0
-  const elapsedStr = elapsed > 0 ? `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}` : ''
+  const elapsed = startTime ? Math.round((Date.now() - startTime) / 1000) : 0;
+  const elapsedStr =
+    elapsed > 0
+      ? `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`
+      : "";
 
-  const selectedSize = selected ? formatSize(selected.sizeMb, appLanguage) : (L ? '~20 ГБ' : '~20 GB')
-  const maxCtx = selected?.maxCtx ?? 262144
-  const selectableMaxCtx = selected?.selectableMaxCtx ?? maxCtx
-  const displayCtx = formatCtx(selectedCtx)
-  const availableCtxOptions = CTX_OPTIONS.filter((o) => o.value <= selectableMaxCtx)
-  const gpuSummary = hasMultipleGpus
-    ? selectedGpuMode === 'split'
-      ? (L ? 'все GPU' : 'all GPUs')
-      : selectedGpu
-        ? `GPU ${selectedGpu.index}`
-        : 'GPU'
-    : selectedGpu
-      ? `GPU ${selectedGpu.index}`
-      : null
-
-  const steps = [
+  const selectedSize = selected
+    ? formatSize(selected.sizeMb, appLanguage)
+    : L
+      ? "~20 ГБ"
+      : "~20 GB";
+  const maxCtx = selected?.maxCtx ?? 262144;
+  const selectableMaxCtx = selected?.selectableMaxCtx ?? maxCtx;
+  const availableCtxOptions = CTX_OPTIONS.filter(
+    (o) => o.value <= selectableMaxCtx,
+  );
+  const isRunning =
+    backendBusy || (phase !== "idle" && phase !== "done" && phase !== "error");
+  const backendRequired =
+    selectedQuant.startsWith("4-") &&
+    isKnownUnsupportedQwen4Backend(backendTag);
+  const modelDescriptions: Record<string, string> = {
+    "qwen4-35b-a3b": L ? "35B · 3B активных · MoE" : "35B · 3B active · MoE",
+    "qwen3.8-27b": L ? "27B · плотная модель" : "27B · dense model",
+    "qwen3.5-9b": L ? "9B · меньше ресурсов" : "9B · lighter footprint",
+  };
+  const orderedFamilies = [...families].sort(
+    (a, b) =>
+      ["qwen4-35b-a3b", "qwen3.8-27b", "qwen3.5-9b"].indexOf(a.id) -
+      ["qwen4-35b-a3b", "qwen3.8-27b", "qwen3.5-9b"].indexOf(b.id),
+  );
+  const currentStep =
+    phase === "downloading"
+      ? 0
+      : phase === "search"
+        ? 1
+        : phase === "starting"
+          ? 2
+          : -1;
+  const readiness = [
     {
-      key: 'install',
-      label: L ? 'Скачивание llama-server' : 'Downloading llama-server',
-      desc: L ? 'Готовый бинарник с GitHub Releases (~30–200 МБ)' : 'Pre-built binary from GitHub Releases (~30–200 MB)',
-      active: phase === 'installing',
-      done: phase !== 'idle' && phase !== 'installing' && phase !== 'error',
-      detail: phase === 'installing' ? buildStatus : null,
-    },
-    ...(useSearxngSearch ? [{
-      key: 'search',
-      label: savedWebSearchProvider === 'custom-searxng' && savedSearxngBaseUrl
-        ? (L ? 'Проверка SearXNG' : 'Checking SearXNG')
-        : (L ? 'Установка SearXNG' : 'Installing SearXNG'),
-      desc: savedWebSearchProvider === 'custom-searxng' && savedSearxngBaseUrl
-        ? (L ? `Проверка внешнего backend (${savedSearxngBaseUrl})` : `Checking external backend (${savedSearxngBaseUrl})`)
-        : (L ? 'Локальный managed SearXNG через Docker' : 'Local managed SearXNG via Docker'),
-      active: phase === 'search',
-      done: ['downloading', 'starting', 'done'].includes(phase),
-      detail: phase === 'search' ? (L ? 'Подготовка web search backend…' : 'Preparing web search backend…') : null,
-    }] : []),
-    {
-      key: 'download',
-      label: L ? 'Скачивание модели' : 'Downloading model',
-      desc: `${selectedFamily?.label ?? 'Qwen'} · ${displayQuant(selectedQuant)} (~${selectedSize}) · ctx ${displayCtx}`,
-      active: phase === 'downloading',
-      done: ['starting', 'done'].includes(phase),
-      detail: phase === 'downloading' ? downloadProgress?.status : null,
+      title: L ? "Файлы модели" : "Model files",
+      detail: status?.modelDownloaded
+        ? L
+          ? "Уже на компьютере"
+          : "Already on this computer"
+        : selectedSize,
+      ready:
+        Boolean(status?.modelDownloaded) ||
+        phase === "starting" ||
+        phase === "done",
+      icon: "download",
     },
     {
-      key: 'server',
-      label: L ? 'Запуск inference-сервера' : 'Starting inference server',
-      desc: L ? 'Загрузка модели в VRAM и старт API' : 'Loading model into VRAM and starting API',
-      active: phase === 'starting',
-      done: phase === 'done',
-      detail: phase === 'starting' ? (buildStatus ?? (L ? 'Ожидание готовности…' : 'Waiting for readiness…')) : null,
+      title: L ? "Поиск в интернете" : "Web search",
+      detail: useSearxngSearch
+        ? phase === "starting" || phase === "done"
+          ? L
+            ? "SearXNG · готов"
+            : "SearXNG · ready"
+          : L
+            ? "SearXNG · проверим при запуске"
+            : "SearXNG · checked on launch"
+        : L
+          ? "Выключен"
+          : "Off",
+      ready: useSearxngSearch && (phase === "starting" || phase === "done"),
+      icon: "globe",
     },
-  ]
-
-  const isRunning = phase !== 'idle' && phase !== 'done' && phase !== 'error'
+    {
+      title: L ? "Локальный сервер" : "Local server",
+      detail:
+        phase === "done"
+          ? L
+            ? "Готов к работе"
+            : "Ready"
+          : L
+            ? "Запустится последним"
+            : "Starts when everything is ready",
+      ready: phase === "done",
+      icon: "arrow",
+    },
+  ];
+  const activeStage: Partial<Record<Phase, string>> = {
+    installing: L ? "Устанавливаем движок" : "Installing the engine",
+    downloading: L ? "Скачиваем модель" : "Downloading the model",
+    search: L ? "Подготавливаем поиск" : "Preparing web search",
+    starting: L ? "Загружаем модель в память" : "Loading model into memory",
+  };
+  const stageLabel = backendBusy
+    ? L
+      ? "Обновляем движок"
+      : "Updating engine"
+    : phase === "error"
+      ? L
+        ? "Нужен ещё один шаг"
+        : "One more step"
+      : phase === "done"
+        ? L
+          ? "Всё готово к работе"
+          : "Ready to go"
+        : isRunning
+          ? activeStage[phase]
+          : L
+            ? "Перед запуском"
+            : "Launch checklist";
 
   return (
-    <div className="flex-1 flex items-center justify-center p-6 overflow-y-auto">
-      <div className="max-w-2xl w-full">
-
-        {/* Language toggle */}
-        <div className="flex justify-end gap-2 mb-3">
-          <button
-            onClick={() => onLanguageChange?.('ru')}
-            className={`px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer ${appLanguage === 'ru' ? 'border-blue-500/50 bg-blue-500/10 text-blue-400' : 'border-zinc-700 text-zinc-500 hover:border-zinc-500'}`}
+    <div className="setup-shell">
+      <div className="setup-page">
+        <header className="setup-topbar">
+          <div className="setup-brand">
+            <span className="setup-brand-mark">
+              <SetupIcon name="spark" />
+            </span>
+            <span>
+              Research Agent
+              <span className="setup-brand-caption">
+                {L ? "Локальное рабочее пространство" : "Your local workspace"}
+              </span>
+            </span>
+          </div>
+          <div
+            className="setup-language"
+            aria-label={L ? "Язык интерфейса" : "Interface language"}
           >
-            RU
-          </button>
-          <button
-            onClick={() => onLanguageChange?.('en')}
-            className={`px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer ${appLanguage === 'en' ? 'border-blue-500/50 bg-blue-500/10 text-blue-400' : 'border-zinc-700 text-zinc-500 hover:border-zinc-500'}`}
-          >
-            EN
-          </button>
-        </div>
-
-        {/* Header */}
-        <div className="text-center mb-8">
-          <div className="text-6xl mb-3">{'⚡'}</div>
-          <h1 className="text-3xl font-bold text-zinc-100 mb-2">One-Click Research Agent</h1>
-          <p className="text-zinc-400">
-            <span className="text-zinc-300">{selectedFamily?.label ?? 'Qwen'}</span>{' '}
-            <span className="text-zinc-500">{'·'}</span>{' '}
-            <span className="text-zinc-300">{displayQuant(selectedQuant)}</span>{' '}
-            <span className="text-zinc-500">{'·'}</span>{' '}
-            ctx {displayCtx}
-            {gpuSummary && <><span className="text-zinc-500">{' · '}</span>{gpuSummary}</>}
-            <span className="text-zinc-500">{'·'}</span> {L ? 'локально через llama.cpp' : 'local via llama.cpp'}
+            {(["ru", "en"] as const).map((lang) => (
+              <button
+                key={lang}
+                aria-pressed={appLanguage === lang}
+                onClick={() => onLanguageChange?.(lang)}
+              >
+                {lang.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </header>
+        <div className="setup-intro">
+          <span className="setup-eyebrow">
+            {L ? "ПЕРВЫЙ ЗАПУСК" : "GETTING STARTED"}
+          </span>
+          <h1>{L ? "Начнём с вашей модели." : "Start with your model."}</h1>
+          <p>
+            {L
+              ? "Подготовьте модель и инструменты. Дальше — задачи, исследования и результаты."
+              : "Set up your model and tools. Then get to tasks, research, and results."}
           </p>
         </div>
-
-        {/* Steps */}
-        <div className="space-y-3 mb-6">
-          {steps.map((step, i) => (
-            <div
-              key={step.key}
-              className={`relative flex items-start gap-4 px-5 py-4 rounded-xl border transition-all duration-300 ${
-                step.done
-                  ? 'border-emerald-500/40 bg-emerald-500/5'
-                  : step.active
-                    ? 'border-blue-500/40 bg-blue-500/5 shadow-lg shadow-blue-500/5'
-                    : 'border-zinc-800 bg-zinc-900/50'
-              }`}
+        <div className="setup-layout">
+          <div className="setup-main">
+            <fieldset
+              disabled={isRunning || phase === "done"}
+              className="setup-options"
             >
-              <div className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold shrink-0 transition-all duration-300 ${
-                step.done
-                  ? 'bg-emerald-500 text-white'
-                  : step.active
-                    ? 'bg-blue-500 text-white animate-pulse'
-                    : 'bg-zinc-800 text-zinc-500'
-              }`}>
-                {step.done ? '\u2713' : i + 1}
-              </div>
-
-              <div className="flex-1 min-w-0">
-                <p className={`text-sm font-semibold transition-colors ${
-                  step.done ? 'text-emerald-400' : step.active ? 'text-blue-300' : 'text-zinc-400'
-                }`}>
-                  {step.label}
-                </p>
-                <p className="text-xs text-zinc-500 mt-0.5">{step.desc}</p>
-
-                {step.active && step.detail && (
-                  <p className="text-xs text-blue-400 mt-2 font-mono animate-pulse">{step.detail}</p>
-                )}
-
-                {step.key === 'download' && step.active && downloadProgress && downloadProgress.totalMb > 0 && (
-                  <div className="mt-3">
-                    <div className="flex justify-between text-xs text-zinc-500 mb-1">
-                      <span>{downloadProgress.downloadedMb.toLocaleString()} / {downloadProgress.totalMb.toLocaleString()} {L ? 'МБ' : 'MB'}</span>
-                      <span>{downloadProgress.percent.toFixed(1)}%</span>
-                    </div>
-                    <div className="w-full h-2.5 bg-zinc-800 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-blue-600 to-blue-400 rounded-full transition-all duration-500 ease-out"
-                        style={{ width: `${Math.min(downloadProgress.percent, 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {step.key === 'install' && step.active && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <div className="w-3 h-3 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-                    <span className="text-xs text-zinc-500">{L ? 'Обычно это занимает менее минуты…' : 'This usually takes less than a minute…'}</span>
-                  </div>
-                )}
-
-                {step.key === 'search' && step.active && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <div className="w-3 h-3 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-                    <span className="text-xs text-zinc-500">{L ? 'Поднимаем и проверяем backend web search…' : 'Starting and verifying web search backend…'}</span>
-                  </div>
-                )}
-
-                {step.key === 'server' && step.active && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <div className="w-3 h-3 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-                    <span className="text-xs text-zinc-500">{L ? 'Загрузка модели в память…' : 'Loading model into memory…'}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Error */}
-        {error && (
-          <div className="mb-4 px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-xl text-sm text-red-400">
-            <span className="font-semibold">{L ? 'Ошибка:' : 'Error:'}</span> {error}
-          </div>
-        )}
-
-        {/* Log viewer */}
-        {logs.length > 0 && (
-          <div className="mb-6">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-zinc-500 uppercase tracking-wider font-semibold">{L ? 'Лог' : 'Log'}</span>
-              {elapsedStr && <span className="text-xs text-zinc-600 font-mono">{elapsedStr}</span>}
-            </div>
-            <div
-              ref={logRef}
-              className="bg-zinc-950 border border-zinc-800 rounded-xl p-3 max-h-48 overflow-y-auto font-mono text-xs leading-relaxed"
-            >
-              {logs.map((line, i) => (
-                <div
-                  key={i}
-                  className={`${
-                    line.includes('\u2705') ? 'text-emerald-400' :
-                    line.includes('\u274C') ? 'text-red-400' :
-                    line.includes('\u{1F4E5}') ? 'text-blue-400' :
-                    line.includes('\u{1F50D}') || line.includes('\u{1F680}') ? 'text-amber-400' :
-                    'text-zinc-500'
-                  }`}
-                >
-                  {line}
-                </div>
-              ))}
-              {isRunning && (
-                <div className="text-zinc-600 animate-pulse">{'\u258D'}</div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Action: variant picker + launch button */}
-        {phase === 'idle' && (
-          <div>
-            {(availableGpus.length > 0) && (
-              <div className="mb-4 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
-                <div className="flex items-center justify-between gap-3 mb-3">
+              <section className="setup-panel">
+                <div className="setup-section-title">
+                  <span className="setup-section-number">01</span>
                   <div>
-                    <div className="text-sm font-medium text-zinc-200">{L ? 'Запуск на GPU' : 'Run on GPU'}</div>
-                    <div className="text-[11px] text-zinc-500 mt-0.5">
-                      {L ? 'Выбери, на какой видеокарте запускать `llama.cpp`' : 'Choose which GPU to run `llama.cpp` on'}
-                    </div>
+                    <h2>{L ? "Модель" : "Model"}</h2>
+                    <p>
+                      {L
+                        ? "Выберите основу для своего агента"
+                        : "Choose the foundation for your agent"}
+                    </p>
                   </div>
-                  <div className="text-[10px] px-2 py-1 rounded-lg bg-zinc-800 text-zinc-400">
-                    {availableGpus.length} GPU
-                  </div>
+                  <SetupIcon name="chip" />
                 </div>
-
-                {hasMultipleGpus && (
-                  <div className="flex flex-wrap gap-2 mb-3">
+                <div
+                  className="setup-models"
+                  role="group"
+                  aria-label={L ? "Семейство модели" : "Model family"}
+                >
+                  {orderedFamilies.map((f) => (
                     <button
-                      onClick={async () => {
-                        const gpuIndex = availableGpus.some((gpu) => gpu.index === selectedGpuIndex)
-                          ? selectedGpuIndex
-                          : (availableGpus[0]?.index ?? 0)
-                        setSelectedGpuMode('single')
-                        setSelectedGpuIndex(gpuIndex)
-                        await refreshVariantsForGpu('single', gpuIndex)
-                      }}
-                      className={`px-3 py-2 text-sm rounded-lg border transition-colors cursor-pointer ${
-                        selectedGpuMode === 'single'
-                          ? 'border-blue-500/50 bg-blue-500/10 text-blue-400'
-                          : 'border-zinc-700 text-zinc-400 hover:border-zinc-500'
-                      }`}
+                      type="button"
+                      className={`setup-model ${f.id === selectedFamilyId ? "is-selected" : ""}`}
+                      key={f.id}
+                      aria-pressed={f.id === selectedFamilyId}
+                      onClick={() => handleSelectFamily(f.id)}
                     >
-                      {L ? 'Одна GPU' : 'Single GPU'}
+                      <div className="setup-model-top">
+                        <span className="setup-model-glyph">
+                          <SetupIcon
+                            name={f.id.includes("9b") ? "spark" : "chip"}
+                          />
+                        </span>
+                        <span className="setup-radio">
+                          {f.id === selectedFamilyId && (
+                            <SetupIcon name="check" />
+                          )}
+                        </span>
+                      </div>
+                      <strong>{f.label}</strong>
+                      <span>{modelDescriptions[f.id] ?? f.label}</span>
+                      <small>
+                        {variantsForFamily(variants, f.id).some((v) => v.fits)
+                          ? f.recommended
+                            ? L
+                              ? "Рекомендуем"
+                              : "Recommended"
+                            : L
+                              ? "Подходит"
+                              : "Available"
+                          : L
+                            ? "Требует больше памяти"
+                            : "Needs more memory"}
+                      </small>
                     </button>
-                    <button
-                      onClick={async () => {
-                        setSelectedGpuMode('split')
-                        await refreshVariantsForGpu('split', selectedGpuIndex)
-                      }}
-                      className={`px-3 py-2 text-sm rounded-lg border transition-colors cursor-pointer ${
-                        selectedGpuMode === 'split'
-                          ? 'border-amber-500/50 bg-amber-500/10 text-amber-400'
-                          : 'border-zinc-700 text-zinc-400 hover:border-zinc-500'
-                      }`}
-                    >
-                      {L ? 'Все GPU' : 'All GPUs'}
-                    </button>
-                  </div>
-                )}
-
-                {selectedGpuMode === 'single' ? (
-                  <div className="space-y-2">
-                    {availableGpus.map((gpu) => (
-                      <button
-                        key={gpu.index}
-                        onClick={async () => {
-                          setSelectedGpuIndex(gpu.index)
-                          await refreshVariantsForGpu('single', gpu.index)
-                        }}
-                        className={`w-full text-left px-3 py-2.5 rounded-xl border transition-colors cursor-pointer ${
-                          selectedGpuIndex === gpu.index
-                            ? 'border-blue-500/30 bg-blue-500/10'
-                            : 'border-zinc-800 hover:bg-zinc-800/80'
-                        }`}
+                  ))}
+                  {!families.length && (
+                    <p className="setup-muted" role="status">
+                      {L
+                        ? "Определяем доступные модели…"
+                        : "Finding available models…"}
+                    </p>
+                  )}
+                </div>
+                <div className="setup-form-row">
+                  <label className="setup-field">
+                    <span>{L ? "Квантование" : "Quantization"}</span>
+                    <div className="setup-select-wrap">
+                      <select
+                        value={selectedQuant}
+                        onChange={(e) => handleSelectVariant(e.target.value)}
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="text-sm text-zinc-200">GPU {gpu.index}: {gpu.name}</span>
-                          {selectedGpuIndex === gpu.index && <span className="text-blue-400 text-sm">✓</span>}
-                        </div>
-                        <div className="text-[11px] text-zinc-500 mt-1">
-                          {L ? 'Свободно' : 'Free'} {formatSize(gpu.vramFreeMb, appLanguage)} {L ? 'из' : 'of'} {formatSize(gpu.vramTotalMb, appLanguage)}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-300">
-                    {L ? 'Будут использованы все доступные GPU. Этот режим может быть быстрее, но стабильность зависит от драйвера и backend `llama.cpp`.' : 'All available GPUs will be used. This mode may be faster, but stability depends on the driver and `llama.cpp` backend.'}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="flex gap-3 items-stretch flex-wrap">
-              {/* Model family dropdown */}
-              <div ref={familyDropdownRef} className="relative">
-                <button
-                  onClick={() => setFamilyDropdownOpen((o) => !o)}
-                  className="h-full px-4 rounded-xl border border-zinc-700 bg-zinc-900 hover:border-zinc-500 text-left transition-colors cursor-pointer flex items-center gap-3 min-w-[180px]"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm text-zinc-200 font-medium truncate">
-                      {selectedFamily?.label ?? (L ? 'Модель' : 'Model')}
-                    </div>
-                    <div className="text-[11px] text-zinc-500 leading-tight truncate">
-                      {selectedFamily?.description ?? (L ? 'выбери семейство' : 'pick a family')}
-                    </div>
-                  </div>
-                  <svg className={`w-4 h-4 text-zinc-500 shrink-0 transition-transform ${familyDropdownOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
-
-                {familyDropdownOpen && families.length > 0 && (
-                  <div className="absolute bottom-full left-0 mb-2 w-[300px] rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/50 z-50">
-                    <div className="px-3 py-2 border-b border-zinc-800">
-                      <span className="text-[11px] text-zinc-500 uppercase tracking-wider font-semibold">{L ? 'Семейство модели' : 'Model family'}</span>
-                    </div>
-                    {families.map((fam) => {
-                      const isSel = fam.id === selectedFamilyId
-                      const famFits = variantsForFamily(variants, fam.id).some((v) => v.fits)
-                      return (
-                        <button
-                          key={fam.id}
-                          onClick={() => handleSelectFamily(fam.id)}
-                          className={`w-full text-left px-3 py-2.5 flex items-center gap-3 transition-colors cursor-pointer ${
-                            isSel ? 'bg-blue-500/10' : 'hover:bg-zinc-800'
-                          }`}
-                        >
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-medium text-zinc-200 truncate">{fam.label}</span>
-                              {fam.recommended && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 font-medium shrink-0">
-                                  {L ? 'рек.' : 'rec.'}
-                                </span>
-                              )}
-                              {!famFits && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 font-medium shrink-0">
-                                  {L ? 'мало памяти' : 'tight mem'}
-                                </span>
-                              )}
-                              {isSel && <span className="text-blue-400 shrink-0">{'\u2713'}</span>}
-                            </div>
-                            <div className="text-[11px] text-zinc-500 leading-tight mt-0.5 truncate">{fam.description}</div>
-                          </div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Variant dropdown */}
-              <div ref={dropdownRef} className="relative">
-                <button
-                  onClick={() => setDropdownOpen((o) => !o)}
-                  className="h-full px-4 rounded-xl border border-zinc-700 bg-zinc-900 hover:border-zinc-500 text-left transition-colors cursor-pointer flex items-center gap-3 min-w-[180px]"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm text-zinc-200 font-medium truncate">{displayQuant(selectedQuant) || (L ? 'квант' : 'quant')}</div>
-                    <div className="text-[11px] text-zinc-500 leading-tight">
-                      {selectedSize}
-                    </div>
-                  </div>
-                  <svg className={`w-4 h-4 text-zinc-500 shrink-0 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
-
-                {dropdownOpen && variantsForFamily(variants, selectedFamilyId).length > 0 && (
-                  <div className="absolute bottom-full left-0 mb-2 w-[340px] max-h-[400px] overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/50 z-50">
-                    <div className="px-3 py-2 border-b border-zinc-800">
-                      <span className="text-[11px] text-zinc-500 uppercase tracking-wider font-semibold">{L ? 'Квантизация модели' : 'Model quantization'}</span>
-                    </div>
-                    {variantsForFamily(variants, selectedFamilyId).map((v) => {
-                          const isSel = v.quant === selectedQuant
-                          const colorClass = BITS_COLOR[v.bits] ?? 'text-zinc-400'
-                          return (
-                            <button
+                        {variantsForFamily(variants, selectedFamilyId).map(
+                          (v) => (
+                            <option
                               key={v.quant}
+                              value={v.quant}
                               disabled={!v.fits}
-                              onClick={() => handleSelectVariant(v.quant)}
-                              className={`w-full text-left px-3 py-2.5 flex items-center gap-3 transition-colors cursor-pointer ${
-                                !v.fits
-                                  ? 'opacity-35 cursor-not-allowed'
-                                  : isSel
-                                    ? 'bg-blue-500/10'
-                                    : 'hover:bg-zinc-800'
-                              }`}
                             >
-                              <div className={`w-7 text-center text-xs font-bold ${colorClass}`}>
-                                {v.bits}b
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className={`text-sm font-medium truncate ${v.fits ? 'text-zinc-200' : 'text-zinc-600'}`}>
-                                    {displayQuant(v.quant)}
-                                  </span>
-                                  {v.recommended && (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 font-medium shrink-0">
-                                      {L ? 'рек.' : 'rec.'}
-                                    </span>
-                                  )}
-                                  {isSel && (
-                                    <span className="text-blue-400 shrink-0">{'\u2713'}</span>
-                                  )}
-                                </div>
-                                <div className={`text-[11px] leading-tight mt-0.5 ${v.fits ? 'text-zinc-500' : 'text-zinc-700'}`}>
-                                  {formatSize(v.sizeMb, appLanguage)}
-                                  {v.fits && <> {'\u00b7'} ctx {formatCtx(v.maxCtx)} {'\u00b7'} {v.mode === 'full_gpu' ? 'GPU' : v.mode === 'hybrid' ? 'GPU+CPU' : 'CPU'}</>}
-                                  {!v.fits && <> {'\u00b7'} {L ? 'не хватает памяти' : 'not enough memory'}</>}
-                                </div>
-                              </div>
-                            </button>
-                          )
-                        })}
-                  </div>
-                )}
-              </div>
-
-              {/* Context selector */}
-              <div ref={ctxDropdownRef} className="relative">
-                <button
-                  onClick={() => setCtxDropdownOpen((o) => !o)}
-                  className="h-full px-4 rounded-xl border border-zinc-700 bg-zinc-900 hover:border-zinc-500 text-left transition-colors cursor-pointer flex items-center gap-3 min-w-[100px]"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm text-zinc-200 font-medium">{displayCtx}</div>
-                    <div className="text-[11px] text-zinc-500 leading-tight">{L ? 'контекст' : 'context'}</div>
-                  </div>
-                  <svg className={`w-3.5 h-3.5 text-zinc-500 shrink-0 transition-transform ${ctxDropdownOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
-
-                {ctxDropdownOpen && (
-                  <div className="absolute bottom-full left-0 mb-2 w-[160px] rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/50 z-50">
-                    <div className="px-3 py-2 border-b border-zinc-800">
-                      <span className="text-[11px] text-zinc-500 uppercase tracking-wider font-semibold">{L ? 'Контекст' : 'Context'}</span>
-                    </div>
-                    {selected && (
-                      <div className="px-3 py-2 border-b border-zinc-800 text-[10px] text-zinc-500">
-                        {L ? 'Рекомендовано' : 'Recommended'}: {formatCtx(maxCtx)}
-                        {selectableMaxCtx > maxCtx && (
-                          <>
-                            <span className="text-zinc-600"> · </span>
-                            {L ? 'Доступно с offload' : 'Available with offload'}: {formatCtx(selectableMaxCtx)}
-                          </>
+                              {displayQuant(v.quant)} ·{" "}
+                              {formatSize(v.sizeMb, appLanguage)}
+                              {v.quant === selectedFamily?.defaultQuant
+                                ? L
+                                  ? " · рекомендуется"
+                                  : " · recommended"
+                                : ""}
+                            </option>
+                          ),
                         )}
-                      </div>
-                    )}
-                    {selected && selected.fullGpuMaxCtx > 0 && selected.fullGpuMaxCtx < selectableMaxCtx && (
-                      <div className="px-3 py-2 border-b border-zinc-800 text-[10px] text-zinc-500">
-                        <span className="text-blue-400">{L ? 'Синий' : 'Blue'}</span> GPU
-                        <span className="text-zinc-600"> · </span>
-                        <span className="text-amber-400">{L ? 'Янтарный' : 'Amber'}</span> GPU+CPU
-                      </div>
-                    )}
-                    {availableCtxOptions.map((opt) => (
-                      (() => {
-                        const fullGpu = isFullGpuCtx(opt.value, selected)
-                        const isSelected = selectedCtx === opt.value
-                        return (
-                      <button
-                        key={opt.value}
-                        onClick={() => handleSelectCtx(opt.value)}
-                        className={`w-full text-left px-3 py-2 text-sm transition-colors cursor-pointer ${
-                          isSelected
-                            ? fullGpu
-                              ? 'bg-blue-500/10 text-blue-400'
-                              : 'bg-amber-500/10 text-amber-400'
-                            : fullGpu
-                              ? 'text-zinc-300 hover:bg-zinc-800'
-                              : 'text-amber-300 hover:bg-zinc-800'
-                        }`}
-                      >
-                        {opt.label}
-                        {!fullGpu && <span className="ml-2 text-[10px] opacity-80">GPU+CPU</span>}
-                        {isSelected && <span className={`ml-2 ${fullGpu ? 'text-blue-400' : 'text-amber-400'}`}>{'\u2713'}</span>}
-                      </button>
-                        )
-                      })()
-                    ))}
+                      </select>
+                      <SetupIcon name="chevron" />
+                    </div>
+                  </label>
+                  <div className="setup-download-size">
+                    <SetupIcon name="download" />
+                    <div>
+                      <strong>{selectedSize}</strong>
+                      <span>
+                        {L ? "размер файлов модели" : "model download size"}
+                      </span>
+                    </div>
                   </div>
+                </div>
+                <p className="setup-hint">
+                  {selectedQuant.startsWith("4-")
+                    ? L
+                      ? "Qwen4 использует GPU для вычислений, RAM и mmap — для n-gram-таблицы. Файлы включают обе части модели."
+                      : "Qwen4 uses GPU compute and host memory / mmap for its n-gram table. The size includes both model shards."
+                    : L
+                      ? "Более точное квантование требует больше памяти. Уже скачанные файлы будут использованы повторно."
+                      : "Higher precision needs more memory. Existing model files will be reused."}
+                </p>
+              </section>
+              <section className="setup-panel">
+                <div className="setup-section-title">
+                  <span className="setup-section-number">02</span>
+                  <div>
+                    <h2>{L ? "Ресурсы и контекст" : "Hardware & context"}</h2>
+                    <p>
+                      {L
+                        ? "Настройте баланс скорости и объёма задачи"
+                        : "Balance speed with room for larger tasks"}
+                    </p>
+                  </div>
+                  <SetupIcon name="hardware" />
+                </div>
+                <div className="setup-hardware-summary">
+                  <span className="setup-live-dot" />
+                  <span>
+                    {resources
+                      ? `${formatSize(resources.ramTotalMb, appLanguage)} RAM`
+                      : L
+                        ? "Определяем ресурсы…"
+                        : "Detecting hardware…"}
+                  </span>
+                  <span className="setup-summary-divider" />
+                  <span>
+                    {availableGpus.length
+                      ? `${availableGpus.length} GPU`
+                      : L
+                        ? "Процессор"
+                        : "CPU"}
+                  </span>
+                </div>
+                <div className="setup-form-row setup-hardware-fields">
+                  <label className="setup-field">
+                    <span>{L ? "Вычисления" : "Compute device"}</span>
+                    <div className="setup-select-wrap">
+                      <select
+                        value={
+                          selectedGpuMode === "split"
+                            ? "split"
+                            : String(selectedGpuIndex)
+                        }
+                        disabled={!availableGpus.length}
+                        onChange={async (e) => {
+                          const split = e.target.value === "split";
+                          const index = split
+                            ? selectedGpuIndex
+                            : Number(e.target.value);
+                          setSelectedGpuMode(split ? "split" : "single");
+                          setSelectedGpuIndex(index);
+                          await refreshVariantsForGpu(
+                            split ? "split" : "single",
+                            index,
+                          );
+                        }}
+                      >
+                        {availableGpus.length ? (
+                          availableGpus.map((g) => (
+                            <option key={g.index} value={g.index}>
+                              GPU {g.index} ·{" "}
+                              {g.name.replace("NVIDIA GeForce ", "")} ·{" "}
+                              {formatSize(g.vramTotalMb, appLanguage)}
+                            </option>
+                          ))
+                        ) : (
+                          <option value={selectedGpuIndex}>
+                            {L ? "Процессор · CPU" : "Processor · CPU"}
+                          </option>
+                        )}
+                        {hasMultipleGpus && (
+                          <option value="split">
+                            {L
+                              ? "Все видеокарты · больше памяти"
+                              : "All GPUs · more memory"}
+                          </option>
+                        )}
+                      </select>
+                      <SetupIcon name="chevron" />
+                    </div>
+                  </label>
+                  <label className="setup-field">
+                    <span>{L ? "Окно контекста" : "Context window"}</span>
+                    <div className="setup-select-wrap">
+                      <select
+                        value={selectedCtx}
+                        onChange={(e) =>
+                          handleSelectCtx(Number(e.target.value))
+                        }
+                      >
+                        {availableCtxOptions.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {formatCtx(o.value)} ·{" "}
+                            {o.value.toLocaleString(
+                              appLanguage === "ru" ? "ru-RU" : "en-US",
+                            )}{" "}
+                            {L ? "токенов" : "tokens"}
+                          </option>
+                        ))}
+                      </select>
+                      <SetupIcon name="chevron" />
+                    </div>
+                  </label>
+                </div>
+                <p className="setup-hint">
+                  {selectedGpuMode === "split"
+                    ? L
+                      ? "Несколько GPU дают больше памяти. Скорость генерации не обязательно будет выше."
+                      : "Multiple GPUs provide more memory. Generation may not be faster."
+                    : selectedGpu
+                      ? L
+                        ? `На выбранной GPU свободно ${formatSize(selectedGpu.vramFreeMb, appLanguage)}. Большой контекст требует больше памяти и времени.`
+                        : `${formatSize(selectedGpu.vramFreeMb, appLanguage)} free on the selected GPU. Larger contexts need more memory and time.`
+                      : L
+                        ? "Модель будет работать в RAM на процессоре. Генерация может занять больше времени."
+                        : "The model will run in system RAM on the CPU. Generation may take longer."}
+                </p>
+              </section>
+              <section className="setup-panel setup-search-panel">
+                <span className="setup-search-icon">
+                  <SetupIcon name="globe" />
+                </span>
+                <div>
+                  <h2>{L ? "Поиск в интернете" : "Web search"}</h2>
+                  <p>
+                    {L
+                      ? "Дополните научный поиск веб-источниками. Для локального SearXNG нужен Docker."
+                      : "Add web sources to academic search. Local SearXNG requires Docker."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={useSearxngSearch}
+                  aria-label={L ? "Поиск в интернете" : "Web search"}
+                  className="setup-toggle"
+                  onClick={() => setUseSearxngSearch((v) => !v)}
+                >
+                  <span />
+                </button>
+              </section>
+            </fieldset>
+            <p className="setup-local-note">
+              <SetupIcon name="hardware" />
+              {L
+                ? "Модель работает локально. Движок и файлы скачиваются только при необходимости."
+                : "Your model runs locally. The engine and weights are downloaded only when needed."}
+            </p>
+          </div>
+          <aside className="setup-side">
+            <SetupBackendUpdate
+              language={appLanguage}
+              quant={selectedQuant}
+              disabled={isRunning || phase === "done"}
+              installedReady={status?.llamaReady}
+              onBusy={(busy) => {
+                setBackendBusy(busy);
+                if (busy) setStartTime(Date.now());
+              }}
+              onTag={setBackendTag}
+              onUpdated={() => {
+                setError(null);
+                setPhase("idle");
+              }}
+            />
+            <section className="setup-panel setup-launch-panel">
+              <div className="setup-readiness-heading">
+                <h2>{stageLabel}</h2>
+                {isRunning && <span className="setup-spinner" />}
+                {phase === "done" && (
+                  <span className="setup-ready-check">
+                    <SetupIcon name="check" />
+                  </span>
                 )}
               </div>
-
-              {/* Launch button */}
-              <button
-                onClick={handleStart}
-                className="flex-1 py-4 rounded-xl font-semibold text-base bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white shadow-lg shadow-blue-500/20 hover:shadow-blue-500/30 transition-all cursor-pointer active:scale-[0.98]"
-              >
-                {'\u{1F680}'} {L ? 'Запустить' : 'Launch'}
-              </button>
-            </div>
-            <label className="mt-4 flex items-start gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 cursor-pointer hover:border-zinc-700 transition-colors">
-              <input
-                type="checkbox"
-                checked={useSearxngSearch}
-                onChange={(e) => setUseSearxngSearch(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-zinc-700 bg-zinc-900 text-blue-500 accent-blue-500"
-              />
-              <div>
-                <div className="text-sm font-medium text-zinc-200">{L ? 'Использовать web search через SearXNG' : 'Use web search via SearXNG'}</div>
-                <div className="text-[11px] text-zinc-500 mt-1">
-                  {L ? 'Если включено, агент получит `search_web`. Для первого запуска будет использоваться локальный managed `SearXNG`, а если у тебя уже сохранен свой URL, он останется использоваться.' : 'When enabled, the agent gets `search_web`. On first launch a local managed `SearXNG` is used; if you already have a saved URL, it will continue to be used.'}
-                </div>
+              <div className="setup-readiness">
+                {readiness.map((s, i) => (
+                  <div
+                    className={`setup-ready-row ${currentStep === i ? "is-active" : ""}`}
+                    key={s.title}
+                  >
+                    <span
+                      className={`setup-step-icon ${s.ready ? "is-ready" : ""}`}
+                    >
+                      {s.ready ? (
+                        <SetupIcon name="check" />
+                      ) : (
+                        <SetupIcon name={s.icon} />
+                      )}
+                    </span>
+                    <div>
+                      <strong>{s.title}</strong>
+                      <span>{s.detail}</span>
+                    </div>
+                    {currentStep === i && <span className="setup-live-dot" />}
+                  </div>
+                ))}
               </div>
-            </label>
-            <button
-              onClick={onComplete}
-              className="w-full mt-3 py-2.5 text-sm text-zinc-500 hover:text-zinc-300 transition-colors cursor-pointer"
-            >
-              {L ? 'Пропустить (если всё уже настроено)' : 'Skip (if already configured)'}
-            </button>
-          </div>
-        )}
-
-        {phase === 'done' && (
-          <button
-            onClick={onComplete}
-            className="w-full py-4 rounded-xl font-semibold text-base bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white shadow-lg shadow-emerald-500/20 transition-all cursor-pointer active:scale-[0.98]"
-          >
-            {'\u2728'} {L ? 'Начать работу' : 'Get started'}
-          </button>
-        )}
-
-        {phase === 'error' && (
-          <div className="flex gap-3">
-            <button
-              onClick={handleStart}
-              className="flex-1 py-3 rounded-xl font-semibold text-sm bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
-            >
-              {'\u{1F504}'} {L ? 'Попробовать снова' : 'Try again'}
-            </button>
-            <button
-              onClick={onComplete}
-              className="flex-1 py-3 rounded-xl font-semibold text-sm bg-zinc-800 border border-zinc-700 hover:border-zinc-500 text-zinc-300 transition-colors cursor-pointer"
-            >
-              {L ? 'Пропустить' : 'Skip'}
-            </button>
-          </div>
-        )}
-
-        {isRunning && (
-          <div className="text-center text-xs text-zinc-600 mt-4">
-            {L ? 'Не закрывай окно.' : "Don't close this window."} {elapsedStr && (L ? `Прошло: ${elapsedStr}` : `Elapsed: ${elapsedStr}`)}
-          </div>
-        )}
+              {phase === "downloading" && downloadProgress && (
+                <div
+                  className="setup-progress"
+                  aria-label={L ? "Загрузка модели" : "Model download"}
+                >
+                  <div>
+                    <span>
+                      {formatSize(downloadProgress.downloadedMb, appLanguage)} /{" "}
+                      {formatSize(downloadProgress.totalMb, appLanguage)}
+                    </span>
+                    <strong>{Math.round(downloadProgress.percent)}%</strong>
+                  </div>
+                  <progress
+                    max={100}
+                    value={Math.max(0, Math.min(100, downloadProgress.percent))}
+                  />
+                </div>
+              )}
+              {error && (
+                <div role="alert" className="setup-error">
+                  <strong>
+                    {L
+                      ? "Не удалось завершить запуск"
+                      : "Setup needs attention"}
+                  </strong>
+                  <p>{error}</p>
+                </div>
+              )}
+              <button
+                type="button"
+                className="setup-launch"
+                disabled={isRunning || backendRequired || !selected}
+                onClick={phase === "done" ? onComplete : handleStart}
+              >
+                {isRunning ? (
+                  <>
+                    <span className="setup-spinner" />
+                    {backendBusy
+                      ? L
+                        ? "Обновляем движок…"
+                        : "Updating engine…"
+                      : L
+                        ? "Подготавливаем…"
+                        : "Preparing…"}
+                  </>
+                ) : (
+                  <>
+                    {phase === "done"
+                      ? L
+                        ? "Перейти к задачам"
+                        : "Open workspace"
+                      : phase === "error"
+                        ? L
+                          ? "Повторить запуск"
+                          : "Try again"
+                        : L
+                          ? "Запустить агента"
+                          : "Launch agent"}
+                    <SetupIcon name="arrow" />
+                  </>
+                )}
+              </button>
+              <p
+                className={`setup-action-hint ${backendRequired ? "needs-action" : ""}`}
+              >
+                {backendRequired
+                  ? L
+                    ? "Сначала обновите движок кнопкой выше."
+                    : "Update the engine above to continue."
+                  : phase === "done"
+                    ? L
+                      ? "Модель загружена. Можно начать первую задачу."
+                      : "Your model is ready for its first task."
+                    : isRunning
+                      ? L
+                        ? "Не закрывайте приложение."
+                        : "Keep the app open."
+                      : L
+                        ? "Скачанные модели не загружаются повторно."
+                        : "Existing model files will not be downloaded again."}
+                {isRunning && elapsedStr ? ` · ${elapsedStr}` : ""}
+              </p>
+              {phase !== "done" && (
+                <button
+                  type="button"
+                  className="setup-skip"
+                  disabled={isRunning}
+                  onClick={onComplete}
+                >
+                  {L
+                    ? "Открыть без запуска модели"
+                    : "Open without starting a model"}
+                </button>
+              )}
+            </section>
+            {logs.length > 0 && (
+              <details className="setup-logs" open={phase === "error"}>
+                <summary>
+                  {L ? "Журнал подготовки" : "Setup log"}
+                  <span>{logs.length}</span>
+                </summary>
+                <div ref={logRef}>
+                  {logs.map((line, i) => (
+                    <p key={i}>{line}</p>
+                  ))}
+                </div>
+              </details>
+            )}
+          </aside>
+        </div>
       </div>
     </div>
-  )
+  );
+}
+
+function SetupIcon({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    spark: "M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3Z",
+    chip: "M8 3v3m8-3v3M8 18v3m8-3v3M3 8h3m-3 8h3m12-8h3m-3 8h3M7 6h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 4h4v4h-4Z",
+    hardware: "M4 5h16v12H4V5Zm4 16h8m-4-4v4",
+    globe:
+      "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c4 4 4 14 0 18-4-4-4-14 0-18Z",
+    download: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+    check: "m5 12 4 4L19 6",
+    arrow: "M4 12h16m-6-6 6 6-6 6",
+    chevron: "m6 9 6 6 6-6",
+  };
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={paths[name] ?? paths.chip} />
+    </svg>
+  );
 }

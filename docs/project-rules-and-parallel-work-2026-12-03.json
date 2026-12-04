@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-03",
+  "tests": {
+    "passed": 442,
+    "skipped": 3,
+    "newCases": 28,
+    "node20Passed": 98,
+    "nodeVersion": "20.19.1",
+    "productionBuild": "passed",
+    "headlessBuild": "passed",
+    "diffCheck": "passed"
+  },
+  "coverage": [
+    "Production file-tool CRUD and native filename glob search in a real temporary workspace",
+    "Real command execution and failed-command repair through AgentEngine",
+    "Project instruction reload, alias name and project isolation",
+    "Mandatory project gates independent from model-owned task criteria",
+    "Deny and explicit approval enforcement at low-level tool dispatch",
+    "Two real production desktop workers with copied session IDs: cancel one at approval, approve and finish the other",
+    "React hook: background answers, history persistence, project switching and targeted cancellation",
+    "Editable malformed settings with strict execution-time rejection"
+  ],
+  "behavior": {
+    "maxDesktopProjects": 4,
+    "activeTasksPerDesktopProject": 1,
+    "inferenceServer": "shared; no extra inference slots or GPU launch changes",
+    "instructions": [
+      "root AGENTS.md",
+      "root AGENT.md fallback"
+    ],
+    "projectSettings": ".agent/project.json",
+    "gates": [
+      "file_exists",
+      "json_valid",
+      "text_contains",
+      "sha256"
+    ]
+  },
+  "limits": [
+    "No native Windows/macOS run in this session; CI matrix configured",
+    "No live verification of every external provider",
+    "No parallel real-GPU inference load test in this task",
+    "Root instructions only; nested files are not auto-loaded",
+    "Application policy is not an OS sandbox for approved arbitrary commands",
+    "Content regex search requires rg on PATH",
+    "Screenshot is the production renderer with mock IPC, not native packaged Electron e2e"
+  ],
+  "logs": ".research/engine-validation/2026-12-03/project-rules-and-parallel-work",
+  "screenshot": "docs/assets/project-rules-2026-12-03.png",
+  "sourceSha256": {
+    "electron/project-contract.ts": "927913bc6c520b026cbdf2b9ef706c7d9845a047a56a93482fd9bc9d936cd817",
+    "electron/project-tool-policy.ts": "5c8dcfb1acd2f85130c5d4578568797a583b2906e9fac7cf169309a5b3794bb1",
+    "electron/project-runs.ts": "c3ecd0b7d36e6dc8ec39448f157495cdba12ed96ba25eab2bf6c994682ef7f5d",
+    "electron/desktop-agent-worker.ts": "a903622a7076d07208a4ce87b6356a36245a1f705cd32197a0139482a98ff04c",
+    "electron/file-search.ts": "e72ac4a1a6f8908d867872f4ad7e7e6861bd1c1558e15492d9aa22e1496b160b",
+    "electron/agent.ts": "220574187423cd3c71099cf2822ae6854efbe98c7adefd6ff85ecfefa1baa9f0",
+    "electron/tools.ts": "3914e9e9b9794380aede0381c114d2f8b7093e6e7b0ee0a2c58a3a107408832c",
+    "electron/main.ts": "f90f34c0fb55eceb22273abea0c79db64f966ddeb7b3e6077ce241a8a31d6056",
+    "electron/preload.ts": "b43d1384f38bb0cddf042e6f1d4221c85f7c58ac917a35fc4101a9de5afc9c49",
+    "electron/task-state.ts": "149ecebecdb6d5303bbf0460d925052228400d1c18654c28e9688070b383f0ba",
+    "electron/types.ts": "609f0a55bd5a197b6051479c7a816600b40253aed768a790e52ff681e5af340f",
+    "src/hooks/useAgent.ts": "325f8180a74ee24d3c3b9679103bbd5412828b44095313cbbb52c00b3f1cbfd0",
+    "src/hooks/useAgentTask.ts": "cfee4f882118325ab551cf3b3fe7724dbadffa05d741fef782fe6c1b7d2b6f73",
+    "src/hooks/useRunActivity.ts": "09b4ecdaa786247c70725f989a63d8d225585b01df42de81fe50454eb5b54c3f",
+    "src/utils/agent-chat-state.ts": "c5d72738a28c260918ba5b8c6e7fc131af6cd175bc939d88980c0998ab601fff",
+    "src/components/ProjectSettings.tsx": "0cdad4defedeea17bfb993a40dfa78f3041e6f17cb1943e92a6e63d91650145f",
+    "src/components/TaskDashboard.tsx": "2b448ebf3823d2f98ec233becbdf38a307b20aab73452fcad6cda3a6844eac67",
+    "src/components/SessionTabs.tsx": "6b156db45935dc7e7ff421560030dfec3b51c65c24c95d2c429df31b2a0e2196",
+    "src/App.tsx": "de44fe03bc813620b904b18e8f5db8ea79b9c5403cbb229ac6639bd87c4ac806",
+    "src/env.d.ts": "482de5256a0e1edbf91342ed4fed41a8e060bf92364ca03468144990a0ea47f0",
+    "package.json": "49ee38b5e557c9fc3f35be6fcd198b69e2ccd941adea0fe6c923841c72c1a95e",
+    "tests/project-contract.test.ts": "941ed86a04eee2e2453729def147e0ed9ffe3e229d2b923531ba21a36b755fd5",
+    "tests/agent-chat-state.test.ts": "b17e339b04d72fc72cca4f3c613aa74d53b9bce4a7ab88e7226de2bcdff1c792",
+    "tests/desktop-project-workers.test.ts": "def7751f7bb9ff2fce45f86647cb8cdcf73adc777d76e444eeece41bfbe8bf03",
+    "tests/multi-project-ui.test.ts": "0ea0163e47cfec810ab47c0e9db29017c0baddf02d5d3a4e88c16ad2433ffc42",
+    "tests/file-search.test.ts": "51e3a553e952f76211a30b3f7a1628b04440fd3c2e1db9af01bb2f93cdd86cbe",
+    "tests/agent-runtime.test.ts": "88bbf67338f5afe472986eea73adbc25ecdb8b64c4f5a5058e9e0bd450e1da09"
+  }
+}

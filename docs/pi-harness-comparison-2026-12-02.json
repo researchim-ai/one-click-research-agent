@@ -1,0 +1,173 @@
+{
+  "date": "2026-12-02",
+  "upstream": "https://github.com/earendil-works/pi",
+  "sourceCommit": "fad055892ebb07742d01380b2745814d620c429e",
+  "sourcePackageVersion": "1.7.0",
+  "latestRelease": {
+    "tag_name": "v1.7.0",
+    "html_url": "https://github.com/earendil-works/pi/releases/tag/v1.7.0",
+    "published_at": "2026-11-27T17:01:43Z",
+    "prerelease": false
+  },
+  "method": [
+    "pinned source and documentation review",
+    "our builtin tool declaration measurement",
+    "execution of isolated Pi schema validator"
+  ],
+  "notPerformed": [
+    "full Pi CLI run",
+    "full Pi tests",
+    "head-to-head research quality or speed benchmark",
+    "production engine migration"
+  ],
+  "runtimeCompatibility": {
+    "piMinimumNode": "22.19.0",
+    "shellNode": "22.14.0",
+    "electronNode": "20.19.1",
+    "dropInSupported": false
+  },
+  "ourCatalog": {
+    "all": {
+      "tools": 64,
+      "jsonBytes": 36764
+    },
+    "webEnabled": {
+      "tools": 64,
+      "jsonBytes": 36764
+    },
+    "webDisabled": {
+      "tools": 63,
+      "jsonBytes": 35889
+    },
+    "note": "Raw builtin declarations, no custom tools; actual small-context compaction and search-policy filtering may reduce request size. No token count or latency estimate."
+  },
+  "validatorProbe": {
+    "sourceCommit": "fad055892ebb07742d01380b2745814d620c429e",
+    "runtime": "v22.14.0",
+    "scope": "Executed only bundled pure schema/argument validator from source. Pi full runtime requires Node >=22.19; no Pi CLI, provider, GPU or agent quality benchmark ran.",
+    "results": [
+      {
+        "name": "numeric-string-coercion",
+        "status": "accepted",
+        "value": {
+          "limit": 5,
+          "mode": "read"
+        }
+      },
+      {
+        "name": "out-of-range",
+        "status": "rejected",
+        "error": "Validation failed for tool \"fixture\":\n  - limit: expected <= 10\n\nReceived arguments:\n{\n  \"limit\": 99,\n  \"mode\": \"read\"\n}"
+      },
+      {
+        "name": "missing-required",
+        "status": "rejected",
+        "error": "Validation failed for tool \"fixture\":\n  - mode: missing\n\nReceived arguments:\n{\n  \"limit\": 5\n}"
+      },
+      {
+        "name": "unknown-enum",
+        "status": "rejected",
+        "error": "Validation failed for tool \"fixture\":\n  - mode: expected one of [\"read\",\"write\"]\n\nReceived arguments:\n{\n  \"limit\": 5,\n  \"mode\": \"destroy\"\n}"
+      },
+      {
+        "name": "unexpected-field",
+        "status": "rejected",
+        "error": "Validation failed for tool \"fixture\":\n  - extra: unknown field\n\nReceived arguments:\n{\n  \"limit\": 5,\n  \"mode\": \"read\",\n  \"extra\": true\n}"
+      }
+    ]
+  },
+  "findings": [
+    {
+      "priority": "P0",
+      "area": "Изоляция",
+      "piAdvantage": "Состояние и lifecycle на экземпляр Agent",
+      "ourState": "У нас активное состояние в module globals; headless есть",
+      "adoption": "AgentRun с явными dependencies",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/agent/src/agent.ts"
+    },
+    {
+      "priority": "P0",
+      "area": "Контракты инструментов",
+      "piAdvantage": "Schema validation, hooks, structured results",
+      "ourState": "Общая проверка преимущественно JSON syntax; ошибки строками",
+      "adoption": "ToolRegistry и единый ToolResult",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/agent/src/agent-loop.ts"
+    },
+    {
+      "priority": "P0",
+      "area": "Восстановление",
+      "piAdvantage": "Durable tasks, atomic commits, replay policy",
+      "ourState": "Resume есть, но production session JSON переписывается без транзакции",
+      "adoption": "Журнал переходов + idempotency + fault tests",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/durable/README.md"
+    },
+    {
+      "priority": "P1",
+      "area": "Steering",
+      "piAdvantage": "Очереди уточнений и следующих заданий",
+      "ourState": "Активный запуск требует ждать или остановить",
+      "adoption": "Очереди с сохранением и пересчётом gates",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/agent/src/agent.ts"
+    },
+    {
+      "priority": "P1",
+      "area": "Активные инструменты",
+      "piAdvantage": "Loadouts, deferred tools, extensions/MCP",
+      "ourState": "64 исходных builtin schemas, до compaction/filtering",
+      "adoption": "Набор по фазам и discovery",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/coding-agent/docs/extensions.md"
+    },
+    {
+      "priority": "P1",
+      "area": "Параллельное I/O",
+      "piAdvantage": "Явные execution modes и cancel",
+      "ourState": "Планирование связано с research loop",
+      "adoption": "Bounded I/O; LLM очередь отдельно",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/agent/src/agent-loop.ts"
+    },
+    {
+      "priority": "P1",
+      "area": "Контекст",
+      "piAdvantage": "Session tree, compaction metadata, transcript отдельно",
+      "ourState": "Бюджеты и disk artifacts есть; projection связана с циклом",
+      "adoption": "Context provider, сохранить evidence IDs",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/coding-agent/docs/compaction.md"
+    },
+    {
+      "priority": "P1",
+      "area": "SDK/RPC",
+      "piAdvantage": "Один core для CLI и интеграций",
+      "ourState": "Headless проверен, отдельный bridge",
+      "adoption": "Версионированный engine API",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/coding-agent/docs/sdk.md"
+    },
+    {
+      "priority": "P1",
+      "area": "Модели",
+      "piAdvantage": "Provider abstraction и нормализация протокола",
+      "ourState": "Qwen transport глубоко в runtime",
+      "adoption": "Provider capabilities и адаптеры",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/ai/README.md"
+    },
+    {
+      "priority": "P1",
+      "area": "Evals и telemetry",
+      "piAdvantage": "Парные behavioral evals, tracing contracts",
+      "ourState": "Есть unit/headless/GPU tests; нужен независимый research cohort",
+      "adoption": "Общий A/B протокол с полными failures",
+      "source": "https://github.com/earendil-works/pi/blob/fad055892ebb07742d01380b2745814d620c429e/packages/evals/README.md"
+    }
+  ],
+  "limits": [
+    "Pi Durable is experimental and separate from ordinary agent-core",
+    "No universal exactly-once side effects guarantee",
+    "No claim that Pi increases GPU speed, memory or model quality",
+    "Tool JSON bytes are not tokens or latency",
+    "Pi project trust is not an OS security boundary"
+  ],
+  "ourSourceHashes": {
+    "electron/agent.ts": "1c61bdab282ad609015f318cb4a22efae6779ad726791a42070b731e7960b6ef",
+    "electron/tools.ts": "a2734f4abea3664c01ab87fb1db92b555bb242ed8ea4aa2db9ed35c2bd249d0d",
+    "electron/main.ts": "2d2814bbe5721bd487eaa6deb68478581df1bcbfc4411a620488f3a99848f194"
+  }
+}

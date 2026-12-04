@@ -77,6 +77,10 @@ describe('extractJsonObject', () => {
 })
 
 describe('sanitizeResearchPatch', () => {
+  it('enforces domain bounds without relying on the renderer to fix model output', () => {
+    const result = parseInferredResearchPatch('{"patch":{"maxSources":250,"minSelectedSources":100,"minFullTextReads":100,"evidencePerSection":99}}')
+    expect(result.patch).toEqual({ maxSources: 200, minSelectedSources: 100, minFullTextReads: 100, evidencePerSection: 20 })
+  })
   it('keeps only whitelisted, well-typed keys', () => {
     const out = sanitizeResearchPatch({
       topic: '  RL  ',

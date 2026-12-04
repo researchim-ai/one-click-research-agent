@@ -1,0 +1,119 @@
+[
+  {
+    "name": "DFlash 2",
+    "priority": "Первый внешний drafter",
+    "status": "Есть checkpoint для 27B и GGUF; добавлена опция",
+    "kind": "Decode",
+    "detail": "Параллельный block draft с selector; для нашего checkpoint до 7 предложений. Нужен отдельный совместимый draft и проверяющая основная модель.",
+    "source": "https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2-GGUF",
+    "limit": "CLI gate требует явный draft-dflash2; b10061 с общим draft-dflash не считается автоматически проверенным. GPU-инференс не выполнен."
+  },
+  {
+    "name": "MTP",
+    "priority": "Базовый кандидат",
+    "status": "Опция уже была добавлена; b10061 распознаёт CLI",
+    "kind": "Decode",
+    "detail": "Использует MTP-head основной модели. Сравнивать длины 1/2/3/4; отсутствие внешнего drafter не означает нулевой расход памяти.",
+    "source": "https://unsloth.ai/docs/models/mtp",
+    "limit": "Нужны соответствующие MTP-веса и подтверждение фактического запуска в логах."
+  },
+  {
+    "name": "N-gram / lookup",
+    "priority": "Дешёвый кандидат для цитирования и повторений",
+    "status": "Добавлен bounded ngram-mod; CLI распознают b9075/b10061",
+    "kind": "Decode",
+    "detail": "Draft из истории, без отдельных весов. В приложении 1..8 предложений. Для независимого нового текста выигрыш может исчезнуть.",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/master/docs/speculative.md",
+    "limit": "Результаты повторения одного prompt нельзя выдавать за скорость полноценного исследования."
+  },
+  {
+    "name": "DSpark",
+    "priority": "Следующий A/B кандидат",
+    "status": "Есть Qwen3.8-27B draft; не интегрирован в приложение",
+    "kind": "Decode",
+    "detail": "Block drafter с Markov correction head. Карточка описывает 1.86B BF16 drafter и проверки FP8/NVFP4 targets.",
+    "source": "https://huggingface.co/RadixArk/Qwen3.8-27B-DSpark",
+    "limit": "Расход памяти и acceptance измерять отдельно. NVFP4/FP8 результаты на H200/GB300 нельзя переносить на 3090."
+  },
+  {
+    "name": "EAGLE-3 / отдельная малая модель",
+    "priority": "Только при подходящем checkpoint",
+    "status": "Драйверы есть; точный checkpoint для этой конфигурации не подтверждён",
+    "kind": "Decode",
+    "detail": "EAGLE-3 использует target features; draft-simple — отдельную autoregressive модель. Они не взаимозаменяемы с MTP или DFlash weights.",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/master/docs/speculative.md",
+    "limit": "Наличие флага не доказывает совместимость токенизатора, архитектуры, feature taps и весов."
+  },
+  {
+    "name": "EAGLE-4",
+    "priority": "Отдельный исследовательский backend",
+    "status": "Есть официальный Qwen3.8-27B draft и harness",
+    "kind": "Decode",
+    "detail": "Адаптирует draft tree к измеренным затратам hardware/batch/workload. Публичный быстрый старт ориентирован на B300.",
+    "source": "https://github.com/eagle-hq/EAGLE-4",
+    "limit": "Не является флагом нашего llama.cpp. Проверенные авторами GPU отличаются от 3090; source-available лицензия отличается от Apache-2.0 проекта."
+  },
+  {
+    "name": "LiLiCorr",
+    "priority": "Наблюдать",
+    "status": "Драйвер найден в текущем upstream llama.cpp",
+    "kind": "Decode",
+    "detail": "DFlash backbone с отдельным candidate scorer. В проверенных первоисточниках готовый checkpoint именно Qwen3.8-27B не подтверждён.",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/master/common/speculative.cpp",
+    "limit": "Нельзя включить на DFlash2-файле произвольной заменой имени метода."
+  },
+  {
+    "name": "Wavefront",
+    "priority": "Свежая работа, повторить отдельно",
+    "status": "Статья 23 ноября; есть результаты Qwen3.8-27B",
+    "kind": "Decode",
+    "detail": "Low-rank base и несколько параллельных refinement passes. Авторы сообщают средний выигрыш 7.6% над DFlash2 на своих задачах.",
+    "source": "https://arxiv.org/abs/2611.31638",
+    "limit": "Готовый совместимый GGUF/production backend для нашего приложения в этой проверке не подтверждён."
+  },
+  {
+    "name": "DMTP",
+    "priority": "Свежая работа, наблюдать",
+    "status": "Статья 27 ноября, обновление 30 ноября",
+    "kind": "Decode",
+    "detail": "Первый draft-токен даёт MTP, остальную часть блока — DFlash. Это кооперативный алгоритм, а не включение двух независимых flags.",
+    "source": "https://arxiv.org/abs/2611.37561",
+    "limit": "Abstract перечисляет Qwen3.6-27B/35B-A3B и Qwen3.8-Next-120B; точный Qwen3.8-27B этим не подтверждён."
+  },
+  {
+    "name": "XPress",
+    "priority": "Исследовательское сравнение",
+    "status": "Есть публикация с parallel refinement",
+    "kind": "Decode",
+    "detail": "Добавляет causal refiner к diffusion drafter. В исходной публикации основные результаты даны для Qwen3-8B.",
+    "source": "https://arxiv.org/abs/2608.02438",
+    "limit": "Выводы по 8B не являются готовым режимом для нашего 27B."
+  },
+  {
+    "name": "GDN replay вместо rollback",
+    "priority": "Высокий: память для speculation",
+    "status": "PR #31669 merged 23 ноября",
+    "kind": "Память",
+    "detail": "Меняет хранение recurrent state при speculative verification. Авторы для 27B Q8_0 и 15 состояний показывают 2394→203.9 MiB на sequence.",
+    "source": "https://github.com/ggml-org/llama.cpp/pull/31669",
+    "limit": "Это не сжатие всех весов или KV. Эффект проверялся на RTX PRO 6000; результат на 3090 требует измерения."
+  },
+  {
+    "name": "CUDA few-row MMQ / MMVF",
+    "priority": "Высокий: проверка нескольких токенов",
+    "status": "Изменения перечислены в releases ggml",
+    "kind": "Kernels",
+    "detail": "Оптимизация малых матричных batch полезна для verify-width в speculative decoding. В release notes упомянуты #31533/#31959.",
+    "source": "https://github.com/ggml-org/ggml/releases",
+    "limit": "Проверить наличие в точной версии llama.cpp, CUDA backend и квантов; универсальный множитель ускорения не установлен."
+  },
+  {
+    "name": "TurboQuant и агрессивное KV-сжатие",
+    "priority": "Отдельный эксперимент для контекста",
+    "status": "Есть метод и экспериментальные llama.cpp реализации",
+    "kind": "Память",
+    "detail": "Снижает память attention cache. Квантуется другая часть модели, чем weight quantization; не заменяет ускорение draft/verify.",
+    "source": "https://research.google/blog/turboquant-redefining-ai-efficiency-with-extreme-compression/",
+    "limit": "Не включать на основании одного названия: нужны backend support, kernels, long-context recall и numerical-quality eval. В наш launcher не добавлено."
+  }
+]

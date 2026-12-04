@@ -6,7 +6,7 @@
 
 import { parentPort } from 'worker_threads'
 import fs from 'fs'
-import { cancelAgent, runAgent, type AgentBridge, type Session } from './agent'
+import { cancelAgent, AgentEngine, type AgentBridge, type Session } from './agent'
 import type { AgentEvent } from './types'
 import type { AppConfig } from './config'
 
@@ -14,6 +14,8 @@ if (!parentPort) throw new Error('agent-worker must run as worker thread')
 
 let workerCancelRequested = false
 let workerCtxSize = 32768
+let activeEngine: AgentEngine | null = null
+let activeTarget: { workspace: string; sessionId: string } | null = null
 const pendingApprovals = new Map<string, (approved: boolean) => void>()
 const pendingQueryCtx = new Map<string, () => void>()
 
@@ -29,6 +31,7 @@ function createWorkerBridge(payload: {
   workerCtxSize = payload.ctxSize
 
   return {
+    onCommandProcess(event) { parentPort!.postMessage({ type: 'command-process', ...event }) },
     emit(event: AgentEvent) {
       parentPort!.postMessage({ type: 'emit', event })
     },
@@ -75,6 +78,16 @@ function createWorkerBridge(payload: {
 }
 
 parentPort.on('message', async (msg: any) => {
+  if (msg.type === 'enqueue' || msg.type === 'remove-queued') {
+    try {
+      if (!activeEngine) throw new Error('Agent is not accepting queued messages')
+      if (!activeTarget || msg.workspace !== activeTarget.workspace || msg.sessionId !== activeTarget.sessionId) throw new Error('Queued message targets another conversation')
+      if (msg.type === 'enqueue') activeEngine.enqueue(msg.text, msg.mode, msg.id)
+      else activeEngine.removeQueued(msg.id)
+      parentPort!.postMessage({ type: 'queue-ack', requestId: msg.requestId })
+    } catch (error: any) { parentPort!.postMessage({ type: 'queue-ack', requestId: msg.requestId, error: error.message }) }
+    return
+  }
   if (msg.type === 'approval-result') {
     const resolve = pendingApprovals.get(msg.approvalId)
     if (resolve) {
@@ -85,6 +98,8 @@ parentPort.on('message', async (msg: any) => {
   }
   if (msg.type === 'cancel') {
     workerCancelRequested = true
+    for (const resolve of pendingApprovals.values()) resolve(false)
+    pendingApprovals.clear()
     // Abort the currently pending fetch/stream immediately. Merely flipping the
     // bridge flag is insufficient while runAgent is blocked awaiting network I/O.
     cancelAgent()
@@ -125,11 +140,13 @@ parentPort.on('message', async (msg: any) => {
       session = payloadSession
     }
     const bridge = createWorkerBridge({ message, workspace, config, session, apiUrl, ctxSize })
+    activeEngine = new AgentEngine(bridge)
+    activeTarget = { workspace, sessionId: session.id }
     try {
-      const result = await runAgent(message, workspace, bridge)
+      const result = await activeEngine.run(message, workspace)
       parentPort!.postMessage({ type: 'done', result, session: bridge.getSession() })
     } catch (err: any) {
       parentPort!.postMessage({ type: 'done', result: `Error: ${err?.message ?? err}`, session: bridge.getSession(), error: true })
-    }
+    } finally { activeEngine = null; activeTarget = null }
   }
 })

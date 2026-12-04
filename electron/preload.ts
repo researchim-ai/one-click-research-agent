@@ -34,10 +34,13 @@ contextBridge.exposeInMainWorld('api', {
   updateLlama: (): Promise<{ previousTag: string | null; tag: string | null; updated: boolean; restarted: boolean; wasRunning: boolean }> => ipcRenderer.invoke('update-llama'),
   startServer: (): Promise<void> => ipcRenderer.invoke('start-server'),
   stopServer: (): Promise<void> => ipcRenderer.invoke('stop-server'),
-  sendMessage: (msg: string, workspace: string): Promise<string> =>
-    ipcRenderer.invoke('send-message', msg, workspace),
+  sendMessage: (msg: string, workspace: string, sessionId?: string, requestId?: string): Promise<string> =>
+    ipcRenderer.invoke('send-message', msg, workspace, sessionId, requestId),
+  getProjectSettings: (workspace: string) => ipcRenderer.invoke('get-project-settings', workspace),
+  saveProjectSettings: (workspace: string, instructions: string, settings: string) => ipcRenderer.invoke('save-project-settings', workspace, instructions, settings),
   resetAgent: (workspace: string): Promise<void> => ipcRenderer.invoke('reset-agent', workspace),
-  cancelAgent: (): Promise<void> => ipcRenderer.invoke('cancel-agent'),
+  cancelAgent: (workspace: string, sessionId: string): Promise<void> => ipcRenderer.invoke('cancel-agent', workspace, sessionId),
+  listAgentRuns: (): Promise<import('./types').DesktopRunSnapshot[]> => ipcRenderer.invoke('list-agent-runs'),
   setWorkspace: (ws: string): Promise<void> => ipcRenderer.invoke('set-workspace', ws),
   getRecentWorkspaces: (): Promise<string[]> => ipcRenderer.invoke('get-recent-workspaces'),
   pickDirectory: (): Promise<string | null> => ipcRenderer.invoke('pick-directory'),
@@ -51,6 +54,8 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('git-file-at-head', workspace, relativePath),
   readFileContent: (filePath: string): Promise<{ content: string; size: number; lines: number }> =>
     ipcRenderer.invoke('read-file-content', filePath),
+  prepareChatAttachments: (workspace: string, paths: string[]): Promise<import('./chat-attachments').ChatAttachmentResult[]> =>
+    ipcRenderer.invoke('prepare-chat-attachments', workspace, paths),
   readFileDataUrl: (filePath: string): Promise<{ dataUrl: string | null; size: number; mime: string; tooLarge: boolean }> =>
     ipcRenderer.invoke('read-file-data-url', filePath),
   openPath: (targetPath: string): Promise<string> =>
@@ -124,10 +129,15 @@ contextBridge.exposeInMainWorld('api', {
   winIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('win-is-maximized'),
 
   // Research features: sources / plan / artifacts / embeddings / knowledge index
-  getSessionSources: (sessionId: string): Promise<any[]> => ipcRenderer.invoke('get-session-sources', sessionId),
+  getSessionSources: (workspace: string, sessionId: string): Promise<import('./sources').Source[]> => ipcRenderer.invoke('get-session-sources', workspace, sessionId),
+  enqueueAgentInput: (workspace: string, sessionId: string, text: string, mode: 'steer' | 'followup', id: string): Promise<string> => ipcRenderer.invoke('enqueue-agent-input', workspace, sessionId, text, mode, id),
+  getAgentTask: (workspace: string, sessionId: string) => ipcRenderer.invoke('get-agent-task', workspace, sessionId),
+  getAgentRecovery: (workspace: string, sessionId: string) => ipcRenderer.invoke('get-agent-recovery', workspace, sessionId),
+  resolveAgentAction: (workspace: string, sessionId: string, id: string, status: 'completed' | 'not_executed', explanation: string): Promise<void> => ipcRenderer.invoke('resolve-agent-action', workspace, sessionId, id, status, explanation),
+  removeAgentInput: (workspace: string, sessionId: string, id: string): Promise<void> => ipcRenderer.invoke('remove-agent-input', workspace, sessionId, id),
   getResearchPlan: (workspace: string): Promise<any> => ipcRenderer.invoke('get-research-plan', workspace),
   getResearchProfiles: (): Promise<any[]> => ipcRenderer.invoke('get-research-profiles'),
-  getResearchDashboard: (workspace: string): Promise<any> => ipcRenderer.invoke('get-research-dashboard', workspace),
+  getResearchDashboard: (workspace: string, outputDir?: string): Promise<any> => ipcRenderer.invoke('get-research-dashboard', workspace, outputDir),
   getRunGraph: (workspace: string, outputDir?: string): Promise<any> => ipcRenderer.invoke('get-run-graph', workspace, outputDir),
   inferResearchRequest: (payload: any): Promise<any> => ipcRenderer.invoke('infer-research-request', payload),
   setResearchSourceIncluded: (

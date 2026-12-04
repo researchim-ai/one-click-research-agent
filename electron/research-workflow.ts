@@ -129,11 +129,14 @@ export const STRUCTURAL_GATES = new Set([
  * coverage/quantity signal that is honest to downgrade into a documented limitation.
  */
 export const INTEGRITY_GATES = new Set([
+  'allowed_search_sources',
   'topical_precision',
   'claim_support',
   'evidence_to_corpus_linkage',
   'report_citation_coverage',
   'date_range_compliance',
+  'full_text_artifact_integrity',
+  'evidence_base_integrity',
 ])
 
 /**
@@ -235,6 +238,8 @@ function runIdFromDir(outputDir: string): string {
 
 export function repairToolsForGate(gate: string): string[] {
   switch (gate) {
+    case 'allowed_search_sources':
+      return ['reject_corpus_items', 'screen_corpus', 'build_corpus', 'search_openalex', 'search_arxiv', 'run_quality_gates']
     case 'report_citation_coverage':
       return ['repair_evidence_quotes', 'verify_claims', 'run_quality_gates']
     case 'full_text_coverage':
@@ -257,9 +262,13 @@ export function repairToolsForGate(gate: string): string[] {
     case 'recency':
       return ['build_corpus', 'screen_corpus', 'run_quality_gates']
     case 'evidence_coverage':
-    case 'claim_support':
+    case 'evidence_base_integrity':
     case 'evidence_to_corpus_linkage':
       return ['list_evidence', 'extract_evidence_batch', 'record_evidence', 'verify_claims', 'run_quality_gates']
+    case 'claim_support':
+      return ['list_evidence', 'repair_evidence_quotes', 'read_corpus_item', 'record_evidence', 'verify_claims', 'run_quality_gates']
+    case 'full_text_artifact_integrity':
+      return ['read_corpus_item', 'read_full_text_batch', 'full_text_status', 'run_quality_gates']
     case 'plan_section_coverage':
       return ['list_selected_corpus', 'assign_corpus_to_plan', 'extract_evidence_batch', 'record_evidence', 'verify_claims', 'run_quality_gates']
     case 'plan_progress':
@@ -306,14 +315,15 @@ export function allowedActionsForState(state: ResearchWorkflowState, failures: A
 
 export function inferResearchWorkflowState(workspace: string, outputDir: string): ResearchWorkflowState {
   const abs = resolveResearchDir(workspace, outputDir)
-  if (fs.existsSync(path.join(abs, 'report.md'))) return 'REPORT_READY'
+  const reportExists = fs.existsSync(path.join(abs, 'report.md'))
 
   // Only trust gate results that are newer than the current corpus/evidence. A stale
   // snapshot (gates run earlier at a smaller corpus) must not pin the run to
   // GATES_FAILED while the agent is still legitimately gathering/extracting.
   const gates = isQualityGateSnapshotFresh(workspace, outputDir) ? readQualityGateSnapshot(workspace, outputDir) : null
-  if (gates?.allPassed) return 'GATES_PASSED'
+  if (gates?.allPassed) return reportExists ? 'REPORT_READY' : 'GATES_PASSED'
   if (gates && gates.failed.length > 0) return gates.failed.every((r) => r.gate === 'final_report_structure') ? 'GATES_PASSED' : 'GATES_FAILED'
+  if (reportExists) return 'GATES_PENDING'
 
   const evidence = evidenceStats(workspace, outputDir)
   if (evidence.total > 0) return 'EVIDENCE'
@@ -339,9 +349,25 @@ export function readResearchRunSpec(workspace: string, outputDir: string): Resea
   }
 }
 
+/** Tools can also be called through CLI/SDK, outside the agent's after-tool hook.
+ * Reconcile a cached phase against authoritative artifacts at a model-turn boundary.
+ */
+export function refreshResearchRunSpec(workspace: string, outputDir: string): ResearchRunSpec {
+  const previous = readResearchRunSpec(workspace, outputDir)
+  const state = inferResearchWorkflowState(workspace, outputDir)
+  const failures = ['GATES_FAILED', 'GATES_PASSED', 'REPORT_READY'].includes(state)
+    ? repairActionsForGateResults(readQualityGateSnapshot(workspace, outputDir)?.failed ?? []) : []
+  if (previous?.state === state && JSON.stringify(previous.lastGateFailures ?? []) === JSON.stringify(failures)
+    && JSON.stringify(previous.allowedActions) === JSON.stringify(allowedActionsForState(state, failures))) return previous
+  return ensureResearchRunSpec(workspace, outputDir, { state, lastGateFailures: failures,
+    transitions: previous && previous.state !== state ? [...(previous.transitions ?? []).slice(-49),
+      { at: Date.now(), from: previous.state, to: state, event: 'artifacts_refreshed' }] : previous?.transitions })
+}
+
 export function ensureResearchRunSpec(workspace: string, outputDir: string, patch: Partial<ResearchRunSpec> = {}): ResearchRunSpec {
   const prev = readResearchRunSpec(workspace, outputDir)
-  const inferredState = patch.state ?? prev?.state ?? inferResearchWorkflowState(workspace, outputDir)
+  const inferredState = patch.state ?? (prev?.state === 'REPORT_READY' || prev?.state === 'GATES_PASSED'
+    ? inferResearchWorkflowState(workspace, outputDir) : prev?.state) ?? inferResearchWorkflowState(workspace, outputDir)
   const rawFailures = patch.lastGateFailures ?? prev?.lastGateFailures ?? []
   const lastGateFailures = rawFailures.map((failure) => ({
     ...failure,
@@ -399,7 +425,7 @@ export function updateResearchWorkflowAfterTool(
     // Only advance to REPORT_READY if report.md was actually written. A blocked
     // generate call (gates failing) returns an error and writes nothing — it must
     // NOT fake completion, otherwise the run terminates with no report on disk.
-    if (fs.existsSync(path.join(resolveResearchDir(workspace, outputDir), 'report.md'))) {
+    if (nextState === 'REPORT_READY') {
       nextState = 'REPORT_READY'
       lastGateFailures = []
     }
@@ -440,7 +466,7 @@ export function computeGateEscapeValve(
   rawResults: GateResult[],
   priorAttempts: Record<string, number> = {},
   priorScores: Record<string, number> = {},
-  opts: { searchCalls?: number; priorSearchBaseline?: Record<string, number> } = {},
+  opts: { searchCalls?: number; priorSearchBaseline?: Record<string, number>; allowDowngrade?: boolean } = {},
 ): {
   results: GateResult[]
   attempts: Record<string, number>
@@ -480,7 +506,7 @@ export function computeGateEscapeValve(
 
   const downgraded = rawResults
     .filter((r) => {
-      if (r.passed || INTEGRITY_GATES.has(r.gate)) return false
+      if (opts.allowDowngrade === false || r.passed || INTEGRITY_GATES.has(r.gate)) return false
       const stalls = attempts[r.gate] ?? 0
       // Universal termination net: unconditional once a gate has stalled long enough.
       if (stalls >= GATE_HARD_STOP_AFTER_ATTEMPTS) return true
@@ -521,7 +547,7 @@ export function applyGateEscapeValve(
     rawResults,
     prev.gateAttempts ?? {},
     prev.gateScores ?? {},
-    { searchCalls: Number(prev.searchCallsTotal) || 0, priorSearchBaseline: prev.gateSearchBaseline ?? {} },
+    { searchCalls: Number(prev.searchCallsTotal) || 0, priorSearchBaseline: prev.gateSearchBaseline ?? {}, allowDowngrade: prev.thresholds?.requireQualityPass !== true },
   )
   ensureResearchRunSpec(workspace, outputDir, {
     gateAttempts: attempts,
@@ -603,7 +629,7 @@ export function formatDataStallDirective(reason: string, researchKind?: string):
     general
       ? '3. If full pages will not fetch, you MAY record evidence grounded in the search-result snippet + source URL (note it is snippet-based) instead of full text — do not block the whole run on unfetchable pages.'
       : '3. For sources whose full text is unavailable, mark them unavailable and prefer other selected sources; do not fabricate quotes.',
-    '4. If after TWO honest recovery rounds you still cannot reach the target, STOP gathering: call run_quality_gates (unmet structural gaps downgrade to documented limitations after repeated attempts) and then generate_evidence_report to produce an HONEST report that explicitly states the data-availability limitation. Do not loop.',
+    '4. If after TWO honest recovery rounds you still cannot reach the target, STOP gathering: call run_quality_gates (coverage gaps can become documented limitations only when the configured quality policy allows) and generate_evidence_report only if the resulting checks pass, producing an HONEST report that explicitly states the data-availability limitation. Do not loop.',
   ]
   return lines.join('\n')
 }
@@ -615,6 +641,7 @@ export function formatWorkflowGuidance(spec: ResearchRunSpec): string {
     `State: ${spec.state}`,
     `Allowed next tools: ${spec.allowedActions.join(', ') || 'none'}`,
   ]
+  if (spec.thresholds?.requireQualityPass === true) lines.push('Strict quality policy: failing gates cannot be automatically waived. Preserve partial artifacts and disclose an unresolved blocker instead of claiming completion.')
   if (failures.length) {
     lines.push('Gate repair routes:')
     for (const failure of failures.slice(0, 6)) {

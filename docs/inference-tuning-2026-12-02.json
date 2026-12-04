@@ -1,0 +1,6037 @@
+{
+  "date": "2026-12-02",
+  "hardware": "0, NVIDIA GeForce RTX 3090 Ti, 24564 MiB, 23927 MiB, 570.211.01\n1, NVIDIA GeForce RTX 3090, 24576 MiB, 24363 MiB, 570.211.01",
+  "target": "Qwen3.8-27B-UD-Q3_K_XL.gguf",
+  "method": "Three distinct fixed prompts, greedy, 256 output tokens each. Medians describe different tasks, not confidence intervals. Small functional fixtures do not certify general research quality. Device memory is sampled whole-device usage; mixed hardware/model runs must be compared separately.",
+  "runs": [
+    {
+      "id": "baseline-native-256k",
+      "profile": "split",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "35953",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        51.193809524096324,
+        51.666058155315056,
+        51.66480200629621
+      ],
+      "decodeMedian": 51.66480200629621,
+      "decodeWorkloadsWallMs": 15321.185539999997,
+      "maxObservedTemperatureC": 74,
+      "observedDeviceMemoryMiB": {
+        "0": 13307,
+        "1": 13208
+      },
+      "observedMinFreeMiB": {
+        "0": 11051,
+        "1": 11166
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 99.676,
+            "prompt_per_token_ms": 5.246105263157895,
+            "prompt_per_second": 190.61760102732853,
+            "predicted_n": 3,
+            "predicted_ms": 43.72,
+            "predicted_per_token_ms": 21.86,
+            "predicted_per_second": 45.74565416285453
+          },
+          "wallMs": 146.13551600000028,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 124.062,
+            "prompt_per_token_ms": 3.02590243902439,
+            "prompt_per_second": 330.47992132965777,
+            "predicted_n": 256,
+            "predicted_ms": 4981.071,
+            "predicted_per_token_ms": 19.53361176470588,
+            "predicted_per_second": 51.193809524096324
+          },
+          "wallMs": 5139.028962999999,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 117.538,
+            "prompt_per_token_ms": 2.1370545454545455,
+            "prompt_per_second": 467.9337746090626,
+            "predicted_n": 256,
+            "predicted_ms": 4935.542,
+            "predicted_per_token_ms": 19.35506666666667,
+            "predicted_per_second": 51.666058155315056
+          },
+          "wallMs": 5090.476493999999,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 118.556,
+            "prompt_per_token_ms": 2.1170714285714287,
+            "prompt_per_second": 472.35061911670437,
+            "predicted_n": 256,
+            "predicted_ms": 4935.662,
+            "predicted_per_token_ms": 19.35553725490196,
+            "predicted_per_second": 51.66480200629621
+          },
+          "wallMs": 5091.680082999999,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 208.886,
+            "prompt_per_token_ms": 1.6068153846153845,
+            "prompt_per_second": 622.3490324866195,
+            "predicted_n": 34,
+            "predicted_ms": 641.697,
+            "predicted_per_token_ms": 19.445363636363638,
+            "predicted_per_second": 51.42614037466281
+          },
+          "wallMs": 886.0786479999988,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 201.212,
+            "prompt_per_token_ms": 1.780637168141593,
+            "prompt_per_second": 561.5967238534481,
+            "predicted_n": 21,
+            "predicted_ms": 388.579,
+            "predicted_per_token_ms": 19.42895,
+            "predicted_per_second": 51.46958533528575
+          },
+          "wallMs": 624.1822890000003,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 187.68,
+            "prompt_per_token_ms": 2.9325,
+            "prompt_per_second": 341.00596760443307,
+            "predicted_n": 76,
+            "predicted_ms": 1459.221,
+            "predicted_per_token_ms": 19.45628,
+            "predicted_per_second": 51.397286634443994
+          },
+          "wallMs": 1680.6868859999995,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-250000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 249794,
+            "prompt_ms": 211166.082,
+            "prompt_per_token_ms": 0.845360905386038,
+            "prompt_per_second": 1182.926716422195,
+            "predicted_n": 35,
+            "predicted_ms": 1771.427,
+            "predicted_per_token_ms": 52.100794117647055,
+            "predicted_per_second": 19.193565413646738
+          },
+          "wallMs": 213110.453885,
+          "promptTokens": 249794
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/baseline-native-256k/results.json",
+      "startedAt": "2026-12-02T08:50:46.632Z",
+      "finishedAt": "2026-12-02T08:54:57.384Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "ace08f23aad00b8b47818857630d917d2260d88f98a899f394d1da19fd19de40"
+    },
+    {
+      "id": "cuda0-baseline",
+      "profile": "baseline",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "43873",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        52.81601530711684,
+        52.10424527000726,
+        52.54030304834717
+      ],
+      "decodeMedian": 52.54030304834717,
+      "decodeWorkloadsWallMs": 14977.830916,
+      "maxObservedTemperatureC": 58,
+      "observedDeviceMemoryMiB": {
+        "0": 18088,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 6271,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 86.411,
+            "prompt_per_token_ms": 4.5479473684210525,
+            "prompt_per_second": 219.87941350059597,
+            "predicted_n": 3,
+            "predicted_ms": 41.222,
+            "predicted_per_token_ms": 20.611,
+            "predicted_per_second": 48.51778176701761
+          },
+          "wallMs": 130.48412699999972,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 108.675,
+            "prompt_per_token_ms": 2.6506097560975608,
+            "prompt_per_second": 377.2716816195077,
+            "predicted_n": 256,
+            "predicted_ms": 4828.081,
+            "predicted_per_token_ms": 18.93365098039216,
+            "predicted_per_second": 52.81601530711684
+          },
+          "wallMs": 4961.168216,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 107.091,
+            "prompt_per_token_ms": 1.947109090909091,
+            "prompt_per_second": 513.5819069763099,
+            "predicted_n": 256,
+            "predicted_ms": 4894.035,
+            "predicted_per_token_ms": 19.19229411764706,
+            "predicted_per_second": 52.10424527000726
+          },
+          "wallMs": 5027.413986,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 110.091,
+            "prompt_per_token_ms": 1.9659107142857142,
+            "prompt_per_second": 508.67010018984297,
+            "predicted_n": 256,
+            "predicted_ms": 4853.417,
+            "predicted_per_token_ms": 19.033007843137256,
+            "predicted_per_second": 52.54030304834717
+          },
+          "wallMs": 4989.248714000001,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-baseline/results.json",
+      "startedAt": "2026-12-02T08:33:16.253Z",
+      "finishedAt": "2026-12-02T08:33:41.184Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "fffd7a5cd0d92b42e7377ccfd91807bf8753574e575addd72a54e3bbfb8842ba"
+    },
+    {
+      "id": "cuda0-dflash3",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "45125",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "3"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        97.3210009178706,
+        86.73029836242993,
+        99.6472487394623
+      ],
+      "decodeMedian": 97.3210009178706,
+      "decodeWorkloadsWallMs": 8554.641322,
+      "maxObservedTemperatureC": 62,
+      "observedDeviceMemoryMiB": {
+        "0": 20035,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 4324,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 137.82,
+            "prompt_per_token_ms": 7.253684210526315,
+            "prompt_per_second": 137.86097808736034,
+            "predicted_n": 3,
+            "predicted_ms": 150.677,
+            "predicted_per_token_ms": 75.3385,
+            "predicted_per_second": 13.273425937601626,
+            "draft_n": 3,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 291.56949000000077,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 122.809,
+            "prompt_per_token_ms": 2.995341463414634,
+            "prompt_per_second": 333.8517535359786,
+            "predicted_n": 256,
+            "predicted_ms": 2620.195,
+            "predicted_per_token_ms": 10.275274509803923,
+            "predicted_per_second": 97.3210009178706,
+            "draft_n": 265,
+            "draft_n_accepted": 166
+          },
+          "wallMs": 2771.099709,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 112.516,
+            "prompt_per_token_ms": 2.0457454545454548,
+            "prompt_per_second": 488.81936791211916,
+            "predicted_n": 256,
+            "predicted_ms": 2940.149,
+            "predicted_per_token_ms": 11.529996078431372,
+            "predicted_per_second": 86.73029836242993,
+            "draft_n": 296,
+            "draft_n_accepted": 155
+          },
+          "wallMs": 3082.138477999999,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 112.32,
+            "prompt_per_token_ms": 2.005714285714286,
+            "prompt_per_second": 498.5754985754986,
+            "predicted_n": 256,
+            "predicted_ms": 2559.027,
+            "predicted_per_token_ms": 10.035400000000001,
+            "predicted_per_second": 99.6472487394623,
+            "draft_n": 258,
+            "draft_n_accepted": 168
+          },
+          "wallMs": 2701.4031350000005,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-dflash3/results.json",
+      "startedAt": "2026-12-02T08:36:26.416Z",
+      "finishedAt": "2026-12-02T08:36:43.266Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "cuda0-dflash5",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "41767",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "5"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        115.04769742184877,
+        95.35037898971224,
+        120.97996619202985
+      ],
+      "decodeMedian": 115.04769742184877,
+      "decodeWorkloadsWallMs": 7436.005711,
+      "maxObservedTemperatureC": 62,
+      "observedDeviceMemoryMiB": {
+        "0": 20041,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 4318,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 137.949,
+            "prompt_per_token_ms": 7.260473684210527,
+            "prompt_per_second": 137.73206039913302,
+            "predicted_n": 3,
+            "predicted_ms": 40.522,
+            "predicted_per_token_ms": 20.261,
+            "predicted_per_second": 49.35590543408519,
+            "draft_n": 5,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 181.41129300000102,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 122.47,
+            "prompt_per_token_ms": 2.987073170731707,
+            "prompt_per_second": 334.77586347676987,
+            "predicted_n": 256,
+            "predicted_ms": 2216.472,
+            "predicted_per_token_ms": 8.69204705882353,
+            "predicted_per_second": 115.04769742184877,
+            "draft_n": 379,
+            "draft_n_accepted": 178
+          },
+          "wallMs": 2368.2842039999996,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 112.735,
+            "prompt_per_token_ms": 2.0497272727272726,
+            "prompt_per_second": 487.86978311970546,
+            "predicted_n": 256,
+            "predicted_ms": 2674.347,
+            "predicted_per_token_ms": 10.487635294117648,
+            "predicted_per_second": 95.35037898971224,
+            "draft_n": 455,
+            "draft_n_accepted": 162
+          },
+          "wallMs": 2816.411841000001,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 113.39,
+            "prompt_per_token_ms": 2.0248214285714288,
+            "prompt_per_second": 493.8707117029721,
+            "predicted_n": 256,
+            "predicted_ms": 2107.787,
+            "predicted_per_token_ms": 8.26583137254902,
+            "predicted_per_second": 120.97996619202985,
+            "draft_n": 365,
+            "draft_n_accepted": 182
+          },
+          "wallMs": 2251.309665999999,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-dflash5/results.json",
+      "startedAt": "2026-12-02T08:36:46.385Z",
+      "finishedAt": "2026-12-02T08:37:02.195Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "cuda0-dflash7",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "37123",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        119.17513978542866,
+        96.21773734368863,
+        127.66462353204456
+      ],
+      "decodeMedian": 119.17513978542866,
+      "decodeWorkloadsWallMs": 7229.086141,
+      "maxObservedTemperatureC": 61,
+      "observedDeviceMemoryMiB": {
+        "0": 20049,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 4310,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 139.041,
+            "prompt_per_token_ms": 7.317947368421052,
+            "prompt_per_second": 136.6503405470329,
+            "predicted_n": 3,
+            "predicted_ms": 41.436,
+            "predicted_per_token_ms": 20.718,
+            "predicted_per_second": 48.26720725938797,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 183.76597200000015,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 123.192,
+            "prompt_per_token_ms": 3.0046829268292683,
+            "prompt_per_second": 332.81381907916096,
+            "predicted_n": 256,
+            "predicted_ms": 2139.708,
+            "predicted_per_token_ms": 8.391011764705883,
+            "predicted_per_second": 119.17513978542866,
+            "draft_n": 498,
+            "draft_n_accepted": 182
+          },
+          "wallMs": 2292.2068099999997,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 113.673,
+            "prompt_per_token_ms": 2.066781818181818,
+            "prompt_per_second": 483.8440086915978,
+            "predicted_n": 256,
+            "predicted_ms": 2650.239,
+            "predicted_per_token_ms": 10.39309411764706,
+            "predicted_per_second": 96.21773734368863,
+            "draft_n": 620,
+            "draft_n_accepted": 164
+          },
+          "wallMs": 2794.957799,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 113.254,
+            "prompt_per_token_ms": 2.022392857142857,
+            "prompt_per_second": 494.46377169901285,
+            "predicted_n": 256,
+            "predicted_ms": 1997.421,
+            "predicted_per_token_ms": 7.833023529411765,
+            "predicted_per_second": 127.66462353204456,
+            "draft_n": 472,
+            "draft_n_accepted": 187
+          },
+          "wallMs": 2141.9215320000003,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-dflash7/results.json",
+      "startedAt": "2026-12-02T08:37:05.310Z",
+      "finishedAt": "2026-12-02T08:37:20.747Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "cuda0-mtp1",
+      "profile": "mtp",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "38209",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "1"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        75.48309178743962,
+        75.75624788513808,
+        79.17339252398254
+      ],
+      "decodeMedian": 75.75624788513808,
+      "decodeWorkloadsWallMs": 10385.359943000003,
+      "maxObservedTemperatureC": 59,
+      "observedDeviceMemoryMiB": {
+        "0": 19061,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 5298,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 141.387,
+            "prompt_per_token_ms": 7.441421052631579,
+            "prompt_per_second": 134.3829347818399,
+            "predicted_n": 3,
+            "predicted_ms": 38.355,
+            "predicted_per_token_ms": 19.1775,
+            "predicted_per_second": 52.14444009907444,
+            "draft_n": 1,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 182.20383399999992,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 113.527,
+            "prompt_per_token_ms": 2.768951219512195,
+            "prompt_per_second": 361.1475684198473,
+            "predicted_n": 256,
+            "predicted_ms": 3378.24,
+            "predicted_per_token_ms": 13.248,
+            "predicted_per_second": 75.48309178743962,
+            "draft_n": 143,
+            "draft_n_accepted": 112
+          },
+          "wallMs": 3517.85891,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 112.431,
+            "prompt_per_token_ms": 2.0442,
+            "prompt_per_second": 489.18892476274334,
+            "predicted_n": 256,
+            "predicted_ms": 3366.059,
+            "predicted_per_token_ms": 13.20023137254902,
+            "predicted_per_second": 75.75624788513808,
+            "draft_n": 141,
+            "draft_n_accepted": 113
+          },
+          "wallMs": 3506.5151780000015,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 112.015,
+            "prompt_per_token_ms": 2.000267857142857,
+            "prompt_per_second": 499.93304468151587,
+            "predicted_n": 256,
+            "predicted_ms": 3220.779,
+            "predicted_per_token_ms": 12.63050588235294,
+            "predicted_per_second": 79.17339252398254,
+            "draft_n": 135,
+            "draft_n_accepted": 119
+          },
+          "wallMs": 3360.985855000001,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-mtp1/results.json",
+      "startedAt": "2026-12-02T08:33:44.146Z",
+      "finishedAt": "2026-12-02T08:34:02.179Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "fffd7a5cd0d92b42e7377ccfd91807bf8753574e575addd72a54e3bbfb8842ba"
+    },
+    {
+      "id": "cuda0-mtp2",
+      "profile": "mtp",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "36771",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "2"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        87.49278613400601,
+        85.87610805437069,
+        91.01740324136175
+      ],
+      "decodeMedian": 87.49278613400601,
+      "decodeWorkloadsWallMs": 9107.406715999998,
+      "maxObservedTemperatureC": 60,
+      "observedDeviceMemoryMiB": {
+        "0": 19064,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 5295,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 141.828,
+            "prompt_per_token_ms": 7.464631578947369,
+            "prompt_per_second": 133.96508446851115,
+            "predicted_n": 3,
+            "predicted_ms": 43.043,
+            "predicted_per_token_ms": 21.5215,
+            "predicted_per_second": 46.465162744232515,
+            "draft_n": 2,
+            "draft_n_accepted": 2
+          },
+          "wallMs": 187.98333700000057,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 113.725,
+            "prompt_per_token_ms": 2.7737804878048777,
+            "prompt_per_second": 360.51879533963506,
+            "predicted_n": 256,
+            "predicted_ms": 2914.526,
+            "predicted_per_token_ms": 11.429513725490196,
+            "predicted_per_second": 87.49278613400601,
+            "draft_n": 211,
+            "draft_n_accepted": 149
+          },
+          "wallMs": 3055.013839,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 112.295,
+            "prompt_per_token_ms": 2.0417272727272726,
+            "prompt_per_second": 489.7813794024667,
+            "predicted_n": 256,
+            "predicted_ms": 2969.394,
+            "predicted_per_token_ms": 11.644682352941176,
+            "predicted_per_second": 85.87610805437069,
+            "draft_n": 214,
+            "draft_n_accepted": 147
+          },
+          "wallMs": 3110.460561,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 111.657,
+            "prompt_per_token_ms": 1.9938749999999998,
+            "prompt_per_second": 501.53595385869227,
+            "predicted_n": 256,
+            "predicted_ms": 2801.662,
+            "predicted_per_token_ms": 10.986909803921568,
+            "predicted_per_second": 91.01740324136175,
+            "draft_n": 202,
+            "draft_n_accepted": 153
+          },
+          "wallMs": 2941.9323159999985,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-mtp2/results.json",
+      "startedAt": "2026-12-02T08:34:05.339Z",
+      "finishedAt": "2026-12-02T08:34:22.125Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "fffd7a5cd0d92b42e7377ccfd91807bf8753574e575addd72a54e3bbfb8842ba"
+    },
+    {
+      "id": "cuda0-mtp3",
+      "profile": "mtp",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "41753",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "3"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        92.23233723614769,
+        88.65420825881745,
+        99.13727246538069
+      ],
+      "decodeMedian": 92.23233723614769,
+      "decodeWorkloadsWallMs": 8643.364683999996,
+      "maxObservedTemperatureC": 60,
+      "observedDeviceMemoryMiB": {
+        "0": 19061,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 5298,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 145.043,
+            "prompt_per_token_ms": 7.633842105263159,
+            "prompt_per_second": 130.99563577697648,
+            "predicted_n": 3,
+            "predicted_ms": 45.583,
+            "predicted_per_token_ms": 22.7915,
+            "predicted_per_second": 43.87600640589694,
+            "draft_n": 3,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 193.5365409999995,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 114.188,
+            "prompt_per_token_ms": 2.7850731707317076,
+            "prompt_per_second": 359.0569937296388,
+            "predicted_n": 256,
+            "predicted_ms": 2764.757,
+            "predicted_per_token_ms": 10.84218431372549,
+            "predicted_per_second": 92.23233723614769,
+            "draft_n": 268,
+            "draft_n_accepted": 165
+          },
+          "wallMs": 2906.3288079999993,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 111.361,
+            "prompt_per_token_ms": 2.0247454545454544,
+            "prompt_per_second": 493.8892430922855,
+            "predicted_n": 256,
+            "predicted_ms": 2876.344,
+            "predicted_per_token_ms": 11.279780392156862,
+            "predicted_per_second": 88.65420825881745,
+            "draft_n": 278,
+            "draft_n_accepted": 161
+          },
+          "wallMs": 3016.644279,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 117.193,
+            "prompt_per_token_ms": 2.092732142857143,
+            "prompt_per_second": 477.84423984367663,
+            "predicted_n": 256,
+            "predicted_ms": 2572.191,
+            "predicted_per_token_ms": 10.087023529411764,
+            "predicted_per_second": 99.13727246538069,
+            "draft_n": 251,
+            "draft_n_accepted": 171
+          },
+          "wallMs": 2720.391596999998,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-mtp3/results.json",
+      "startedAt": "2026-12-02T08:34:25.288Z",
+      "finishedAt": "2026-12-02T08:34:41.723Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "fffd7a5cd0d92b42e7377ccfd91807bf8753574e575addd72a54e3bbfb8842ba"
+    },
+    {
+      "id": "cuda0-mtp4",
+      "profile": "mtp",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "43427",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "4"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        99.50893317058095,
+        93.00656298076187,
+        110.6476925400024
+      ],
+      "decodeMedian": 99.50893317058095,
+      "decodeWorkloadsWallMs": 8038.577006999998,
+      "maxObservedTemperatureC": 60,
+      "observedDeviceMemoryMiB": {
+        "0": 19067,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 5292,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 146.887,
+            "prompt_per_token_ms": 7.730894736842106,
+            "prompt_per_second": 129.35113386480765,
+            "predicted_n": 3,
+            "predicted_ms": 47.891,
+            "predicted_per_token_ms": 23.9455,
+            "predicted_per_second": 41.76150007308263,
+            "draft_n": 4,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 197.49858099999983,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 115.361,
+            "prompt_per_token_ms": 2.8136829268292685,
+            "prompt_per_second": 355.4060731096298,
+            "predicted_n": 256,
+            "predicted_ms": 2562.584,
+            "predicted_per_token_ms": 10.049349019607842,
+            "predicted_per_second": 99.50893317058095,
+            "draft_n": 326,
+            "draft_n_accepted": 173
+          },
+          "wallMs": 2706.4070659999998,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 112.98,
+            "prompt_per_token_ms": 2.054181818181818,
+            "prompt_per_second": 486.8118251017879,
+            "predicted_n": 256,
+            "predicted_ms": 2741.742,
+            "predicted_per_token_ms": 10.751929411764706,
+            "predicted_per_second": 93.00656298076187,
+            "draft_n": 347,
+            "draft_n_accepted": 168
+          },
+          "wallMs": 2885.2861909999992,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 112.546,
+            "prompt_per_token_ms": 2.00975,
+            "prompt_per_second": 497.57432516482146,
+            "predicted_n": 256,
+            "predicted_ms": 2304.612,
+            "predicted_per_token_ms": 9.037694117647058,
+            "predicted_per_second": 110.6476925400024,
+            "draft_n": 289,
+            "draft_n_accepted": 182
+          },
+          "wallMs": 2446.883749999999,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-mtp4/results.json",
+      "startedAt": "2026-12-02T08:34:44.880Z",
+      "finishedAt": "2026-12-02T08:35:00.834Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "fffd7a5cd0d92b42e7377ccfd91807bf8753574e575addd72a54e3bbfb8842ba"
+    },
+    {
+      "id": "cuda0-mtp5",
+      "profile": "mtp",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "43841",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "5"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        102.9341479797458,
+        93.66800605793237,
+        105.3569244702406
+      ],
+      "decodeMedian": 102.9341479797458,
+      "decodeWorkloadsWallMs": 8045.8725540000005,
+      "maxObservedTemperatureC": 59,
+      "observedDeviceMemoryMiB": {
+        "0": 19047,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 5312,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 145.178,
+            "prompt_per_token_ms": 7.6409473684210525,
+            "prompt_per_second": 130.8738238576093,
+            "predicted_n": 3,
+            "predicted_ms": 49.343,
+            "predicted_per_token_ms": 24.6715,
+            "predicted_per_second": 40.53259834221672,
+            "draft_n": 5,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 197.09690300000057,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 114.213,
+            "prompt_per_token_ms": 2.785682926829268,
+            "prompt_per_second": 358.9784000070045,
+            "predicted_n": 256,
+            "predicted_ms": 2477.312,
+            "predicted_per_token_ms": 9.714949019607843,
+            "predicted_per_second": 102.9341479797458,
+            "draft_n": 374,
+            "draft_n_accepted": 179
+          },
+          "wallMs": 2619.158353,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 114.495,
+            "prompt_per_token_ms": 2.0817272727272726,
+            "prompt_per_second": 480.37032184811557,
+            "predicted_n": 256,
+            "predicted_ms": 2722.381,
+            "predicted_per_token_ms": 10.676003921568627,
+            "predicted_per_second": 93.66800605793237,
+            "draft_n": 418,
+            "draft_n_accepted": 171
+          },
+          "wallMs": 2865.6522640000003,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 112.059,
+            "prompt_per_token_ms": 2.0010535714285713,
+            "prompt_per_second": 499.7367458213977,
+            "predicted_n": 256,
+            "predicted_ms": 2420.344,
+            "predicted_per_token_ms": 9.491545098039216,
+            "predicted_per_second": 105.3569244702406,
+            "draft_n": 369,
+            "draft_n_accepted": 181
+          },
+          "wallMs": 2561.0619370000004,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-mtp5/results.json",
+      "startedAt": "2026-12-02T08:38:31.519Z",
+      "finishedAt": "2026-12-02T08:38:47.284Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "32eccd6347d1e4d5be3fb42a8d40afbb794eb73d4a2b9a5995fc8b7d17d760e9"
+    },
+    {
+      "id": "cuda0-mtp6",
+      "profile": "mtp",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "36823",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "6"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        99.58584006514086,
+        87.94240634564814,
+        106.02103873177218
+      ],
+      "decodeMedian": 99.58584006514086,
+      "decodeWorkloadsWallMs": 8307.538852999998,
+      "maxObservedTemperatureC": 60,
+      "observedDeviceMemoryMiB": {
+        "0": 19083,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 5276,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 147.656,
+            "prompt_per_token_ms": 7.771368421052632,
+            "prompt_per_second": 128.67746654385869,
+            "predicted_n": 3,
+            "predicted_ms": 50.119,
+            "predicted_per_token_ms": 25.0595,
+            "predicted_per_second": 39.90502603802949,
+            "draft_n": 6,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 200.5820759999997,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 123.654,
+            "prompt_per_token_ms": 3.015951219512195,
+            "prompt_per_second": 331.57034952367087,
+            "predicted_n": 256,
+            "predicted_ms": 2560.605,
+            "predicted_per_token_ms": 10.041588235294117,
+            "predicted_per_second": 99.58584006514086,
+            "draft_n": 436,
+            "draft_n_accepted": 181
+          },
+          "wallMs": 2717.6530199999997,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 112.121,
+            "prompt_per_token_ms": 2.0385636363636364,
+            "prompt_per_second": 490.54146859196766,
+            "predicted_n": 256,
+            "predicted_ms": 2899.625,
+            "predicted_per_token_ms": 11.371078431372549,
+            "predicted_per_second": 87.94240634564814,
+            "draft_n": 501,
+            "draft_n_accepted": 171
+          },
+          "wallMs": 3041.561889999999,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 112.377,
+            "prompt_per_token_ms": 2.006732142857143,
+            "prompt_per_second": 498.32261049858954,
+            "predicted_n": 256,
+            "predicted_ms": 2405.183,
+            "predicted_per_token_ms": 9.43209019607843,
+            "predicted_per_second": 106.02103873177218,
+            "draft_n": 417,
+            "draft_n_accepted": 185
+          },
+          "wallMs": 2548.3239429999994,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-mtp6/results.json",
+      "startedAt": "2026-12-02T08:38:50.489Z",
+      "finishedAt": "2026-12-02T08:39:06.845Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "32eccd6347d1e4d5be3fb42a8d40afbb794eb73d4a2b9a5995fc8b7d17d760e9"
+    },
+    {
+      "id": "cuda0-ngram",
+      "profile": "ngram",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "41985",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "ngram-mod",
+        "--spec-ngram-mod-n-min",
+        "1",
+        "--spec-ngram-mod-n-max",
+        "8"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        52.42275353082663,
+        52.31570868397681,
+        52.20628895382487
+      ],
+      "decodeMedian": 52.31570868397681,
+      "decodeWorkloadsWallMs": 15020.496555,
+      "maxObservedTemperatureC": 62,
+      "observedDeviceMemoryMiB": {
+        "0": 18067,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 6292,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 88.447,
+            "prompt_per_token_ms": 4.655105263157895,
+            "prompt_per_second": 214.8179135527491,
+            "predicted_n": 3,
+            "predicted_ms": 41.285,
+            "predicted_per_token_ms": 20.6425,
+            "predicted_per_second": 48.44374470146543
+          },
+          "wallMs": 132.62501800000064,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 109.765,
+            "prompt_per_token_ms": 2.6771951219512196,
+            "prompt_per_second": 373.52525850681,
+            "predicted_n": 256,
+            "predicted_ms": 4864.3,
+            "predicted_per_token_ms": 19.075686274509806,
+            "predicted_per_second": 52.42275353082663
+          },
+          "wallMs": 4999.003418,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 105.461,
+            "prompt_per_token_ms": 1.9174727272727272,
+            "prompt_per_second": 521.5198035292668,
+            "predicted_n": 256,
+            "predicted_ms": 4874.253,
+            "predicted_per_token_ms": 19.11471764705882,
+            "predicted_per_second": 52.31570868397681
+          },
+          "wallMs": 5005.663391,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 106.144,
+            "prompt_per_token_ms": 1.8954285714285715,
+            "prompt_per_second": 527.5851673198673,
+            "predicted_n": 256,
+            "predicted_ms": 4884.469,
+            "predicted_per_token_ms": 19.154780392156862,
+            "predicted_per_second": 52.20628895382487
+          },
+          "wallMs": 5015.829745999999,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda0-ngram/results.json",
+      "startedAt": "2026-12-02T08:36:00.676Z",
+      "finishedAt": "2026-12-02T08:36:23.232Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "cuda1-baseline",
+      "profile": "baseline",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "33939",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA1"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        48.69049305711758,
+        48.63871676187457,
+        48.54435469132644
+      ],
+      "decodeMedian": 48.63871676187457,
+      "decodeWorkloadsWallMs": 16263.249406000003,
+      "maxObservedTemperatureC": 61,
+      "observedDeviceMemoryMiB": {
+        "0": 676,
+        "1": 17672
+      },
+      "observedMinFreeMiB": {
+        "0": 23683,
+        "1": 6702
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 109.802,
+            "prompt_per_token_ms": 5.779052631578947,
+            "prompt_per_second": 173.0387424637074,
+            "predicted_n": 3,
+            "predicted_ms": 44.212,
+            "predicted_per_token_ms": 22.106,
+            "predicted_per_second": 45.236587351850176
+          },
+          "wallMs": 157.01143899999988,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 133.228,
+            "prompt_per_token_ms": 3.2494634146341466,
+            "prompt_per_second": 307.74311706247937,
+            "predicted_n": 256,
+            "predicted_ms": 5237.162,
+            "predicted_per_token_ms": 20.537890196078433,
+            "predicted_per_second": 48.69049305711758
+          },
+          "wallMs": 5414.447587000001,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 129.984,
+            "prompt_per_token_ms": 2.363345454545455,
+            "prompt_per_second": 423.1290004923682,
+            "predicted_n": 256,
+            "predicted_ms": 5242.737,
+            "predicted_per_token_ms": 20.55975294117647,
+            "predicted_per_second": 48.63871676187457
+          },
+          "wallMs": 5418.653304000001,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 129.572,
+            "prompt_per_token_ms": 2.3137857142857143,
+            "prompt_per_second": 432.19214027722035,
+            "predicted_n": 256,
+            "predicted_ms": 5252.928,
+            "predicted_per_token_ms": 20.599717647058824,
+            "predicted_per_second": 48.54435469132644
+          },
+          "wallMs": 5430.148515000001,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-baseline/results.json",
+      "startedAt": "2026-12-02T08:35:03.962Z",
+      "finishedAt": "2026-12-02T08:35:29.484Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "cuda1-baseline-256k-q4q4-long",
+      "profile": "baseline",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "35573",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q4_0",
+        "--cache-type-v",
+        "q4_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        47.93191637816665,
+        47.77863987515347,
+        47.71812845383345
+      ],
+      "decodeMedian": 47.77863987515347,
+      "decodeWorkloadsWallMs": 16545.206874000003,
+      "maxObservedTemperatureC": 77,
+      "observedDeviceMemoryMiB": {
+        "0": 1797,
+        "1": 18578
+      },
+      "observedMinFreeMiB": {
+        "0": 22561,
+        "1": 5796
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": [
+          "q4_0-q4_0",
+          "q8_0-q8_0",
+          "f16-f16",
+          "bf16-bf16",
+          "f8_e4m3-f8_e4m3"
+        ],
+        "offloadedLayers": [
+          {
+            "offloaded": 66,
+            "total": 66
+          }
+        ],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 111.198,
+            "prompt_per_token_ms": 5.852526315789473,
+            "prompt_per_second": 170.86638248889372,
+            "predicted_n": 3,
+            "predicted_ms": 44.968,
+            "predicted_per_token_ms": 22.484,
+            "predicted_per_second": 44.476071873332145
+          },
+          "wallMs": 159.0440669999989,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 136.605,
+            "prompt_per_token_ms": 3.3318292682926827,
+            "prompt_per_second": 300.1354269609458,
+            "predicted_n": 256,
+            "predicted_ms": 5320.046,
+            "predicted_per_token_ms": 20.86292549019608,
+            "predicted_per_second": 47.93191637816665
+          },
+          "wallMs": 5504.790599,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 132.582,
+            "prompt_per_token_ms": 2.410581818181818,
+            "prompt_per_second": 414.83760993196665,
+            "predicted_n": 256,
+            "predicted_ms": 5337.113,
+            "predicted_per_token_ms": 20.929854901960784,
+            "predicted_per_second": 47.77863987515347
+          },
+          "wallMs": 5517.656194000001,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 132.373,
+            "prompt_per_token_ms": 2.3638035714285714,
+            "prompt_per_second": 423.046995988608,
+            "predicted_n": 256,
+            "predicted_ms": 5343.881,
+            "predicted_per_token_ms": 20.956396078431375,
+            "predicted_per_second": 47.71812845383345
+          },
+          "wallMs": 5522.760081,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 239.457,
+            "prompt_per_token_ms": 1.841976923076923,
+            "prompt_per_second": 542.8949665284373,
+            "predicted_n": 34,
+            "predicted_ms": 688.211,
+            "predicted_per_token_ms": 20.85487878787879,
+            "predicted_per_second": 47.95041055722736
+          },
+          "wallMs": 975.0245899999973,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 228.781,
+            "prompt_per_token_ms": 2.0246106194690268,
+            "prompt_per_second": 493.92213514234135,
+            "predicted_n": 21,
+            "predicted_ms": 418.719,
+            "predicted_per_token_ms": 20.93595,
+            "predicted_per_second": 47.76473004568697
+          },
+          "wallMs": 693.3284119999989,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 212.554,
+            "prompt_per_token_ms": 3.32115625,
+            "prompt_per_second": 301.099955775944,
+            "predicted_n": 90,
+            "predicted_ms": 1865.278,
+            "predicted_per_token_ms": 20.9581797752809,
+            "predicted_per_second": 47.71406728648491
+          },
+          "wallMs": 2123.8232000000025,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-250000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 249794,
+            "prompt_ms": 432895.788,
+            "prompt_per_token_ms": 1.7330111531902288,
+            "prompt_per_second": 577.0303313738872,
+            "predicted_n": 35,
+            "predicted_ms": 2069.107,
+            "predicted_per_token_ms": 60.856088235294116,
+            "predicted_per_second": 16.43220964406384
+          },
+          "wallMs": 435134.22377000004,
+          "promptTokens": 249794,
+          "warm": {
+            "timings": {
+              "cache_n": 249828,
+              "prompt_n": 32,
+              "prompt_ms": 414.192,
+              "prompt_per_token_ms": 12.9435,
+              "prompt_per_second": 77.25885579634566,
+              "predicted_n": 12,
+              "predicted_ms": 666.118,
+              "predicted_per_token_ms": 60.55618181818182,
+              "predicted_per_second": 16.513590685133863
+            },
+            "wallMs": 1224.8383250000188,
+            "promptTokens": 249860,
+            "cachedTokens": 249828,
+            "parsed": {
+              "sum": 222709
+            },
+            "passed": true
+          }
+        },
+        {
+          "name": "production-agent-file-tools",
+          "status": "passed",
+          "agentElapsedMs": 14466
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "status": "passed"
+        },
+        {
+          "name": "production-semantic-screening",
+          "status": "passed"
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-baseline-256k-q4q4-long/results.json",
+      "startedAt": "2026-12-02T13:44:37.527Z",
+      "finishedAt": "2026-12-02T13:52:59.497Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "a95614ded196b57e0f9e1e2ebbae7fbbee5b15869ff1087e1b279b0238c78db0"
+    },
+    {
+      "id": "cuda1-baseline-256k-q8q4",
+      "profile": "baseline",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "42387",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q4_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        48.12077976043777,
+        47.8994944631002,
+        47.783134277540555
+      ],
+      "decodeMedian": 47.8994944631002,
+      "decodeWorkloadsWallMs": 16502.997988000003,
+      "maxObservedTemperatureC": 71,
+      "observedDeviceMemoryMiB": {
+        "0": 752,
+        "1": 20616
+      },
+      "observedMinFreeMiB": {
+        "0": 23607,
+        "1": 3758
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": [
+          "q4_0-q4_0",
+          "q8_0-q8_0",
+          "f16-f16",
+          "bf16-bf16",
+          "f8_e4m3-f8_e4m3"
+        ],
+        "offloadedLayers": [
+          {
+            "offloaded": 66,
+            "total": 66
+          }
+        ],
+        "fallbackWarnings": [
+          "0.03.413.289 W ggml_cuda_flash_attn_ext_vec: no FlashAttention vector kernel compiled for K/V types q8_0-q4_0, converting K and V to f16 instead (slow). Add \"q8_0-q4_0\" to GGML_CUDA_FA_QUANTS to compile it."
+        ]
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 112.626,
+            "prompt_per_token_ms": 5.927684210526316,
+            "prompt_per_second": 168.69994495054428,
+            "predicted_n": 3,
+            "predicted_ms": 44.383,
+            "predicted_per_token_ms": 22.1915,
+            "predicted_per_second": 45.062298627853
+          },
+          "wallMs": 160.0106020000003,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 134.701,
+            "prompt_per_token_ms": 3.2853902439024387,
+            "prompt_per_second": 304.37784426247765,
+            "predicted_n": 256,
+            "predicted_ms": 5299.166,
+            "predicted_per_token_ms": 20.7810431372549,
+            "predicted_per_second": 48.12077976043777
+          },
+          "wallMs": 5481.232092,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 132.561,
+            "prompt_per_token_ms": 2.4102,
+            "prompt_per_second": 414.9033275246867,
+            "predicted_n": 256,
+            "predicted_ms": 5323.647,
+            "predicted_per_token_ms": 20.87704705882353,
+            "predicted_per_second": 47.8994944631002
+          },
+          "wallMs": 5504.374066,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 132.75,
+            "prompt_per_token_ms": 2.3705357142857144,
+            "prompt_per_second": 421.84557438794724,
+            "predicted_n": 256,
+            "predicted_ms": 5336.611,
+            "predicted_per_token_ms": 20.927886274509802,
+            "predicted_per_second": 47.783134277540555
+          },
+          "wallMs": 5517.3918300000005,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-baseline-256k-q8q4/results.json",
+      "startedAt": "2026-12-02T13:43:46.791Z",
+      "finishedAt": "2026-12-02T13:44:13.057Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "a95614ded196b57e0f9e1e2ebbae7fbbee5b15869ff1087e1b279b0238c78db0"
+    },
+    {
+      "id": "cuda1-dflash-256k-draftq8",
+      "profile": "dflash2",
+      "status": "failed",
+      "performanceOnly": true,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "40211",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7",
+        "--cache-type-k-draft",
+        "q8_0",
+        "--cache-type-v-draft",
+        "q8_0",
+        "--spec-draft-n-ubatch",
+        "128"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [],
+      "decodeMedian": null,
+      "decodeWorkloadsWallMs": 0,
+      "maxObservedTemperatureC": 64,
+      "observedDeviceMemoryMiB": {
+        "0": 711,
+        "1": 24210
+      },
+      "observedMinFreeMiB": {
+        "0": 23647,
+        "1": 164
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": [
+          "q4_0-q4_0",
+          "q8_0-q8_0",
+          "f16-f16",
+          "bf16-bf16",
+          "f8_e4m3-f8_e4m3"
+        ],
+        "offloadedLayers": [
+          {
+            "offloaded": 66,
+            "total": 66
+          },
+          {
+            "offloaded": 6,
+            "total": 6
+          }
+        ],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 231.706,
+            "prompt_per_token_ms": 12.195052631578946,
+            "prompt_per_second": 82.00046610791262,
+            "predicted_n": 3,
+            "predicted_ms": 45.467,
+            "predicted_per_token_ms": 22.7335,
+            "predicted_per_second": 43.98794730243913,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 280.5316359999997,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "failed",
+          "error": "Inference run stopped (out_of_memory): GPU 1: free VRAM 164 MiB < 256 MiB"
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-draftq8/results.json",
+      "startedAt": "2026-12-02T13:43:33.325Z",
+      "finishedAt": "2026-12-02T13:43:43.714Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "a95614ded196b57e0f9e1e2ebbae7fbbee5b15869ff1087e1b279b0238c78db0",
+      "error": "Error: Inference run stopped (out_of_memory): GPU 1: free VRAM 164 MiB < 256 MiB\n    at Object.safetyStop [as onFault] (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:124:19)\n    at fail2 (/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/cuda1-dflash-256k-draftq8/engine.cjs:13179:13)\n    at poll (/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/cuda1-dflash-256k-draftq8/engine.cjs:13160:11)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)",
+      "safetyFailure": {
+        "kind": "out_of_memory",
+        "reason": "GPU 1: free VRAM 164 MiB < 256 MiB",
+        "at": "2026-12-02T13:43:43.406Z"
+      }
+    },
+    {
+      "id": "cuda1-dflash-256k-draftub128",
+      "profile": "dflash2",
+      "status": "failed",
+      "performanceOnly": true,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "37817",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7",
+        "--spec-draft-n-ubatch",
+        "128"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [],
+      "decodeMedian": null,
+      "decodeWorkloadsWallMs": 0,
+      "maxObservedTemperatureC": 67,
+      "observedDeviceMemoryMiB": {
+        "0": 719,
+        "1": 24228
+      },
+      "observedMinFreeMiB": {
+        "0": 23640,
+        "1": 146
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": [
+          "q4_0-q4_0",
+          "q8_0-q8_0",
+          "f16-f16",
+          "bf16-bf16",
+          "f8_e4m3-f8_e4m3"
+        ],
+        "offloadedLayers": [
+          {
+            "offloaded": 66,
+            "total": 66
+          },
+          {
+            "offloaded": 6,
+            "total": 6
+          }
+        ],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 232.894,
+            "prompt_per_token_ms": 12.25757894736842,
+            "prompt_per_second": 81.58217901706357,
+            "predicted_n": 3,
+            "predicted_ms": 45.086,
+            "predicted_per_token_ms": 22.543,
+            "predicted_per_second": 44.35966818968194,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 280.9330149999987,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "failed",
+          "error": "Inference run stopped (out_of_memory): GPU 1: free VRAM 146 MiB < 256 MiB"
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-draftub128/results.json",
+      "startedAt": "2026-12-02T13:43:19.898Z",
+      "finishedAt": "2026-12-02T13:43:30.233Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "a95614ded196b57e0f9e1e2ebbae7fbbee5b15869ff1087e1b279b0238c78db0",
+      "error": "Error: Inference run stopped (out_of_memory): GPU 1: free VRAM 146 MiB < 256 MiB\n    at Object.safetyStop [as onFault] (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:124:19)\n    at fail2 (/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/cuda1-dflash-256k-draftub128/engine.cjs:13179:13)\n    at poll (/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/cuda1-dflash-256k-draftub128/engine.cjs:13160:11)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)",
+      "safetyFailure": {
+        "kind": "out_of_memory",
+        "reason": "GPU 1: free VRAM 146 MiB < 256 MiB",
+        "at": "2026-12-02T13:43:29.935Z"
+      }
+    },
+    {
+      "id": "cuda1-dflash-256k-q8q4",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "41631",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q4_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7",
+        "--cache-type-k-draft",
+        "q8_0",
+        "--cache-type-v-draft",
+        "q8_0",
+        "--spec-draft-n-ubatch",
+        "128"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        104.9627629162854,
+        85.16846322024966,
+        97.92950151195468
+      ],
+      "decodeMedian": 97.92950151195468,
+      "decodeWorkloadsWallMs": 8642.260664000001,
+      "maxObservedTemperatureC": 71,
+      "observedDeviceMemoryMiB": {
+        "0": 730,
+        "1": 22162
+      },
+      "observedMinFreeMiB": {
+        "0": 23628,
+        "1": 2212
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": [
+          "q4_0-q4_0",
+          "q8_0-q8_0",
+          "f16-f16",
+          "bf16-bf16",
+          "f8_e4m3-f8_e4m3"
+        ],
+        "offloadedLayers": [
+          {
+            "offloaded": 66,
+            "total": 66
+          },
+          {
+            "offloaded": 6,
+            "total": 6
+          }
+        ],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 204.512,
+            "prompt_per_token_ms": 10.763789473684211,
+            "prompt_per_second": 92.90408386793928,
+            "predicted_n": 3,
+            "predicted_ms": 45.039,
+            "predicted_per_token_ms": 22.5195,
+            "predicted_per_second": 44.40595927973534,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 252.40247799999997,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 153.1,
+            "prompt_per_token_ms": 3.7341463414634144,
+            "prompt_per_second": 267.7988242978446,
+            "predicted_n": 256,
+            "predicted_ms": 2429.433,
+            "predicted_per_token_ms": 9.527188235294117,
+            "predicted_per_second": 104.9627629162854,
+            "draft_n": 509,
+            "draft_n_accepted": 181
+          },
+          "wallMs": 2638.99524,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 145.186,
+            "prompt_per_token_ms": 2.6397454545454546,
+            "prompt_per_second": 378.8244045569132,
+            "predicted_n": 256,
+            "predicted_ms": 2994.066,
+            "predicted_per_token_ms": 11.741435294117647,
+            "predicted_per_second": 85.16846322024966,
+            "draft_n": 630,
+            "draft_n_accepted": 164
+          },
+          "wallMs": 3198.5744589999995,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 142.501,
+            "prompt_per_token_ms": 2.5446607142857145,
+            "prompt_per_second": 392.9796983880815,
+            "predicted_n": 256,
+            "predicted_ms": 2603.914,
+            "predicted_per_token_ms": 10.211427450980393,
+            "predicted_per_second": 97.92950151195468,
+            "draft_n": 549,
+            "draft_n_accepted": 176
+          },
+          "wallMs": 2804.6909650000016,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-q8q4/results.json",
+      "startedAt": "2026-12-02T13:44:16.203Z",
+      "finishedAt": "2026-12-02T13:44:34.924Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "a95614ded196b57e0f9e1e2ebbae7fbbee5b15869ff1087e1b279b0238c78db0"
+    },
+    {
+      "id": "cuda1-dflash-256k-q8q4-long",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "39703",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q4_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        104.73487905585819,
+        85.11893953150536,
+        96.48587106309269
+      ],
+      "decodeMedian": 96.48587106309269,
+      "decodeWorkloadsWallMs": 8689.216525,
+      "maxObservedTemperatureC": 76,
+      "observedDeviceMemoryMiB": {
+        "0": 2000,
+        "1": 22622
+      },
+      "observedMinFreeMiB": {
+        "0": 22359,
+        "1": 1752
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": [
+          "q4_0-q4_0",
+          "q8_0-q8_0",
+          "f16-f16",
+          "bf16-bf16",
+          "f8_e4m3-f8_e4m3"
+        ],
+        "offloadedLayers": [
+          {
+            "offloaded": 66,
+            "total": 66
+          },
+          {
+            "offloaded": 6,
+            "total": 6
+          }
+        ],
+        "fallbackWarnings": [
+          "7.37.793.542 W ggml_cuda_flash_attn_ext_vec: no FlashAttention vector kernel compiled for K/V types q8_0-q4_0, converting K and V to f16 instead (slow). Add \"q8_0-q4_0\" to GGML_CUDA_FA_QUANTS to compile it."
+        ]
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 205.031,
+            "prompt_per_token_ms": 10.791105263157895,
+            "prompt_per_second": 92.668913481376,
+            "predicted_n": 3,
+            "predicted_ms": 45.033,
+            "predicted_per_token_ms": 22.5165,
+            "predicted_per_second": 44.41187573557169,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 253.55864699999984,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 153.037,
+            "prompt_per_token_ms": 3.732609756097561,
+            "prompt_per_second": 267.90906774178796,
+            "predicted_n": 256,
+            "predicted_ms": 2434.719,
+            "predicted_per_token_ms": 9.547917647058824,
+            "predicted_per_second": 104.73487905585819,
+            "draft_n": 509,
+            "draft_n_accepted": 181
+          },
+          "wallMs": 2643.6029800000015,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 145.832,
+            "prompt_per_token_ms": 2.651490909090909,
+            "prompt_per_second": 377.1463053376488,
+            "predicted_n": 256,
+            "predicted_ms": 2995.808,
+            "predicted_per_token_ms": 11.748266666666666,
+            "predicted_per_second": 85.11893953150536,
+            "draft_n": 630,
+            "draft_n_accepted": 164
+          },
+          "wallMs": 3201.0719529999988,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 142.29,
+            "prompt_per_token_ms": 2.540892857142857,
+            "prompt_per_second": 393.5624428983063,
+            "predicted_n": 256,
+            "predicted_ms": 2642.874,
+            "predicted_per_token_ms": 10.364211764705882,
+            "predicted_per_second": 96.48587106309269,
+            "draft_n": 556,
+            "draft_n_accepted": 175
+          },
+          "wallMs": 2844.5415919999996,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 268.899,
+            "prompt_per_token_ms": 2.068453846153846,
+            "prompt_per_second": 483.45289495312363,
+            "predicted_n": 34,
+            "predicted_ms": 175.239,
+            "predicted_per_token_ms": 5.310272727272728,
+            "predicted_per_second": 188.31424511666924,
+            "draft_n": 35,
+            "draft_n_accepted": 28
+          },
+          "wallMs": 504.797763999999,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 257.073,
+            "prompt_per_token_ms": 2.2749823008849557,
+            "prompt_per_second": 439.56385929288575,
+            "predicted_n": 21,
+            "predicted_ms": 106.128,
+            "predicted_per_token_ms": 5.3064,
+            "predicted_per_second": 188.45168098899444,
+            "draft_n": 21,
+            "draft_n_accepted": 17
+          },
+          "wallMs": 420.32031300000017,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 237.427,
+            "prompt_per_token_ms": 3.709796875,
+            "prompt_per_second": 269.55653737780455,
+            "predicted_n": 75,
+            "predicted_ms": 374.772,
+            "predicted_per_token_ms": 5.064486486486486,
+            "predicted_per_second": 197.45338499140811,
+            "draft_n": 77,
+            "draft_n_accepted": 63
+          },
+          "wallMs": 669.4014759999991,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-250000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 249794,
+            "prompt_ms": 437743.486,
+            "prompt_per_token_ms": 1.7524179363795767,
+            "prompt_per_second": 570.6401305535361,
+            "predicted_n": 35,
+            "predicted_ms": 519.539,
+            "predicted_per_token_ms": 15.280558823529411,
+            "predicted_per_second": 65.44263279561304,
+            "draft_n": 42,
+            "draft_n_accepted": 29
+          },
+          "wallMs": 438461.941767,
+          "promptTokens": 249794,
+          "warm": {
+            "timings": {
+              "cache_n": 249829,
+              "prompt_n": 31,
+              "prompt_ms": 610.301,
+              "prompt_per_token_ms": 19.687129032258067,
+              "prompt_per_second": 50.79460790659035,
+              "predicted_n": 12,
+              "predicted_ms": 344.611,
+              "predicted_per_token_ms": 31.328272727272726,
+              "predicted_per_second": 31.920048982766076,
+              "draft_n": 28,
+              "draft_n_accepted": 7
+            },
+            "wallMs": 1112.6686769999797,
+            "promptTokens": 249860,
+            "cachedTokens": 249829,
+            "parsed": {
+              "sum": 222709
+            },
+            "passed": true
+          }
+        },
+        {
+          "name": "production-agent-file-tools",
+          "status": "passed",
+          "agentElapsedMs": 12817
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "status": "passed"
+        },
+        {
+          "name": "production-semantic-screening",
+          "status": "passed"
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-q8q4-long/results.json",
+      "startedAt": "2026-12-02T13:53:00.620Z",
+      "finishedAt": "2026-12-02T14:01:05.200Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "ff3e5a6d183bdd0d31323021723cc3b5773bf58e5a013de35ad6f949672bc60d"
+    },
+    {
+      "id": "cuda1-dflash-256k-ub128",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "33285",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "128",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        100.74476058106418,
+        88.22296121926209,
+        119.7974436634904
+      ],
+      "decodeMedian": 100.74476058106418,
+      "decodeWorkloadsWallMs": 8180.4740170000005,
+      "maxObservedTemperatureC": 69,
+      "observedDeviceMemoryMiB": {
+        "0": 740,
+        "1": 23930
+      },
+      "observedMinFreeMiB": {
+        "0": 23619,
+        "1": 444
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 177.273,
+            "prompt_per_token_ms": 9.330157894736843,
+            "prompt_per_second": 107.17932228822212,
+            "predicted_n": 3,
+            "predicted_ms": 47.221,
+            "predicted_per_token_ms": 23.6105,
+            "predicted_per_second": 42.35403739861503,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 227.60896300000059,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 156.393,
+            "prompt_per_token_ms": 3.8144634146341465,
+            "prompt_per_second": 262.16007110292657,
+            "predicted_n": 256,
+            "predicted_ms": 2531.149,
+            "predicted_per_token_ms": 9.926074509803922,
+            "predicted_per_second": 100.74476058106418,
+            "draft_n": 533,
+            "draft_n_accepted": 178
+          },
+          "wallMs": 2746.030611,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 147.486,
+            "prompt_per_token_ms": 2.681563636363636,
+            "prompt_per_second": 372.9167514204738,
+            "predicted_n": 256,
+            "predicted_ms": 2890.404,
+            "predicted_per_token_ms": 11.334917647058823,
+            "predicted_per_second": 88.22296121926209,
+            "draft_n": 600,
+            "draft_n_accepted": 167
+          },
+          "wallMs": 3101.093497,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 144.429,
+            "prompt_per_token_ms": 2.5790892857142858,
+            "prompt_per_second": 387.733765379529,
+            "predicted_n": 256,
+            "predicted_ms": 2128.593,
+            "predicted_per_token_ms": 8.347423529411763,
+            "predicted_per_second": 119.7974436634904,
+            "draft_n": 446,
+            "draft_n_accepted": 191
+          },
+          "wallMs": 2333.3499090000005,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-ub128/results.json",
+      "startedAt": "2026-12-02T13:34:33.716Z",
+      "finishedAt": "2026-12-02T13:34:52.600Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "f17d9fbfeeecabf9bfe1f7cd19588d9b0b64bf5eb29738911f3df50140560648"
+    },
+    {
+      "id": "cuda1-dflash-256k-ub128-long",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "40671",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "128",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        101.79205918150403,
+        88.97057899959388,
+        121.52996213984238
+      ],
+      "decodeMedian": 101.79205918150403,
+      "decodeWorkloadsWallMs": 8086.812467,
+      "maxObservedTemperatureC": 75,
+      "observedDeviceMemoryMiB": {
+        "0": 841,
+        "1": 23972
+      },
+      "observedMinFreeMiB": {
+        "0": 23518,
+        "1": 402
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 173.628,
+            "prompt_per_token_ms": 9.138315789473683,
+            "prompt_per_second": 109.4293547123736,
+            "predicted_n": 3,
+            "predicted_ms": 44.368,
+            "predicted_per_token_ms": 22.184,
+            "predicted_per_second": 45.07753335737468,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 220.96051099999931,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 156.93,
+            "prompt_per_token_ms": 3.827560975609756,
+            "prompt_per_second": 261.2629834958262,
+            "predicted_n": 256,
+            "predicted_ms": 2505.107,
+            "predicted_per_token_ms": 9.823949019607843,
+            "predicted_per_second": 101.79205918150403,
+            "draft_n": 533,
+            "draft_n_accepted": 178
+          },
+          "wallMs": 2718.9004619999996,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 143.352,
+            "prompt_per_token_ms": 2.6064000000000003,
+            "prompt_per_second": 383.670963781461,
+            "predicted_n": 256,
+            "predicted_ms": 2866.116,
+            "predicted_per_token_ms": 11.239670588235294,
+            "predicted_per_second": 88.97057899959388,
+            "draft_n": 600,
+            "draft_n_accepted": 167
+          },
+          "wallMs": 3068.3846749999993,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 142.735,
+            "prompt_per_token_ms": 2.548839285714286,
+            "prompt_per_second": 392.33544680701993,
+            "predicted_n": 256,
+            "predicted_ms": 2098.248,
+            "predicted_per_token_ms": 8.228423529411765,
+            "predicted_per_second": 121.52996213984238,
+            "draft_n": 446,
+            "draft_n_accepted": 191
+          },
+          "wallMs": 2299.527330000001,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 258.436,
+            "prompt_per_token_ms": 1.9879692307692307,
+            "prompt_per_second": 503.0258942252628,
+            "predicted_n": 34,
+            "predicted_ms": 170.265,
+            "predicted_per_token_ms": 5.159545454545454,
+            "predicted_per_second": 193.81552286142193,
+            "draft_n": 35,
+            "draft_n_accepted": 28
+          },
+          "wallMs": 486.2843240000002,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 247.278,
+            "prompt_per_token_ms": 2.188300884955752,
+            "prompt_per_second": 456.97554978607076,
+            "predicted_n": 21,
+            "predicted_ms": 103.467,
+            "predicted_per_token_ms": 5.17335,
+            "predicted_per_second": 193.29834633264713,
+            "draft_n": 21,
+            "draft_n_accepted": 17
+          },
+          "wallMs": 405.42321600000287,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 232.162,
+            "prompt_per_token_ms": 3.62753125,
+            "prompt_per_second": 275.6695755550004,
+            "predicted_n": 76,
+            "predicted_ms": 463.132,
+            "predicted_per_token_ms": 6.175093333333334,
+            "predicted_per_second": 161.94087214876103,
+            "draft_n": 98,
+            "draft_n_accepted": 61
+          },
+          "wallMs": 751.1467789999988,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-250000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 249794,
+            "prompt_ms": 446039.084,
+            "prompt_per_token_ms": 1.7856276932192126,
+            "prompt_per_second": 560.0271567233333,
+            "predicted_n": 35,
+            "predicted_ms": 508.858,
+            "predicted_per_token_ms": 14.966411764705882,
+            "predicted_per_second": 66.81628273506557,
+            "draft_n": 42,
+            "draft_n_accepted": 29
+          },
+          "wallMs": 446750.39059,
+          "promptTokens": 249794
+        },
+        {
+          "name": "production-agent-file-tools",
+          "status": "passed",
+          "agentElapsedMs": 12010
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "status": "passed"
+        },
+        {
+          "name": "production-semantic-screening",
+          "status": "passed"
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-ub128-long/results.json",
+      "startedAt": "2026-12-02T13:35:07.759Z",
+      "finishedAt": "2026-12-02T13:43:18.277Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "f17d9fbfeeecabf9bfe1f7cd19588d9b0b64bf5eb29738911f3df50140560648"
+    },
+    {
+      "id": "cuda1-dflash-native-fit",
+      "profile": "dflash2",
+      "status": "failed",
+      "performanceOnly": true,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "46475",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [],
+      "decodeMedian": null,
+      "decodeWorkloadsWallMs": 0,
+      "maxObservedTemperatureC": 65,
+      "observedDeviceMemoryMiB": {
+        "0": 668,
+        "1": 22662
+      },
+      "observedMinFreeMiB": {
+        "0": 23691,
+        "1": 1712
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": [
+          "0.03.314.865 W layer_inp_dev_alloc: failed to allocate the layer input device buffer, using host copies"
+        ]
+      },
+      "cases": [],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-native-fit/results.json",
+      "startedAt": "2026-12-02T09:43:35.559Z",
+      "finishedAt": "2026-12-02T09:43:45.393Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "f17d9fbfeeecabf9bfe1f7cd19588d9b0b64bf5eb29738911f3df50140560648",
+      "error": "Error: Inference run stopped (out_of_memory): 0.03.314.862 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 200.00 MiB on device 1: cudaMalloc failed: out of memory\n    at safetyStop (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:117:19)\n    at Socket.<anonymous> (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:161:19)\n    at Socket.emit (node:events:518:28)\n    at addChunk (node:internal/streams/readable:561:12)\n    at readableAddChunkPushByteMode (node:internal/streams/readable:512:3)\n    at Readable.push (node:internal/streams/readable:392:5)\n    at Pipe.onStreamRead (node:internal/stream_base_commons:189:23)",
+      "safetyFailure": {
+        "kind": "out_of_memory",
+        "reason": "0.03.314.862 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 200.00 MiB on device 1: cudaMalloc failed: out of memory",
+        "at": "2026-12-02T09:43:45.009Z"
+      }
+    },
+    {
+      "id": "cuda1-dflash7",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "43439",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        102.4244469079867,
+        89.6729784721553,
+        122.57706011179027
+      ],
+      "decodeMedian": 102.4244469079867,
+      "decodeWorkloadsWallMs": 8011.550087000001,
+      "maxObservedTemperatureC": 60,
+      "observedDeviceMemoryMiB": {
+        "0": 701,
+        "1": 19652
+      },
+      "observedMinFreeMiB": {
+        "0": 23657,
+        "1": 4722
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 167.423,
+            "prompt_per_token_ms": 8.811736842105264,
+            "prompt_per_second": 113.48500504709628,
+            "predicted_n": 3,
+            "predicted_ms": 45,
+            "predicted_per_token_ms": 22.5,
+            "predicted_per_second": 44.44444444444444,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 215.46430099999998,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 149.527,
+            "prompt_per_token_ms": 3.647,
+            "prompt_per_second": 274.1979709350151,
+            "predicted_n": 256,
+            "predicted_ms": 2489.64,
+            "predicted_per_token_ms": 9.763294117647058,
+            "predicted_per_second": 102.4244469079867,
+            "draft_n": 533,
+            "draft_n_accepted": 178
+          },
+          "wallMs": 2692.263025,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 140.857,
+            "prompt_per_token_ms": 2.5610363636363638,
+            "prompt_per_second": 390.4669274512449,
+            "predicted_n": 256,
+            "predicted_ms": 2843.666,
+            "predicted_per_token_ms": 11.151631372549021,
+            "predicted_per_second": 89.6729784721553,
+            "draft_n": 600,
+            "draft_n_accepted": 167
+          },
+          "wallMs": 3041.0984850000004,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 140.558,
+            "prompt_per_token_ms": 2.5099642857142856,
+            "prompt_per_second": 398.41204342691276,
+            "predicted_n": 256,
+            "predicted_ms": 2080.324,
+            "predicted_per_token_ms": 8.158133333333334,
+            "predicted_per_second": 122.57706011179027,
+            "draft_n": 446,
+            "draft_n_accepted": 191
+          },
+          "wallMs": 2278.188577000001,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash7/results.json",
+      "startedAt": "2026-12-02T08:37:23.866Z",
+      "finishedAt": "2026-12-02T08:37:42.329Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "cuda1-native-256k",
+      "profile": "baseline",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "32803",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA1"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        48.3280210414518,
+        48.23409310541874,
+        48.100492681085626
+      ],
+      "decodeMedian": 48.23409310541874,
+      "decodeWorkloadsWallMs": 16408.486924,
+      "maxObservedTemperatureC": 76,
+      "observedDeviceMemoryMiB": {
+        "0": 899,
+        "1": 22666
+      },
+      "observedMinFreeMiB": {
+        "0": 23460,
+        "1": 1708
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 111.516,
+            "prompt_per_token_ms": 5.869263157894737,
+            "prompt_per_second": 170.37913841959897,
+            "predicted_n": 3,
+            "predicted_ms": 43.989,
+            "predicted_per_token_ms": 21.9945,
+            "predicted_per_second": 45.46591193252859
+          },
+          "wallMs": 158.5275189999993,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 133.946,
+            "prompt_per_token_ms": 3.2669756097560976,
+            "prompt_per_second": 306.09350036581907,
+            "predicted_n": 256,
+            "predicted_ms": 5276.442,
+            "predicted_per_token_ms": 20.691929411764708,
+            "predicted_per_second": 48.3280210414518
+          },
+          "wallMs": 5456.492560999999,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 133.578,
+            "prompt_per_token_ms": 2.4286909090909092,
+            "prompt_per_second": 411.74444893620205,
+            "predicted_n": 256,
+            "predicted_ms": 5286.717,
+            "predicted_per_token_ms": 20.732223529411762,
+            "predicted_per_second": 48.23409310541874
+          },
+          "wallMs": 5469.566511000001,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 132.642,
+            "prompt_per_token_ms": 2.368607142857143,
+            "prompt_per_second": 422.1890502254188,
+            "predicted_n": 256,
+            "predicted_ms": 5301.401,
+            "predicted_per_token_ms": 20.789807843137254,
+            "predicted_per_second": 48.100492681085626
+          },
+          "wallMs": 5482.427852000001,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 240.114,
+            "prompt_per_token_ms": 1.8470307692307693,
+            "prompt_per_second": 541.4094971555178,
+            "predicted_n": 34,
+            "predicted_ms": 683.625,
+            "predicted_per_token_ms": 20.71590909090909,
+            "predicted_per_second": 48.27207899067471
+          },
+          "wallMs": 972.5693549999996,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 229.466,
+            "prompt_per_token_ms": 2.0306725663716816,
+            "prompt_per_second": 492.44768288112397,
+            "predicted_n": 21,
+            "predicted_ms": 415.021,
+            "predicted_per_token_ms": 20.75105,
+            "predicted_per_second": 48.190332537389665
+          },
+          "wallMs": 691.8862540000009,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 213.395,
+            "prompt_per_token_ms": 3.334296875,
+            "prompt_per_second": 299.9133063098948,
+            "predicted_n": 81,
+            "predicted_ms": 1664.097,
+            "predicted_per_token_ms": 20.8012125,
+            "predicted_per_second": 48.07412067926329
+          },
+          "wallMs": 1923.725018000001,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-250000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 249794,
+            "prompt_ms": 435718.294,
+            "prompt_per_token_ms": 1.7443104878419817,
+            "prompt_per_second": 573.292431003597,
+            "predicted_n": 35,
+            "predicted_ms": 2059.984,
+            "predicted_per_token_ms": 60.58776470588235,
+            "predicted_per_second": 16.504982562971364
+          },
+          "wallMs": 437966.009528,
+          "promptTokens": 249794
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/cuda1-native-256k/results.json",
+      "startedAt": "2026-12-02T09:35:35.538Z",
+      "finishedAt": "2026-12-02T09:43:33.769Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "f17d9fbfeeecabf9bfe1f7cd19588d9b0b64bf5eb29738911f3df50140560648"
+    },
+    {
+      "id": "dflash7-functional-soak",
+      "profile": "dflash2",
+      "status": "failed",
+      "performanceOnly": false,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "40659",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        118.47647614720076,
+        94.14005825608311,
+        126.34852273802699
+      ],
+      "decodeMedian": 118.47647614720076,
+      "decodeWorkloadsWallMs": 7328.013744999998,
+      "maxObservedTemperatureC": 73,
+      "observedDeviceMemoryMiB": {
+        "0": 20214,
+        "1": 416
+      },
+      "observedMinFreeMiB": {
+        "0": 4145,
+        "1": 23958
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 141.416,
+            "prompt_per_token_ms": 7.442947368421052,
+            "prompt_per_second": 134.35537704361602,
+            "predicted_n": 3,
+            "predicted_ms": 41.483,
+            "predicted_per_token_ms": 20.7415,
+            "predicted_per_second": 48.212520791649595,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 185.8843649999999,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 124.505,
+            "prompt_per_token_ms": 3.0367073170731707,
+            "prompt_per_second": 329.30404401429666,
+            "predicted_n": 256,
+            "predicted_ms": 2152.326,
+            "predicted_per_token_ms": 8.44049411764706,
+            "predicted_per_second": 118.47647614720076,
+            "draft_n": 498,
+            "draft_n_accepted": 182
+          },
+          "wallMs": 2306.986615,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 113.72,
+            "prompt_per_token_ms": 2.0676363636363635,
+            "prompt_per_second": 483.64403798804085,
+            "predicted_n": 256,
+            "predicted_ms": 2708.73,
+            "predicted_per_token_ms": 10.622470588235295,
+            "predicted_per_second": 94.14005825608311,
+            "draft_n": 620,
+            "draft_n_accepted": 164
+          },
+          "wallMs": 2853.8213749999995,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 117.266,
+            "prompt_per_token_ms": 2.0940357142857144,
+            "prompt_per_second": 477.5467740009892,
+            "predicted_n": 256,
+            "predicted_ms": 2018.227,
+            "predicted_per_token_ms": 7.9146156862745105,
+            "predicted_per_second": 126.34852273802699,
+            "draft_n": 472,
+            "draft_n_accepted": 187
+          },
+          "wallMs": 2167.205754999999,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 201.834,
+            "prompt_per_token_ms": 1.5525692307692307,
+            "prompt_per_second": 644.0936611274612,
+            "predicted_n": 34,
+            "predicted_ms": 154.476,
+            "predicted_per_token_ms": 4.681090909090909,
+            "predicted_per_second": 213.6254175405888,
+            "draft_n": 35,
+            "draft_n_accepted": 28
+          },
+          "wallMs": 388.14801799999987,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 196.279,
+            "prompt_per_token_ms": 1.7369823008849556,
+            "prompt_per_second": 575.7111051105825,
+            "predicted_n": 21,
+            "predicted_ms": 94.102,
+            "predicted_per_token_ms": 4.7051,
+            "predicted_per_second": 212.53533399927736,
+            "draft_n": 21,
+            "draft_n_accepted": 17
+          },
+          "wallMs": 320.2158840000011,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 179.363,
+            "prompt_per_token_ms": 2.802546875,
+            "prompt_per_second": 356.8182958581201,
+            "predicted_n": 76,
+            "predicted_ms": 419.491,
+            "predicted_per_token_ms": 5.593213333333333,
+            "predicted_per_second": 178.7881027244923,
+            "draft_n": 98,
+            "draft_n_accepted": 61
+          },
+          "wallMs": 628.1791659999981,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-16000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 15758,
+            "prompt_ms": 10328.284,
+            "prompt_per_token_ms": 0.6554311460845285,
+            "prompt_per_second": 1525.7132743445088,
+            "predicted_n": 35,
+            "predicted_ms": 172.72,
+            "predicted_per_token_ms": 5.08,
+            "predicted_per_second": 196.85039370078738,
+            "draft_n": 35,
+            "draft_n_accepted": 30
+          },
+          "wallMs": 10555.242379,
+          "promptTokens": 15758
+        },
+        {
+          "name": "retrieval-60000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 23,
+            "prompt_n": 59745,
+            "prompt_ms": 49108.308,
+            "prompt_per_token_ms": 0.8219651518955561,
+            "prompt_per_second": 1216.596588911188,
+            "predicted_n": 35,
+            "predicted_ms": 216.643,
+            "predicted_per_token_ms": 6.371852941176471,
+            "predicted_per_second": 156.9402196239897,
+            "draft_n": 35,
+            "draft_n_accepted": 30
+          },
+          "wallMs": 49467.39422100001,
+          "promptTokens": 59768
+        },
+        {
+          "name": "production-agent-file-tools",
+          "status": "passed",
+          "agentElapsedMs": 9634
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "status": "failed"
+        },
+        {
+          "name": "production-semantic-screening",
+          "status": "passed"
+        },
+        {
+          "name": "stability-soak",
+          "status": "passed",
+          "completed": 137,
+          "bursts": 28,
+          "elapsedMs": 720001
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/dflash7-functional-soak/results.json",
+      "startedAt": "2026-12-02T08:54:58.220Z",
+      "finishedAt": "2026-12-02T09:08:39.581Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "015b3911affd1dd784eba132eb6bf085c87dd3574d04dcac7666e4cdd99f0cfc"
+    },
+    {
+      "id": "dflash7-native-256k",
+      "profile": "split-dflash2",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 262144,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "38781",
+        "--ctx-size",
+        "262144",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        105.4463668764429,
+        91.6700668472507,
+        125.53932679412928
+      ],
+      "decodeMedian": 105.4463668764429,
+      "decodeWorkloadsWallMs": 7795.5424299999995,
+      "maxObservedTemperatureC": 73,
+      "observedDeviceMemoryMiB": {
+        "0": 14257,
+        "1": 14716
+      },
+      "observedMinFreeMiB": {
+        "0": 10102,
+        "1": 9658
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 363.887,
+            "prompt_per_token_ms": 19.15194736842105,
+            "prompt_per_second": 52.21401149257874,
+            "predicted_n": 3,
+            "predicted_ms": 44.498,
+            "predicted_per_token_ms": 22.249,
+            "predicted_per_second": 44.945840262483706,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 411.2859179999996,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 149.591,
+            "prompt_per_token_ms": 3.6485609756097563,
+            "prompt_per_second": 274.08065993274994,
+            "predicted_n": 256,
+            "predicted_ms": 2418.291,
+            "predicted_per_token_ms": 9.483494117647059,
+            "predicted_per_second": 105.4463668764429,
+            "draft_n": 534,
+            "draft_n_accepted": 178
+          },
+          "wallMs": 2612.1523500000003,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 136.65,
+            "prompt_per_token_ms": 2.484545454545455,
+            "prompt_per_second": 402.48810830589093,
+            "predicted_n": 256,
+            "predicted_ms": 2781.715,
+            "predicted_per_token_ms": 10.908686274509805,
+            "predicted_per_second": 91.6700668472507,
+            "draft_n": 600,
+            "draft_n_accepted": 167
+          },
+          "wallMs": 2967.1424509999997,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 135.538,
+            "prompt_per_token_ms": 2.420321428571429,
+            "prompt_per_second": 413.1682627750151,
+            "predicted_n": 256,
+            "predicted_ms": 2031.236,
+            "predicted_per_token_ms": 7.96563137254902,
+            "predicted_per_second": 125.53932679412928,
+            "draft_n": 451,
+            "draft_n_accepted": 190
+          },
+          "wallMs": 2216.2476289999995,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 245.363,
+            "prompt_per_token_ms": 1.8874076923076923,
+            "prompt_per_second": 529.8272355652645,
+            "predicted_n": 34,
+            "predicted_ms": 162.487,
+            "predicted_per_token_ms": 4.9238484848484845,
+            "predicted_per_second": 203.09317053056554,
+            "draft_n": 35,
+            "draft_n_accepted": 28
+          },
+          "wallMs": 456.28761000000304,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 235.932,
+            "prompt_per_token_ms": 2.0878938053097342,
+            "prompt_per_second": 478.95156231456525,
+            "predicted_n": 21,
+            "predicted_ms": 99.199,
+            "predicted_per_token_ms": 4.95995,
+            "predicted_per_second": 201.6149356344318,
+            "draft_n": 21,
+            "draft_n_accepted": 17
+          },
+          "wallMs": 382.010886,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 220.085,
+            "prompt_per_token_ms": 3.438828125,
+            "prompt_per_second": 290.79673762409976,
+            "predicted_n": 90,
+            "predicted_ms": 477.189,
+            "predicted_per_token_ms": 5.361674157303371,
+            "predicted_per_second": 186.50890946773708,
+            "draft_n": 105,
+            "draft_n_accepted": 74
+          },
+          "wallMs": 771.0198360000031,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-250000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 249794,
+            "prompt_ms": 298224.146,
+            "prompt_per_token_ms": 1.1938803414013146,
+            "prompt_per_second": 837.6048799214267,
+            "predicted_n": 35,
+            "predicted_ms": 494.524,
+            "predicted_per_token_ms": 14.544823529411765,
+            "predicted_per_second": 68.75298266615978,
+            "draft_n": 42,
+            "draft_n_accepted": 29
+          },
+          "wallMs": 298906.96130499995,
+          "promptTokens": 249794
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/dflash7-native-256k/results.json",
+      "startedAt": "2026-12-02T08:44:47.496Z",
+      "finishedAt": "2026-12-02T08:50:10.122Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "ace08f23aad00b8b47818857630d917d2260d88f98a899f394d1da19fd19de40"
+    },
+    {
+      "id": "dflash7-validated",
+      "profile": "dflash2",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "39611",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        118.65906876362833,
+        95.01970075128911,
+        126.67326692342426
+      ],
+      "decodeMedian": 118.65906876362833,
+      "decodeWorkloadsWallMs": 7298.909819999997,
+      "maxObservedTemperatureC": 64,
+      "observedDeviceMemoryMiB": {
+        "0": 20118,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 4241,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 147.095,
+            "prompt_per_token_ms": 7.741842105263157,
+            "prompt_per_second": 129.16822461674428,
+            "predicted_n": 3,
+            "predicted_ms": 42.925,
+            "predicted_per_token_ms": 21.4625,
+            "predicted_per_second": 46.592894583576005,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 192.9323089999998,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 126.413,
+            "prompt_per_token_ms": 3.0832439024390244,
+            "prompt_per_second": 324.3337314991338,
+            "predicted_n": 256,
+            "predicted_ms": 2149.014,
+            "predicted_per_token_ms": 8.427505882352941,
+            "predicted_per_second": 118.65906876362833,
+            "draft_n": 498,
+            "draft_n_accepted": 182
+          },
+          "wallMs": 2306.721680999999,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 116.216,
+            "prompt_per_token_ms": 2.1130181818181817,
+            "prompt_per_second": 473.2566944310595,
+            "predicted_n": 256,
+            "predicted_ms": 2683.654,
+            "predicted_per_token_ms": 10.524133333333333,
+            "predicted_per_second": 95.01970075128911,
+            "draft_n": 620,
+            "draft_n_accepted": 164
+          },
+          "wallMs": 2832.825822999999,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 113.678,
+            "prompt_per_token_ms": 2.0299642857142857,
+            "prompt_per_second": 492.6195042136561,
+            "predicted_n": 256,
+            "predicted_ms": 2013.053,
+            "predicted_per_token_ms": 7.894325490196079,
+            "predicted_per_second": 126.67326692342426,
+            "draft_n": 472,
+            "draft_n_accepted": 187
+          },
+          "wallMs": 2159.362315999999,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 205.233,
+            "prompt_per_token_ms": 1.5787153846153847,
+            "prompt_per_second": 633.4263982887742,
+            "predicted_n": 34,
+            "predicted_ms": 157.333,
+            "predicted_per_token_ms": 4.767666666666667,
+            "predicted_per_second": 209.7462070894218,
+            "draft_n": 35,
+            "draft_n_accepted": 28
+          },
+          "wallMs": 394.815317999999,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 194.696,
+            "prompt_per_token_ms": 1.7229734513274335,
+            "prompt_per_second": 580.3919957266713,
+            "predicted_n": 21,
+            "predicted_ms": 94.635,
+            "predicted_per_token_ms": 4.73175,
+            "predicted_per_second": 211.3382997833782,
+            "draft_n": 21,
+            "draft_n_accepted": 17
+          },
+          "wallMs": 319.7803099999983,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 177.466,
+            "prompt_per_token_ms": 2.77290625,
+            "prompt_per_second": 360.63245917527865,
+            "predicted_n": 76,
+            "predicted_ms": 418.196,
+            "predicted_per_token_ms": 5.575946666666667,
+            "predicted_per_second": 179.34174406259265,
+            "draft_n": 98,
+            "draft_n_accepted": 61
+          },
+          "wallMs": 625.6989979999998,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-16000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 15758,
+            "prompt_ms": 10180.755,
+            "prompt_per_token_ms": 0.6460689808351313,
+            "prompt_per_second": 1547.822337341386,
+            "predicted_n": 35,
+            "predicted_ms": 173.089,
+            "predicted_per_token_ms": 5.090852941176471,
+            "predicted_per_second": 196.43073794406345,
+            "draft_n": 35,
+            "draft_n_accepted": 30
+          },
+          "wallMs": 10408.248184,
+          "promptTokens": 15758
+        },
+        {
+          "name": "production-agent-file-tools",
+          "status": "passed",
+          "agentElapsedMs": 9354
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "status": "passed"
+        },
+        {
+          "name": "production-semantic-screening",
+          "status": "passed"
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/dflash7-validated/results.json",
+      "startedAt": "2026-12-02T09:08:40.694Z",
+      "finishedAt": "2026-12-02T09:09:26.956Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "015b3911affd1dd784eba132eb6bf085c87dd3574d04dcac7666e4cdd99f0cfc"
+    },
+    {
+      "id": "mtp5-functional",
+      "profile": "mtp",
+      "status": "passed",
+      "performanceOnly": false,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "42671",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--device",
+        "CUDA0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "5"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        102.35393992425809,
+        92.65762788478624,
+        104.90813749795328
+      ],
+      "decodeMedian": 102.35393992425809,
+      "decodeWorkloadsWallMs": 8103.537064999999,
+      "maxObservedTemperatureC": 64,
+      "observedDeviceMemoryMiB": {
+        "0": 19116,
+        "1": 13
+      },
+      "observedMinFreeMiB": {
+        "0": 5243,
+        "1": 24361
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 144.989,
+            "prompt_per_token_ms": 7.631,
+            "prompt_per_second": 131.04442405975627,
+            "predicted_n": 3,
+            "predicted_ms": 48.507,
+            "predicted_per_token_ms": 24.2535,
+            "predicted_per_second": 41.231162512627044,
+            "draft_n": 5,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 196.16550899999947,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 116.524,
+            "prompt_per_token_ms": 2.8420487804878047,
+            "prompt_per_second": 351.8588445298823,
+            "predicted_n": 256,
+            "predicted_ms": 2491.355,
+            "predicted_per_token_ms": 9.770019607843137,
+            "predicted_per_second": 102.35393992425809,
+            "draft_n": 374,
+            "draft_n_accepted": 179
+          },
+          "wallMs": 2636.4297559999995,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 112.82,
+            "prompt_per_token_ms": 2.0512727272727274,
+            "prompt_per_second": 487.5022159191633,
+            "predicted_n": 256,
+            "predicted_ms": 2752.067,
+            "predicted_per_token_ms": 10.792419607843136,
+            "predicted_per_second": 92.65762788478624,
+            "draft_n": 418,
+            "draft_n_accepted": 171
+          },
+          "wallMs": 2894.253972999999,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 112.393,
+            "prompt_per_token_ms": 2.007017857142857,
+            "prompt_per_second": 498.2516704776988,
+            "predicted_n": 256,
+            "predicted_ms": 2430.698,
+            "predicted_per_token_ms": 9.532149019607843,
+            "predicted_per_second": 104.90813749795328,
+            "draft_n": 369,
+            "draft_n_accepted": 181
+          },
+          "wallMs": 2572.853336,
+          "promptTokens": 56
+        },
+        {
+          "name": "grounded-json-ru",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 130,
+            "prompt_ms": 198.646,
+            "prompt_per_token_ms": 1.5280461538461538,
+            "prompt_per_second": 654.430494447409,
+            "predicted_n": 34,
+            "predicted_ms": 230.307,
+            "predicted_per_token_ms": 6.978999999999999,
+            "predicted_per_second": 143.2870038687491,
+            "draft_n": 35,
+            "draft_n_accepted": 26
+          },
+          "wallMs": 458.746975,
+          "promptTokens": 130
+        },
+        {
+          "name": "contradictory-evidence",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 113,
+            "prompt_ms": 189.011,
+            "prompt_per_token_ms": 1.6726637168141592,
+            "prompt_per_second": 597.8488024506511,
+            "predicted_n": 21,
+            "predicted_ms": 134.449,
+            "predicted_per_token_ms": 6.72245,
+            "predicted_per_second": 148.75529011000452,
+            "draft_n": 20,
+            "draft_n_accepted": 16
+          },
+          "wallMs": 351.95280499999717,
+          "promptTokens": 113
+        },
+        {
+          "name": "thinking-sampling",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 64,
+            "prompt_ms": 176.147,
+            "prompt_per_token_ms": 2.752296875,
+            "prompt_per_second": 363.3328980907992,
+            "predicted_n": 76,
+            "predicted_ms": 587.335,
+            "predicted_per_token_ms": 7.831133333333334,
+            "predicted_per_second": 127.69543786765644,
+            "draft_n": 90,
+            "draft_n_accepted": 57
+          },
+          "wallMs": 791.2140280000021,
+          "promptTokens": 64
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "status": "passed"
+        },
+        {
+          "name": "intake-40",
+          "status": "passed"
+        },
+        {
+          "name": "intake-100",
+          "status": "passed"
+        },
+        {
+          "name": "retrieval-16000",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 15758,
+            "prompt_ms": 10501.885,
+            "prompt_per_token_ms": 0.6664478360197995,
+            "prompt_per_second": 1500.4925306266446,
+            "predicted_n": 35,
+            "predicted_ms": 228.232,
+            "predicted_per_token_ms": 6.7127058823529415,
+            "predicted_per_second": 148.97122226506363,
+            "draft_n": 30,
+            "draft_n_accepted": 28
+          },
+          "wallMs": 10777.202960999999,
+          "promptTokens": 15758
+        },
+        {
+          "name": "production-agent-file-tools",
+          "status": "passed",
+          "agentElapsedMs": 9684
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "status": "passed"
+        },
+        {
+          "name": "production-semantic-screening",
+          "status": "passed"
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/mtp5-functional/results.json",
+      "startedAt": "2026-12-02T08:42:13.332Z",
+      "finishedAt": "2026-12-02T08:43:06.096Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "14872155da3a7336a78f5342fbdf495f8abe5d379633bd397682b5bce7bb6d56"
+    },
+    {
+      "id": "row-baseline",
+      "profile": "split",
+      "status": "failed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "41709",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--split-mode",
+        "row"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      },
+      "decodeTokensPerSecond": [],
+      "decodeMedian": null,
+      "decodeWorkloadsWallMs": 0,
+      "maxObservedTemperatureC": 45,
+      "observedDeviceMemoryMiB": {
+        "0": 408,
+        "1": 11
+      },
+      "observedMinFreeMiB": {
+        "0": 23950,
+        "1": 24363
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [],
+      "rawReport": ".research/engine-validation/2026-12-02/row-baseline/results.json",
+      "startedAt": "2026-12-02T08:39:10.001Z",
+      "finishedAt": "2026-12-02T08:39:16.102Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "32eccd6347d1e4d5be3fb42a8d40afbb794eb73d4a2b9a5995fc8b7d17d760e9",
+      "error": "Error: GPU safety stop (process_exit): exit code=1 signal=null\n    at safetyStop (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:112:19)\n    at ChildProcess.<anonymous> (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:146:45)\n    at Object.onceWrapper (node:events:633:26)\n    at ChildProcess.emit (node:events:518:28)\n    at ChildProcess._handle.onexit (node:internal/child_process:293:12)",
+      "safetyFailure": {
+        "kind": "process_exit",
+        "reason": "exit code=1 signal=null",
+        "at": "2026-12-02T08:39:16.045Z"
+      }
+    },
+    {
+      "id": "split-baseline",
+      "profile": "split",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "38061",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      },
+      "decodeTokensPerSecond": [
+        48.77578517537477,
+        48.87860968532526,
+        48.40367526258994
+      ],
+      "decodeMedian": 48.77578517537477,
+      "decodeWorkloadsWallMs": 16168.351558999995,
+      "maxObservedTemperatureC": 64,
+      "observedDeviceMemoryMiB": {
+        "0": 10109,
+        "1": 9994
+      },
+      "observedMinFreeMiB": {
+        "0": 14250,
+        "1": 14380
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 96.728,
+            "prompt_per_token_ms": 5.090947368421053,
+            "prompt_per_second": 196.42709453312384,
+            "predicted_n": 3,
+            "predicted_ms": 44.06,
+            "predicted_per_token_ms": 22.03,
+            "predicted_per_second": 45.39264639128461
+          },
+          "wallMs": 143.64090300000134,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 121.088,
+            "prompt_per_token_ms": 2.9533658536585365,
+            "prompt_per_second": 338.5967230443975,
+            "predicted_n": 256,
+            "predicted_ms": 5228.004,
+            "predicted_per_token_ms": 20.501976470588236,
+            "predicted_per_second": 48.77578517537477
+          },
+          "wallMs": 5380.794818999999,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 115.89,
+            "prompt_per_token_ms": 2.107090909090909,
+            "prompt_per_second": 474.5879713521442,
+            "predicted_n": 256,
+            "predicted_ms": 5217.006,
+            "predicted_per_token_ms": 20.45884705882353,
+            "predicted_per_second": 48.87860968532526
+          },
+          "wallMs": 5369.538464999998,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 114.252,
+            "prompt_per_token_ms": 2.0402142857142858,
+            "prompt_per_second": 490.1445926548332,
+            "predicted_n": 256,
+            "predicted_ms": 5268.195,
+            "predicted_per_token_ms": 20.659588235294116,
+            "predicted_per_second": 48.40367526258994
+          },
+          "wallMs": 5418.0182749999985,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/split-baseline/results.json",
+      "startedAt": "2026-12-02T08:35:32.650Z",
+      "finishedAt": "2026-12-02T08:35:57.571Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "split-dflash7",
+      "profile": "split-dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "33795",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      },
+      "decodeTokensPerSecond": [
+        99.48074949967035,
+        87.13259941487897,
+        118.4374615368538
+      ],
+      "decodeMedian": 99.48074949967035,
+      "decodeWorkloadsWallMs": 8206.173363000002,
+      "maxObservedTemperatureC": 59,
+      "observedDeviceMemoryMiB": {
+        "0": 10882,
+        "1": 11486
+      },
+      "observedMinFreeMiB": {
+        "0": 13477,
+        "1": 12888
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 255.002,
+            "prompt_per_token_ms": 13.421157894736842,
+            "prompt_per_second": 74.50921953553305,
+            "predicted_n": 3,
+            "predicted_ms": 45.251,
+            "predicted_per_token_ms": 22.6255,
+            "predicted_per_second": 44.19791827804911,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 302.8386360000004,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 149.671,
+            "prompt_per_token_ms": 3.650512195121951,
+            "prompt_per_second": 273.93416226256255,
+            "predicted_n": 256,
+            "predicted_ms": 2563.31,
+            "predicted_per_token_ms": 10.052196078431372,
+            "predicted_per_second": 99.48074949967035,
+            "draft_n": 534,
+            "draft_n_accepted": 178
+          },
+          "wallMs": 2757.4416739999997,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 136.404,
+            "prompt_per_token_ms": 2.480072727272727,
+            "prompt_per_second": 403.21398199466296,
+            "predicted_n": 256,
+            "predicted_ms": 2926.574,
+            "predicted_per_token_ms": 11.476760784313726,
+            "predicted_per_second": 87.13259941487897,
+            "draft_n": 600,
+            "draft_n_accepted": 167
+          },
+          "wallMs": 3112.2589800000005,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 134.828,
+            "prompt_per_token_ms": 2.407642857142857,
+            "prompt_per_second": 415.3439938291749,
+            "predicted_n": 256,
+            "predicted_ms": 2153.035,
+            "predicted_per_token_ms": 8.44327450980392,
+            "predicted_per_second": 118.4374615368538,
+            "draft_n": 451,
+            "draft_n_accepted": 190
+          },
+          "wallMs": 2336.4727090000015,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/split-dflash7/results.json",
+      "startedAt": "2026-12-02T08:37:45.419Z",
+      "finishedAt": "2026-12-02T08:38:03.581Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "199a6e2a44e29f9d891891a5790a0c5a5cb338e119ec8bc2f3c300c6d6dd2e76"
+    },
+    {
+      "id": "split-graphs-on-dflash7",
+      "profile": "split-dflash2",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "37933",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": null
+      },
+      "decodeTokensPerSecond": [
+        105.27197944760695,
+        93.3902073592216,
+        124.80783264591136
+      ],
+      "decodeMedian": 105.27197944760695,
+      "decodeWorkloadsWallMs": 7753.638346000002,
+      "maxObservedTemperatureC": 58,
+      "observedDeviceMemoryMiB": {
+        "0": 10913,
+        "1": 11500
+      },
+      "observedMinFreeMiB": {
+        "0": 13446,
+        "1": 12874
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 257.552,
+            "prompt_per_token_ms": 13.555368421052632,
+            "prompt_per_second": 73.77151021929552,
+            "predicted_n": 3,
+            "predicted_ms": 44.258,
+            "predicted_per_token_ms": 22.129,
+            "predicted_per_second": 45.18957024718695,
+            "draft_n": 7,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 304.5640370000001,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 147.984,
+            "prompt_per_token_ms": 3.6093658536585367,
+            "prompt_per_second": 277.0569791328792,
+            "predicted_n": 256,
+            "predicted_ms": 2422.297,
+            "predicted_per_token_ms": 9.499203921568627,
+            "predicted_per_second": 105.27197944760695,
+            "draft_n": 534,
+            "draft_n_accepted": 178
+          },
+          "wallMs": 2613.6119280000003,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 134.884,
+            "prompt_per_token_ms": 2.4524363636363633,
+            "prompt_per_second": 407.7577770528751,
+            "predicted_n": 256,
+            "predicted_ms": 2730.479,
+            "predicted_per_token_ms": 10.707760784313725,
+            "predicted_per_second": 93.3902073592216,
+            "draft_n": 600,
+            "draft_n_accepted": 167
+          },
+          "wallMs": 2912.6791630000007,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 135.433,
+            "prompt_per_token_ms": 2.4184464285714284,
+            "prompt_per_second": 413.4885884533312,
+            "predicted_n": 256,
+            "predicted_ms": 2043.141,
+            "predicted_per_token_ms": 8.012317647058824,
+            "predicted_per_second": 124.80783264591136,
+            "draft_n": 451,
+            "draft_n_accepted": 190
+          },
+          "wallMs": 2227.3472550000006,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/split-graphs-on-dflash7/results.json",
+      "startedAt": "2026-12-02T08:39:57.231Z",
+      "finishedAt": "2026-12-02T08:40:14.450Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "32eccd6347d1e4d5be3fb42a8d40afbb794eb73d4a2b9a5995fc8b7d17d760e9"
+    },
+    {
+      "id": "tensor-baseline",
+      "profile": "split",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "35831",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--split-mode",
+        "tensor"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      },
+      "decodeTokensPerSecond": [
+        62.647698090178785,
+        62.62089823907578,
+        62.42175860942926
+      ],
+      "decodeMedian": 62.62089823907578,
+      "decodeWorkloadsWallMs": 12830.553343000005,
+      "maxObservedTemperatureC": 64,
+      "observedDeviceMemoryMiB": {
+        "0": 9790,
+        "1": 9388
+      },
+      "observedMinFreeMiB": {
+        "0": 14569,
+        "1": 14986
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 129.794,
+            "prompt_per_token_ms": 6.831263157894737,
+            "prompt_per_second": 146.38581136262076,
+            "predicted_n": 3,
+            "predicted_ms": 43.715,
+            "predicted_per_token_ms": 21.8575,
+            "predicted_per_second": 45.75088642342445
+          },
+          "wallMs": 176.46637999999984,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 151.134,
+            "prompt_per_token_ms": 3.686195121951219,
+            "prompt_per_second": 271.2824381012876,
+            "predicted_n": 256,
+            "predicted_ms": 4070.381,
+            "predicted_per_token_ms": 15.962278431372548,
+            "predicted_per_second": 62.647698090178785
+          },
+          "wallMs": 4270.949558,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 148.507,
+            "prompt_per_token_ms": 2.700127272727273,
+            "prompt_per_second": 370.3529126573158,
+            "predicted_n": 256,
+            "predicted_ms": 4072.123,
+            "predicted_per_token_ms": 15.969109803921569,
+            "predicted_per_second": 62.62089823907578
+          },
+          "wallMs": 4272.831628000002,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 149.089,
+            "prompt_per_token_ms": 2.662303571428571,
+            "prompt_per_second": 375.61456579626935,
+            "predicted_n": 256,
+            "predicted_ms": 4085.114,
+            "predicted_per_token_ms": 16.020054901960783,
+            "predicted_per_second": 62.42175860942926
+          },
+          "wallMs": 4286.772157000003,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/tensor-baseline/results.json",
+      "startedAt": "2026-12-02T08:40:17.503Z",
+      "finishedAt": "2026-12-02T08:40:38.502Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "32eccd6347d1e4d5be3fb42a8d40afbb794eb73d4a2b9a5995fc8b7d17d760e9"
+    },
+    {
+      "id": "tensor-baseline-repeat",
+      "profile": "split",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "45445",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--split-mode",
+        "tensor"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      },
+      "decodeTokensPerSecond": [
+        62.9668809022191,
+        62.94536934367974,
+        62.78278412348955
+      ],
+      "decodeMedian": 62.94536934367974,
+      "decodeWorkloadsWallMs": 12765.076012,
+      "maxObservedTemperatureC": 63,
+      "observedDeviceMemoryMiB": {
+        "0": 9774,
+        "1": 9388
+      },
+      "observedMinFreeMiB": {
+        "0": 14585,
+        "1": 14986
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 131.059,
+            "prompt_per_token_ms": 6.897842105263158,
+            "prompt_per_second": 144.97287481210753,
+            "predicted_n": 3,
+            "predicted_ms": 42.447,
+            "predicted_per_token_ms": 21.2235,
+            "predicted_per_second": 47.11758192569557
+          },
+          "wallMs": 176.63186200000018,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 151.756,
+            "prompt_per_token_ms": 3.7013658536585368,
+            "prompt_per_second": 270.1705369145207,
+            "predicted_n": 256,
+            "predicted_ms": 4049.748,
+            "predicted_per_token_ms": 15.881364705882353,
+            "predicted_per_second": 62.9668809022191
+          },
+          "wallMs": 4251.634609000001,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 148.14,
+            "prompt_per_token_ms": 2.693454545454545,
+            "prompt_per_second": 371.27041987309303,
+            "predicted_n": 256,
+            "predicted_ms": 4051.132,
+            "predicted_per_token_ms": 15.886792156862745,
+            "predicted_per_second": 62.94536934367974
+          },
+          "wallMs": 4251.299287,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 147.832,
+            "prompt_per_token_ms": 2.6398571428571427,
+            "prompt_per_second": 378.8083770766816,
+            "predicted_n": 256,
+            "predicted_ms": 4061.623,
+            "predicted_per_token_ms": 15.927933333333334,
+            "predicted_per_second": 62.78278412348955
+          },
+          "wallMs": 4262.142115999999,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/tensor-baseline-repeat/results.json",
+      "startedAt": "2026-12-02T08:43:19.397Z",
+      "finishedAt": "2026-12-02T08:43:40.915Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "14872155da3a7336a78f5342fbdf495f8abe5d379633bd397682b5bce7bb6d56"
+    },
+    {
+      "id": "tensor-dflash7",
+      "profile": "split-dflash2",
+      "status": "failed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "35619",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--split-mode",
+        "tensor",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      },
+      "decodeTokensPerSecond": [],
+      "decodeMedian": null,
+      "decodeWorkloadsWallMs": 0,
+      "maxObservedTemperatureC": 54,
+      "observedDeviceMemoryMiB": {
+        "0": 11267,
+        "1": 10864
+      },
+      "observedMinFreeMiB": {
+        "0": 13092,
+        "1": 13510
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [],
+      "rawReport": ".research/engine-validation/2026-12-02/tensor-dflash7/results.json",
+      "startedAt": "2026-12-02T08:40:41.624Z",
+      "finishedAt": "2026-12-02T08:40:52.091Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd",
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "32eccd6347d1e4d5be3fb42a8d40afbb794eb73d4a2b9a5995fc8b7d17d760e9",
+      "error": "Error: GPU safety stop (process_exit): exit code=null signal=SIGABRT\n    at safetyStop (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:112:19)\n    at ChildProcess.<anonymous> (file:///home/user/workspace/one-click-research-agent/scripts/eval-engine.mjs:146:45)\n    at Object.onceWrapper (node:events:633:26)\n    at ChildProcess.emit (node:events:518:28)\n    at ChildProcess._handle.onexit (node:internal/child_process:293:12)",
+      "safetyFailure": {
+        "kind": "process_exit",
+        "reason": "exit code=null signal=SIGABRT",
+        "at": "2026-12-02T08:40:51.665Z"
+      }
+    },
+    {
+      "id": "tensor-mtp5",
+      "profile": "split-mtp",
+      "status": "passed",
+      "performanceOnly": true,
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "45965",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--tensor-split",
+        "1,1",
+        "--split-mode",
+        "tensor",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "5"
+      ],
+      "environment": {
+        "GGML_CUDA_DISABLE_GRAPHS": "1"
+      },
+      "decodeTokensPerSecond": [
+        97.16206747162582,
+        94.15211954882305,
+        111.70203678808022
+      ],
+      "decodeMedian": 97.16206747162582,
+      "decodeWorkloadsWallMs": 8670.085263,
+      "maxObservedTemperatureC": 60,
+      "observedDeviceMemoryMiB": {
+        "0": 10555,
+        "1": 10008
+      },
+      "observedMinFreeMiB": {
+        "0": 13804,
+        "1": 14366
+      },
+      "backendRuntime": {
+        "flashAttentionKernels": null,
+        "offloadedLayers": [],
+        "fallbackWarnings": []
+      },
+      "cases": [
+        {
+          "name": "warmup",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 19,
+            "prompt_ms": 221.974,
+            "prompt_per_token_ms": 11.682842105263157,
+            "prompt_per_second": 85.59561029670142,
+            "predicted_n": 3,
+            "predicted_ms": 66.927,
+            "predicted_per_token_ms": 33.4635,
+            "predicted_per_second": 29.883305691275567,
+            "draft_n": 5,
+            "draft_n_accepted": 1
+          },
+          "wallMs": 291.5493180000012,
+          "promptTokens": 19
+        },
+        {
+          "name": "decode-1",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 41,
+            "prompt_ms": 232.146,
+            "prompt_per_token_ms": 5.662097560975609,
+            "prompt_per_second": 176.6129935471643,
+            "predicted_n": 256,
+            "predicted_ms": 2624.481,
+            "predicted_per_token_ms": 10.292082352941177,
+            "predicted_per_second": 97.16206747162582,
+            "draft_n": 403,
+            "draft_n_accepted": 174
+          },
+          "wallMs": 2964.929501999999,
+          "promptTokens": 41
+        },
+        {
+          "name": "decode-2",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 55,
+            "prompt_ms": 222.593,
+            "prompt_per_token_ms": 4.047145454545454,
+            "prompt_per_second": 247.08773411562808,
+            "predicted_n": 256,
+            "predicted_ms": 2708.383,
+            "predicted_per_token_ms": 10.621109803921568,
+            "predicted_per_second": 94.15211954882305,
+            "draft_n": 418,
+            "draft_n_accepted": 171
+          },
+          "wallMs": 3042.234568,
+          "promptTokens": 55
+        },
+        {
+          "name": "decode-3",
+          "status": "passed",
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 56,
+            "prompt_ms": 259.923,
+            "prompt_per_token_ms": 4.641482142857143,
+            "prompt_per_second": 215.44842126322027,
+            "predicted_n": 256,
+            "predicted_ms": 2282.859,
+            "predicted_per_token_ms": 8.952388235294118,
+            "predicted_per_second": 111.70203678808022,
+            "draft_n": 342,
+            "draft_n_accepted": 186
+          },
+          "wallMs": 2662.921193000002,
+          "promptTokens": 56
+        }
+      ],
+      "rawReport": ".research/engine-validation/2026-12-02/tensor-mtp5/results.json",
+      "startedAt": "2026-12-02T08:43:57.501Z",
+      "finishedAt": "2026-12-02T08:44:15.336Z",
+      "modelSha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+      "draftSha256": null,
+      "version": "version: 1.1.0-dev (build 12900, commit 441d04598)\nbuilt with GNU 13.3.0 for Linux x86_64",
+      "testCodeSha256": "ace08f23aad00b8b47818857630d917d2260d88f98a899f394d1da19fd19de40"
+    }
+  ]
+}

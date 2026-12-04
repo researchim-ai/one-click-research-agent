@@ -31,3 +31,7 @@ Thumbs.db
 # Cursor
 .cursorignore
 .cursorindexingignore
+
+# Headless engine and local GPU evaluation artifacts
+dist-headless/
+.research/engine-validation/

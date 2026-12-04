@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-02",
+  "scope": "Measured on this machine and exact Q3 target, not a universal hardware default. Quality/stability are bounded by recorded fixtures and runtime.",
+  "hardware": {
+    "gpus": [
+      "NVIDIA GeForce RTX 3090 Ti",
+      "NVIDIA GeForce RTX 3090"
+    ],
+    "driver": "570.211.01",
+    "interconnect": "PCIe PHB, no NVLink"
+  },
+  "binary": {
+    "path": "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/cuda/llama-b12900/llama-server",
+    "release": "b12900",
+    "commit": "441d04598",
+    "archiveSha256": "bf5c5e758a8e9ec9c492951c4e06243ce4346627dc485a4a7a735c468a8e017e"
+  },
+  "model": {
+    "path": "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+    "bytes": 13441059904,
+    "sha256": "00cf92e666c6af6566996c38c89a44ccdb6449ea25ef0f112a452c853b2a71e2",
+    "quant": "UD-Q3_K_XL"
+  },
+  "draft": {
+    "path": "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+    "sha256": "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd"
+  },
+  "generation": {
+    "appConfigPatch": {
+      "gpuMode": "single",
+      "gpuIndex": 0,
+      "ctxSize": 131072,
+      "speculativeDecoding": "dflash2",
+      "dflashDraftTokens": 7,
+      "speculativeDraftModelPath": "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+      "cudaGraphs": "on",
+      "inferenceUbatch": 512,
+      "speculativeDraftUbatch": null,
+      "speculativeDraftCache": "f16"
+    },
+    "decodeMedianTokensPerSecond": 119.17513978542866,
+    "validationReport": ".research/engine-validation/2026-12-02/dflash7-validated/results.json",
+    "soak": {
+      "completed": 137,
+      "bursts": 28,
+      "elapsedMs": 720001
+    }
+  },
+  "largeColdInputShortAnswer": {
+    "appConfigPatch": {
+      "gpuMode": "split",
+      "gpuIndex": null,
+      "ctxSize": 262144,
+      "speculativeDecoding": "off",
+      "cudaGraphs": "on",
+      "inferenceUbatch": 512,
+      "speculativeDraftUbatch": null,
+      "speculativeDraftCache": "f16"
+    },
+    "promptTokens": 249794,
+    "wallMs": 213110.453885,
+    "validationReport": ".research/engine-validation/2026-12-02/baseline-native-256k/results.json"
+  },
+  "fallbackWithoutExternalDraft": {
+    "appConfigPatch": {
+      "gpuMode": "single",
+      "gpuIndex": 0,
+      "ctxSize": 131072,
+      "speculativeDecoding": "mtp",
+      "speculativeDraftTokens": 5,
+      "cudaGraphs": "on",
+      "inferenceUbatch": 512,
+      "speculativeDraftUbatch": null,
+      "speculativeDraftCache": "f16"
+    },
+    "note": "MTP 4 and 5 are effectively tied on aggregate wall time in this small suite; 5 was additionally functionally validated.",
+    "validationReport": ".research/engine-validation/2026-12-02/mtp5-functional/results.json"
+  },
+  "single3090LargeContext": {
+    "appConfigPatch": {
+      "gpuMode": "single",
+      "gpuIndex": 1,
+      "ctxSize": 262144,
+      "speculativeDecoding": "off",
+      "cudaGraphs": "on",
+      "inferenceUbatch": 512,
+      "speculativeDraftUbatch": null,
+      "speculativeDraftCache": "f16"
+    },
+    "promptTokens": 249794,
+    "wallMs": 437966.009528,
+    "observedVRAMMiB": 22666,
+    "minObservedFreeVRAMMiB": 1708,
+    "maxObservedTemperatureC": 76,
+    "rawReport": ".research/engine-validation/2026-12-02/cuda1-native-256k/results.json",
+    "dflash2SameContext": "Initial ubatch512 launch failed allocation. Later ubatch128 passed the full 249794-token input and 14 functional checks; see single3090DflashLargeContext."
+  },
+  "single3090DflashLargeContext": {
+    "appConfigPatch": {
+      "gpuMode": "single",
+      "gpuIndex": 1,
+      "ctxSize": 262144,
+      "speculativeDecoding": "dflash2",
+      "dflashDraftTokens": 7,
+      "speculativeDraftModelPath": "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+      "inferenceUbatch": 128,
+      "speculativeDraftUbatch": null,
+      "speculativeDraftCache": "f16",
+      "cudaGraphs": "on"
+    },
+    "targetCache": "q8_0/q8_0",
+    "requiredGpuOffload": "all target and draft layers; verify actual launcher selection",
+    "promptTokens": 249794,
+    "wallMs": 446750.39059,
+    "fullContextDecodeTokensPerSecond": 66.81628273506557,
+    "functionalChecks": 14,
+    "observedVRAMMiB": 23972,
+    "minObservedFreeVRAMMiB": 402,
+    "maxObservedTemperatureC": 75,
+    "note": "Tight VRAM margin. Display/other GPU workloads reduce it. App configuration does not override conservative memory planning; exact test flags and hardware are in rawReport.",
+    "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-ub128-long/results.json"
+  },
+  "experimentalSingle3090MixedKv": {
+    "status": "all 14 functional fixtures passed; general quality equivalence not established",
+    "productionDefault": false,
+    "engineCliOptions": [
+      "--device",
+      "CUDA1",
+      "--profiles",
+      "dflash2",
+      "--ctx",
+      "262144",
+      "--ubatch",
+      "512",
+      "--cache-k",
+      "q8_0",
+      "--cache-v",
+      "q4_0"
+    ],
+    "draftCache": "F16 default; draft ubatch follows target512",
+    "promptTokens": 249794,
+    "wallMs": 438461.941767,
+    "fullContextDecodeTokensPerSecond": 65.44263279561304,
+    "warm": {
+      "timings": {
+        "cache_n": 249829,
+        "prompt_n": 31,
+        "prompt_ms": 610.301,
+        "prompt_per_token_ms": 19.687129032258067,
+        "prompt_per_second": 50.79460790659035,
+        "predicted_n": 12,
+        "predicted_ms": 344.611,
+        "predicted_per_token_ms": 31.328272727272726,
+        "predicted_per_second": 31.920048982766076,
+        "draft_n": 28,
+        "draft_n_accepted": 7
+      },
+      "wallMs": 1112.6686769999797,
+      "promptTokens": 249860,
+      "cachedTokens": 249829,
+      "parsed": {
+        "sum": 222709
+      },
+      "passed": true
+    },
+    "observedVRAMMiB": 22622,
+    "minObservedFreeVRAMMiB": 1752,
+    "maxObservedTemperatureC": 76,
+    "rawReport": ".research/engine-validation/2026-12-02/cuda1-dflash-256k-q8q4-long/results.json",
+    "note": "Target KV precision is exposed in eval CLI; installed user app/configuration was not changed."
+  }
+}

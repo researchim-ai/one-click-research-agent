@@ -1,0 +1,48 @@
+name: Engine compatibility
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-14]
+        node: ['20.19.1', '22']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install setuptools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Record actual platform and runtime
+        run: node -e "console.log(process.platform, process.arch, process.versions.node)"
+      - run: npm ci
+      - name: Production engine, fault recovery and worker protocol
+        run: npm test -- --reporter=default --reporter=junit --outputFile=engine-tests.xml
+      - name: Typecheck and production application build
+        run: npm run build
+      - name: Build standalone engine
+        run: npm run build:engine
+      - name: Load standalone engine without Electron UI or GPU
+        run: node -e "const e=require('./dist-headless/engine.cjs'); for(const name of ['AgentEngine','runHeadless','inspectAgentJournal','resolveAgentAction']) if(typeof e[name] !== 'function') throw new Error('Missing engine export '+name)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-tests-${{ matrix.os }}-node-${{ matrix.node }}
+          path: engine-tests.xml
+          if-no-files-found: warn
+          retention-days: 7

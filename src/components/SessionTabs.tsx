@@ -5,11 +5,12 @@ interface Props {
   sessions: SessionInfo[]
   activeSessionId: string | null
   busy: boolean
+  runningSessionIds?: string[]
   onNew: () => void
   onNewResearch?: () => void
   onSwitch: (id: string) => void
   onDelete: (id: string) => void
-  onCollapse: () => void
+  onCollapse?: () => void
   appLanguage?: 'ru' | 'en'
 }
 
@@ -17,6 +18,7 @@ export function SessionTabs({
   sessions,
   activeSessionId,
   busy,
+  runningSessionIds = [],
   onNew,
   onNewResearch,
   onSwitch,
@@ -80,7 +82,7 @@ export function SessionTabs({
                 ${busy && !isActive ? 'opacity-40 cursor-not-allowed' : ''}
               `}
             >
-              <span className="max-w-[120px] truncate">{s.title || (L ? 'Новый чат' : 'New chat')}</span>
+              <span className="max-w-[120px] truncate">{runningSessionIds.includes(s.id) ? '● ' : ''}{s.title || (L ? 'Новый чат' : 'New chat')}</span>
               {s.messageCount > 0 && (
                 <span className="text-[9px] text-zinc-600">{s.messageCount}</span>
               )}
@@ -90,7 +92,7 @@ export function SessionTabs({
                 <span
                   onClick={(e) => {
                     e.stopPropagation()
-                    if (!busy) onDelete(s.id)
+                    if (!runningSessionIds.includes(s.id)) onDelete(s.id)
                   }}
                   className="w-4 h-4 flex items-center justify-center rounded text-zinc-600 hover:text-red-400 hover:bg-red-500/10 text-[9px] transition-colors"
                 >
@@ -111,7 +113,7 @@ export function SessionTabs({
             className="h-6 px-2 flex items-center justify-center rounded bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer text-[10px] transition-colors"
             title={L ? 'Новое исследование с планом и checkpoint’ами' : 'New research with plan and checkpoints'}
           >
-            {L ? 'Research' : 'Research'}
+            {L ? 'Исследование' : 'Research'}
           </button>
         )}
         <button
@@ -122,13 +124,13 @@ export function SessionTabs({
         >
           +
         </button>
-        <button
+        {onCollapse && <button
           onClick={onCollapse}
           className="w-6 h-6 flex items-center justify-center rounded hover:bg-zinc-800 text-zinc-500 hover:text-zinc-200 cursor-pointer text-xs transition-colors"
           title={L ? 'Свернуть чат' : 'Collapse chat'}
         >
           ▶
-        </button>
+        </button>}
       </div>
 
       {/* Context menu */}

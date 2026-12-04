@@ -1,0 +1,304 @@
+{
+  "date": "2026-12-02",
+  "stage": "Pi-inspired harness foundation / P0 first package",
+  "implemented": [
+    "per-run async state and AgentEngine instance cancellation",
+    "scoped cloned configuration",
+    "workspace-namespaced source trackers",
+    "in-process session and research directory leases",
+    "run/session event correlation",
+    "central full-schema registry for native and recovered model calls",
+    "structured tool_outcome events",
+    "schema-aware XML string recovery",
+    "compact schemas preserve constraints",
+    "length-limited generations execute no tools",
+    "dedup preserves native call/result pairing",
+    "cancel pending approval and reject late approval effects",
+    "atomic single-file session replacement with payload fsync",
+    "independent per-session debounce",
+    "surface final checkpoint failures"
+  ],
+  "tests": {
+    "passed": 307,
+    "skipped": 3,
+    "testFilesPassed": 43,
+    "testFilesSkipped": 1,
+    "newRegressionTests": 15,
+    "scope": "full Vitest suite; mocked transport tests execute production loops, not real model quality",
+    "skippedReason": "existing live intake suite: no server at default port 7863"
+  },
+  "productionBuild": {
+    "status": "passed",
+    "typecheck": true,
+    "warnings": [
+      "existing large-chunk warnings"
+    ]
+  },
+  "realModelRuns": [
+    {
+      "rawReport": ".research/engine-validation/2026-12-02/harness-p0-regression/results.json",
+      "status": "passed",
+      "passed": 16,
+      "total": 16,
+      "caseResults": [
+        {
+          "name": "warmup",
+          "passed": true
+        },
+        {
+          "name": "decode-1",
+          "passed": true
+        },
+        {
+          "name": "grounded-json-ru",
+          "passed": true
+        },
+        {
+          "name": "contradictory-evidence",
+          "passed": true
+        },
+        {
+          "name": "thinking-sampling",
+          "passed": true
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "passed": true
+        },
+        {
+          "name": "intake-40",
+          "passed": true
+        },
+        {
+          "name": "intake-100",
+          "passed": true
+        },
+        {
+          "name": "retrieval-16000",
+          "passed": true
+        },
+        {
+          "name": "retrieval-60000",
+          "passed": true
+        },
+        {
+          "name": "production-agent-file-tools",
+          "passed": true
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "passed": true
+        },
+        {
+          "name": "production-semantic-screening",
+          "passed": true
+        },
+        {
+          "name": "production-source-summary-injection",
+          "passed": true
+        },
+        {
+          "name": "production-cited-contradiction-synthesis",
+          "passed": true
+        },
+        {
+          "name": "production-managed-report-pipeline",
+          "passed": true
+        }
+      ],
+      "engineBundleSha256": "1f08f1cda7ea358e6d88b4d7875808b23d6cbf88c1903b0c0c972ecab9a50797",
+      "suiteVersion": "headless-v3",
+      "startedAt": "2026-12-02T16:32:19.559Z",
+      "finishedAt": "2026-12-02T16:34:18.488Z",
+      "device": "CUDA1 / RTX 3090",
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "44893",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "observedGpuMaxTemperatureC": 74,
+      "observedGpuMinFreeMiB": 4702,
+      "managedReportChars": 8598,
+      "postReportGatesPassed": 19,
+      "postReportGatesTotal": 19
+    },
+    {
+      "rawReport": ".research/engine-validation/2026-12-02/harness-p0-final/results.json",
+      "status": "passed",
+      "passed": 16,
+      "total": 16,
+      "caseResults": [
+        {
+          "name": "warmup",
+          "passed": true
+        },
+        {
+          "name": "decode-1",
+          "passed": true
+        },
+        {
+          "name": "grounded-json-ru",
+          "passed": true
+        },
+        {
+          "name": "contradictory-evidence",
+          "passed": true
+        },
+        {
+          "name": "thinking-sampling",
+          "passed": true
+        },
+        {
+          "name": "tool-call-roundtrip",
+          "passed": true
+        },
+        {
+          "name": "intake-40",
+          "passed": true
+        },
+        {
+          "name": "intake-100",
+          "passed": true
+        },
+        {
+          "name": "retrieval-16000",
+          "passed": true
+        },
+        {
+          "name": "retrieval-60000",
+          "passed": true
+        },
+        {
+          "name": "production-agent-file-tools",
+          "passed": true
+        },
+        {
+          "name": "production-auxiliary-critic",
+          "passed": true
+        },
+        {
+          "name": "production-semantic-screening",
+          "passed": true
+        },
+        {
+          "name": "production-source-summary-injection",
+          "passed": true
+        },
+        {
+          "name": "production-cited-contradiction-synthesis",
+          "passed": true
+        },
+        {
+          "name": "production-managed-report-pipeline",
+          "passed": true
+        }
+      ],
+      "engineBundleSha256": "e1109cd4c0d6fb9995c6f3e44f73b90ee8f2b7d8ba41b4cbb5d05a40c3580be0",
+      "suiteVersion": "headless-v3",
+      "startedAt": "2026-12-02T16:36:13.833Z",
+      "finishedAt": "2026-12-02T16:38:28.279Z",
+      "device": "CUDA1 / RTX 3090",
+      "ctx": 131072,
+      "launch": [
+        "--model",
+        "/home/user/.one-click-agent/models/Qwen3.8-27B-UD-Q3_K_XL.gguf",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "42925",
+        "--ctx-size",
+        "131072",
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "999",
+        "--flash-attn",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--batch-size",
+        "2048",
+        "--ubatch-size",
+        "512",
+        "--jinja",
+        "--reasoning-budget",
+        "-1",
+        "--metrics",
+        "--log-verbosity",
+        "4",
+        "--device",
+        "CUDA1",
+        "--spec-type",
+        "draft-dflash2",
+        "--model-draft",
+        "/home/user/workspace/one-click-research-agent/.research/engine-validation/2026-12-02/assets/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+        "--spec-draft-n-max",
+        "7"
+      ],
+      "observedGpuMaxTemperatureC": 74,
+      "observedGpuMinFreeMiB": 3507,
+      "managedReportChars": 8848,
+      "postReportGatesPassed": 19,
+      "postReportGatesTotal": 19
+    }
+  ],
+  "remaining": [
+    "durable task journal with crash recovery and idempotent replay",
+    "persisted steering/follow-up and UI integration",
+    "phase-based tool loadouts and deferred discovery",
+    "provider/context interfaces and versioned RPC",
+    "independent research quality A/B benchmark"
+  ],
+  "limits": [
+    "single-file atomicity is not a multi-artifact transaction",
+    "leases are process-local",
+    "cancellation does not roll back completed tool actions",
+    "no general research quality or speed improvement established"
+  ],
+  "sourceSha256": {
+    "electron/agent.ts": "47635573ec808c8dee08ac6959dd0b036878b3e842943c55c4a6e0c443c52547",
+    "electron/config.ts": "fe21606e0be4ba18a022e62b0c8b67f3434e72d5355cb9c63afbdbc626c1f313",
+    "electron/sources.ts": "7fc0e838cb89d9884317d3738ef54b6be5aa7a59e06f6e53012a16c17741d0da",
+    "electron/tool-registry.ts": "4add023393154285b2100ede2bd496ecfc8e3cd448c0857d6628ae6ff8ee0f3b",
+    "electron/atomic-file.ts": "579d8271101ce2ac29870f776f3eb898b74e20eafb0bb4ae7c147da3336bc994",
+    "electron/types.ts": "3686d8c4cbc776bc4c75f7860228825417801b16d776500dbb11bb40f6e72236",
+    "electron/agent-worker.ts": "a89f44730ab78c36fac5dd3e41287817634d9738464ce09a671f96eb8315ffba",
+    "electron/headless.ts": "a27d359acdf3df925b4d8a13759dd1ce067217b5e3fc3206c462661fbb78650d"
+  }
+}

@@ -13,6 +13,8 @@ interface Props {
 type Tab = 'model' | 'agent' | 'tools' | 'research' | 'prompts'
 
 const CTX_OPTIONS = [
+  { value: 1048576, label: '1M' },
+  { value: 524288, label: '512K' },
   { value: 262144, label: '262K' },
   { value: 131072, label: '131K' },
   { value: 65536,  label: '65K' },
@@ -71,7 +73,7 @@ function pickQuantForFamily(
 }
 
 function displayQuant(quant: string): string {
-  return quant.replace(/^9B-/, '').replace(/^36-/, '').replace(/^UD-/, '')
+  return quant.replace(/^9B-/, '').replace(/^4-/, '').replace(/^27-/, '').replace(/^UD-/, '')
 }
 
 function isFullGpuCtx(optionValue: number, selected?: ModelVariantInfo | null): boolean {
@@ -648,7 +650,7 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
 // llama.cpp version / update
 // ---------------------------------------------------------------------------
 
-function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }) {
+export function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }) {
   const L = appLanguage === 'ru'
   const [info, setInfo] = useState<{ tag: string | null; latestTag: string | null; updateAvailable: boolean; installed: boolean; variant: string | null; backend: 'cuda' | 'vulkan' | 'cpu'; cpuFallbackDespiteGpu: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -682,7 +684,7 @@ function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }) {
   return (
     <SettingsSection
       title={L ? 'Версия llama.cpp' : 'llama.cpp version'}
-      description={L ? 'Движок инференса. Обновление скачивает последний релиз с GitHub и автоматически перезапускает сервер, чтобы всё было готово к работе.' : 'The inference engine. Updating downloads the latest GitHub release and automatically restarts the server so it is ready to work.'}
+      description={L ? 'llama-server обновляется только по вашей команде. Кнопка скачает последний доступный релиз с GitHub. Работающий сервер будет перезапущен; выключенный останется выключенным.' : 'llama-server updates only at your request. The button downloads the latest available GitHub release. A running server will restart; a stopped server will remain stopped.'}
     >
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="text-sm text-zinc-300">
@@ -928,6 +930,9 @@ function ModelTab({
           : 'Context length management for the selected quantization. Colors distinguish pure GPU from hybrid GPU+CPU mode.'}
       >
         <label className="block text-sm font-medium text-zinc-300 mb-2">{appLanguage === 'ru' ? 'Размер контекста' : 'Context size'}</label>
+        {selectedQuant.startsWith('4-') && <p className="text-xs text-zinc-400 mb-3">{appLanguage === 'ru'
+          ? 'Qwen4: n-gram-таблица читается через RAM и mmap с диска; вычислительные слои размещаются на GPU по доступной памяти. Метка GPU относится к вычислительным слоям. Окончательное размещение выбирает llama.cpp при запуске.'
+          : 'Qwen4: the n-gram table uses host memory and memory-mapped disk reads; compute layers use available GPU memory. The GPU label refers to compute layers. llama.cpp determines the final placement at startup.'}</p>}
         <p className="text-xs text-zinc-500 mb-3">
           {appLanguage === 'ru' ? 'Рекомендованный максимум для текущей квантизации:' : 'Recommended max for current quantization:'} {formatCtx(maxCtx)}
         </p>
@@ -1750,6 +1755,9 @@ function ResearchTab({
 }) {
   const L = appLanguage === 'ru'
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [draftPath, setDraftPath] = useState(cfg.speculativeDraftModelPath ?? '')
+  useEffect(() => { setDraftPath(cfg.speculativeDraftModelPath ?? '') }, [cfg.speculativeDraftModelPath])
   const [embedState, setEmbedState] = useState<{ isRunning: boolean; modelDownloaded: boolean; modelPath: string | null; defaultModelPath: string; apiUrl: string } | null>(null)
   const [embedBusy, setEmbedBusy] = useState<'download' | 'start' | 'stop' | null>(null)
   const [embedPct, setEmbedPct] = useState<number | null>(null)
@@ -1788,14 +1796,18 @@ function ResearchTab({
 
   const saveCfg = async (patch: Partial<AppConfig>) => {
     setSaving(true)
+    setSaveError(null)
     try {
       await window.api.saveConfig(patch)
       onCfgChange(patch)
+    } catch (error: any) {
+      setSaveError(String(error?.message ?? error))
     } finally { setSaving(false) }
   }
 
   return (
     <div className="space-y-6">
+      {saveError && <p role="alert" className="text-sm text-red-400">{saveError}</p>}
       {/* Workflow */}
       <SettingsSection
         title={L ? 'Рабочий процесс агента' : 'Agent workflow'}
@@ -1869,6 +1881,83 @@ function ResearchTab({
             />
             <p className="text-[11px] text-zinc-500 mt-1">{L ? 'Без ключа работает публичный rate-limit.' : 'Without a key, the public rate limit applies.'}</p>
           </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        title={L ? 'Ускорение локальной модели' : 'Local inference acceleration'}
+        description={L ? 'В простое сервер перезапускается автоматически. Если исследование активно, перезапустите сервер после его завершения. Методы ускорения проверяются на совместимость со сборкой. DFlash 2 требует отдельный draft GGUF; скорость зависит от оборудования.' : 'The server restarts automatically when idle; during a run, restart it after completion. Methods require a compatible build. DFlash 2 needs a separate draft GGUF; speed depends on hardware.'}
+      >
+        <div className="space-y-3">
+          <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+            {L ? 'Глубина рассуждений' : 'Reasoning effort'}
+            <select value={cfg.reasoningEffort ?? 'default'} onChange={(e) => saveCfg({ reasoningEffort: e.target.value as AppConfig['reasoningEffort'] })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+              <option value="default">{L ? 'Как в модели' : 'Model default'}</option>
+              <option value="low">{L ? 'Low — быстрее' : 'Low — faster'}</option>
+              <option value="medium">Medium</option>
+              <option value="xhigh">{L ? 'XHigh — глубокий анализ' : 'XHigh — deep analysis'}</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+            CUDA graphs
+            <select value={cfg.cudaGraphs ?? 'auto'} onChange={(e) => saveCfg({ cudaGraphs: e.target.value as AppConfig['cudaGraphs'] })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+              <option value="auto">{L ? 'Авто: выключены на нескольких GPU' : 'Auto: off on multiple GPUs'}</option>
+              <option value="on">{L ? 'Включены' : 'On'}</option>
+              <option value="off">{L ? 'Выключены' : 'Off'}</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+            {L ? 'Метод ускорения (экспериментально)' : 'Speculative decoding (experimental)'}
+            <select value={cfg.speculativeDecoding ?? 'off'} onChange={(e) => saveCfg({ speculativeDecoding: e.target.value as AppConfig['speculativeDecoding'] })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+              <option value="off">{L ? 'Выключено' : 'Off'}</option>
+              <option value="mtp">MTP · Qwen3.8-27B</option>
+              <option value="dflash2">DFlash 2 · Qwen3.8-27B</option>
+              <option value="ngram">{L ? 'N-gram · без draft-модели' : 'N-gram · no draft model'}</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+            {L ? 'Рабочий буфер: меньше — экономнее VRAM' : 'Working batch: smaller saves VRAM'}
+            <select value={cfg.inferenceUbatch ?? 'auto'} onChange={(e) => saveCfg({ inferenceUbatch: e.target.value === 'auto' ? null : Number(e.target.value) })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+              <option value="auto">{L ? 'Авто' : 'Auto'}</option>
+              {[128, 256, 512, 1024].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          {(cfg.speculativeDecoding === 'mtp' || cfg.speculativeDecoding === 'dflash2') && <>
+            <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+              {L ? 'Отдельный рабочий буфер draft' : 'Separate draft working batch'}
+              <select value={cfg.speculativeDraftUbatch ?? 'auto'} onChange={(e) => saveCfg({ speculativeDraftUbatch: e.target.value === 'auto' ? null : Number(e.target.value) })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+                <option value="auto">{L ? 'Как у основной модели' : 'Same as target'}</option>
+                {[128, 256, 512].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+              {L ? 'Кэш draft-модели' : 'Draft model cache'}
+              <select value={cfg.speculativeDraftCache ?? 'f16'} onChange={(e) => saveCfg({ speculativeDraftCache: e.target.value as AppConfig['speculativeDraftCache'] })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+                <option value="f16">F16</option>
+                <option value="q8_0">{L ? 'Q8 — меньше VRAM, проверить скорость' : 'Q8 — saves VRAM; benchmark speed'}</option>
+              </select>
+            </label>
+          </>}
+          {cfg.speculativeDecoding === 'mtp' && <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+            {L ? 'Токенов за MTP-шаг' : 'MTP draft tokens'}
+            <select value={cfg.speculativeDraftTokens ?? 2} onChange={(e) => saveCfg({ speculativeDraftTokens: Number(e.target.value) })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+              {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>}
+          <div>
+            <label htmlFor="dflash-draft-path" className="text-sm text-zinc-200">{L ? 'DFlash 2: путь к draft GGUF (сохраните перед включением)' : 'DFlash 2: draft GGUF path (save before enabling)'}</label>
+            <div className="flex gap-2 mt-1">
+              <input id="dflash-draft-path" value={draftPath} onChange={(e) => setDraftPath(e.target.value)} placeholder="/path/to/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" className="min-w-0 flex-1 px-2 py-1 bg-zinc-900 border border-zinc-700 rounded text-sm text-zinc-200" />
+              <button disabled={saving} onClick={() => saveCfg({ speculativeDraftModelPath: draftPath.trim() || null })} className="px-3 py-1 bg-zinc-800 rounded text-sm text-zinc-200">{L ? 'Сохранить путь' : 'Save path'}</button>
+            </div>
+          </div>
+          {cfg.speculativeDecoding === 'dflash2' && <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
+            {L ? 'Токенов за DFlash-шаг' : 'DFlash draft tokens'}
+            <select value={cfg.dflashDraftTokens ?? 7} onChange={(e) => saveCfg({ dflashDraftTokens: Number(e.target.value) })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
+              {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>}
+          <p className="text-[11px] text-zinc-500">{L ? 'MTP: начните с 2 токенов; DFlash 2: с 7. Резервируется память под проверку и draft-веса, поэтому контекст может уменьшиться. N-gram полезен при повторениях. Сравнивайте с выключенным ускорением на одинаковых задачах.' : 'Start with MTP 2 or DFlash 2 7 tokens. Verification buffers and draft weights reserve memory and may reduce context. N-gram helps repetitive text. Compare against speculation off on identical tasks.'}</p>
         </div>
       </SettingsSection>
 

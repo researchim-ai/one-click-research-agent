@@ -86,6 +86,8 @@ describe('build_corpus auto-screens against the saved screening contract', () =>
 
 describe('read_corpus_item', () => {
   it('does not refetch an item already marked read', async () => {
+    fs.mkdirSync(path.join(ws, OUT, 'fulltext'), { recursive: true })
+    fs.writeFileSync(path.join(ws, OUT, 'fulltext/item1.md'), 'Real downloaded full-text fixture.')
     writeCorpus([corpusEntry({
       readStatus: 'read',
       status: 'read',
@@ -127,5 +129,37 @@ describe('read_corpus_item', () => {
     // full_text_status must now agree that the item is read (no more loop).
     const status = executeTool('full_text_status', { output_dir: OUT }, ws)
     expect(status).toContain('1/1 selected read')
+  })
+})
+
+describe('workspace boundaries and report gate freshness', () => {
+  it('rejects a sibling directory sharing the workspace name prefix', () => {
+    const sibling = ws + '-outside'
+    fs.mkdirSync(sibling)
+    try {
+      const target = path.join(sibling, 'escaped.txt')
+      expect(executeTool('write_file', { path: target, content: 'escape' }, ws)).toContain('Access denied')
+      expect(fs.existsSync(target)).toBe(false)
+    } finally { fs.rmSync(sibling, { recursive: true, force: true }) }
+  })
+
+  it('rejects writes through a symlink outside the workspace', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'outside-workspace-'))
+    try {
+      fs.symlinkSync(outside, path.join(ws, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+      expect(executeTool('write_file', { path: 'linked/escaped.txt', content: 'escape' }, ws)).toContain('Access denied')
+      expect(fs.existsSync(path.join(outside, 'escaped.txt'))).toBe(false)
+    } finally { fs.rmSync(outside, { recursive: true, force: true }) }
+  })
+
+  it('requires gates to be rerun after evidence changes before generating a report', () => {
+    const run = path.join(ws, OUT)
+    fs.mkdirSync(run, { recursive: true })
+    const gates = path.join(run, 'quality-gates.json')
+    fs.writeFileSync(gates, JSON.stringify({ results: [{ gate: 'claim_support', passed: true, blockers: [], warnings: [] }] }))
+    fs.utimesSync(gates, new Date(1000), new Date(1000))
+    fs.writeFileSync(path.join(run, 'evidence.jsonl'), '')
+    expect(executeTool('generate_evidence_report', { title: 'Test', output_dir: OUT }, ws)).toContain('stale')
+    expect(fs.existsSync(path.join(run, 'report.md'))).toBe(false)
   })
 })

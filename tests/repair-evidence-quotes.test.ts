@@ -66,7 +66,7 @@ afterEach(() => {
 })
 
 describe('repairEvidenceQuotes guarantees forward progress', () => {
-  it('attaches an honest paraphrase caveat when no verbatim quote is extractable (empty/cross-language full text)', () => {
+  it('keeps an ungrounded paraphrase under review instead of turning a missing passage into proof)', () => {
     // Full text file exists but is empty (failed/paywalled download) → no quote extractable.
     fs.writeFileSync(path.join(runDir(), 'ft.md'), '')
     writeCorpus([corpusItem('c1', { localPath: `${OUT}/ft.md` })])
@@ -77,8 +77,8 @@ describe('repairEvidenceQuotes guarantees forward progress', () => {
     expect(out).toMatch(/honest paraphrase\/abstract caveats: 1/)
 
     const rows = loadEvidence(ws, OUT)
-    // The gate accepts a quote OR a notes field containing "abstract".
-    expect((rows[0].notes || '').toLowerCase()).toContain('abstract')
+    expect(rows[0].status).toBe('needs_review')
+    expect(rows[0].notes).toContain('Unverified paraphrase')
   })
 
   it('prefers a real verbatim quote when the source text supports the claim', () => {

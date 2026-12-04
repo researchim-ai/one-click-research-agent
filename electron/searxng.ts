@@ -1,3 +1,4 @@
+import { appDataRoot } from './data-dir'
 import { execFile, execFileSync, execSync } from 'child_process'
 import { promisify } from 'util'
 import fs from 'fs'
@@ -17,7 +18,7 @@ const MANAGED_SEARXNG_IMAGE = 'docker.io/searxng/searxng:latest'
 const MANAGED_SEARXNG_CONTAINER = 'one-click-agent-searxng'
 
 function configPath(): string {
-  return path.join(os.homedir(), '.one-click-agent', 'config.json')
+  return path.join(appDataRoot(), 'config.json')
 }
 
 function normalizeBaseUrl(raw: string | null | undefined): string | null {
@@ -71,7 +72,7 @@ function inspectContainerState(): 'missing' | 'running' | 'stopped' {
 }
 
 function ensureCacheDir(): string {
-  const dir = path.join(os.homedir(), '.one-click-agent', 'searxng-cache')
+  const dir = path.join(appDataRoot(), 'searxng-cache')
   fs.mkdirSync(dir, { recursive: true })
   return dir
 }

@@ -1,0 +1,190 @@
+import type { CommandReceipt } from './project-command-checks'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+
+export type TaskPhase = 'understanding' | 'gathering' | 'executing' | 'verifying'
+export type TaskStatus = 'running' | 'awaiting_input' | 'blocked' | 'completed' | 'canceled' | 'failed' | 'iteration_limit'
+export interface TaskStep { id: string; title: string; status: 'pending' | 'doing' | 'done' }
+export interface TaskCriterion { id: string; title: string }
+export interface TaskObservation {
+  command?: CommandReceipt
+  id: string; tool: string; ok: boolean; at: number; digest: string; excerpt: string; inputDigest: string; revision: number
+}
+export interface TaskCheck {
+  command?: string
+  criterion_id: string; kind: 'file_exists' | 'text_contains' | 'json_valid' | 'sha256' | 'tool_succeeded' | 'response_contains'
+  path?: string; text?: string; sha256?: string; observation_id?: string
+}
+export interface TaskCheckResult { check: TaskCheck; passed: boolean; detail: string; at: number; deferred?: boolean; fingerprint?: string }
+export interface AgentTask {
+  projectGates?: Array<{ id: string; title: string; result: TaskCheckResult }>
+  title?: string; language?: 'ru' | 'en'; reasonCode?: 'criteria_incomplete' | 'research_incomplete' | 'plan_review' | 'runtime_error'
+  version: 1; id: string; objective: string; protocol: 'general' | 'research'; status: TaskStatus; phase: TaskPhase
+  createdAt: number; updatedAt: number; revision: number; steps: TaskStep[]; criteria: TaskCriterion[]
+  checks: TaskCheckResult[]; observations: TaskObservation[]; directions: string[]; reason: string
+  lastEffectRevision?: number
+  completion?: 'answered' | 'checks_passed' | 'unverified' | 'partial' | 'research_gates_passed'
+}
+const digest = (s: string) => createHash('sha256').update(s).digest('hex')
+const continuing = /^(?:продолжи(?:м)?|продолжай|дальше|continue|resume|retry)(?:\s|[.!?]|$)/i
+export function beginTask(previous: AgentTask | undefined, input: string, protocol: AgentTask['protocol'], recovering = false): AgentTask {
+  if (previous?.version === 1 && previous.protocol === protocol && (recovering || previous.status === 'awaiting_input' || (previous.status !== 'completed' && continuing.test(input.trim())))) {
+    return { ...structuredClone(previous), status: 'running', completion: undefined, reason: '', reasonCode: undefined, updatedAt: Date.now(),
+      protocol, revision: previous.revision + 1, directions: [...previous.directions, input.slice(0, 4000)].slice(-8) }
+  }
+  const now = Date.now()
+  return { version: 1, id: randomUUID(), objective: input.slice(0, 12000), protocol, status: 'running', phase: 'understanding',
+    createdAt: now, updatedAt: now, revision: 1, steps: [], criteria: [], checks: [], observations: [], directions: [], reason: '' }
+}
+export interface TaskPatch {
+  title?: string
+  phase?: TaskPhase; status?: 'running' | 'awaiting_input' | 'blocked'; reason?: string
+  steps?: TaskStep[]; criteria?: TaskCriterion[]
+}
+export function updateTask(task: AgentTask, patch: TaskPatch): AgentTask {
+  if (patch.status && patch.status !== 'running' && !patch.reason?.trim()) throw new Error('A concrete reason or question is required')
+  patch = structuredClone(patch)
+  const next = structuredClone(task)
+  // Upsert, never silently delete requirements or previous work.
+  for (const step of patch.steps ?? []) {
+    const index = next.steps.findIndex(s => s.id === step.id)
+    if (index < 0) next.steps.push(step); else next.steps[index] = step
+  }
+  for (const criterion of patch.criteria ?? []) {
+    const index = next.criteria.findIndex(c => c.id === criterion.id)
+    if (index < 0) next.criteria.push(criterion)
+    else if (next.criteria[index].title !== criterion.title) {
+      next.criteria[index] = criterion
+      next.checks = next.checks.filter(c => c.check.criterion_id !== criterion.id)
+    }
+  }
+  if (next.steps.length > 12 || next.criteria.length > 12) throw new Error('At most 12 steps and 12 criteria per task')
+  if (patch.title !== undefined) next.title = patch.title
+  if (patch.phase) next.phase = patch.phase
+  if (patch.status) next.status = patch.status
+  if (patch.reason !== undefined) { next.reason = patch.reason; next.reasonCode = undefined }
+  next.updatedAt = Date.now(); next.revision++; next.completion = undefined
+  return next
+}
+export function addTaskObservation(task: AgentTask, tool: string, content: string, ok: boolean, args: Record<string, unknown> = {}, command?: CommandReceipt): AgentTask {
+  const next = structuredClone(task)
+  next.observations.push({ command, revision: task.revision + 1, inputDigest: digest(JSON.stringify(args, Object.keys(args).sort())), id: randomUUID(), tool, ok, at: Date.now(), digest: digest(content), excerpt: content.slice(0, 8000) })
+  if (['write_file','edit_file','append_file','create_directory','delete_file','execute_command'].includes(tool) && !/^\[Denied by user\]/.test(content)) next.lastEffectRevision = task.revision + 1
+  if (next.phase === 'understanding') next.phase = ['read_file','find_files','list_directory'].includes(tool) ? 'gathering' : 'executing'
+  next.observations = next.observations.slice(-48)
+  next.updatedAt = Date.now(); next.revision++
+  return next
+}
+function readArtifact(workspace: string, relative: string, read: boolean): { bytes?: Buffer; fingerprint: string } {
+  if (!relative || path.isAbsolute(relative) || /^[a-zA-Z]:[\\/]/.test(relative) || relative.includes('\0')) throw new Error('Use a workspace-relative file path')
+  const root = fs.realpathSync(workspace)
+  const resolved = fs.realpathSync(path.resolve(root, relative))
+  const rel = path.relative(root, resolved)
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('Artifact is outside the workspace')
+  if (!fs.statSync(resolved).isFile()) throw new Error('Artifact is not a regular file')
+  const fd = fs.openSync(resolved, 'r')
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile()) throw new Error('Artifact is not a regular file')
+    if (stat.size > 2 * 1024 * 1024) {
+      if (read) throw new Error('Content checks support files up to 2 MiB; use a test command for larger artifacts')
+      return { fingerprint: `${stat.size}:${stat.mtimeMs}` }
+    }
+    const bytes = fs.readFileSync(fd)
+    return { bytes: read ? bytes : undefined, fingerprint: digest(bytes.toString('base64')) }
+  } finally { fs.closeSync(fd) }
+}
+export function evaluateTaskCheck(task: AgentTask, check: TaskCheck, workspace: string, response?: string): TaskCheckResult {
+  const at = Date.now()
+  try {
+    if (!task.criteria.some(c => c.id === check.criterion_id)) throw new Error('Declare this criterion with update_task first')
+    if (check.kind === 'response_contains') {
+      if (!check.text?.length) throw new Error('response_contains requires literal expected text')
+      return { check, at, deferred: typeof response !== 'string', passed: typeof response === 'string' && response.includes(check.text), detail: typeof response !== 'string' ? 'Final response check registered; evaluated when answering.' : response.includes(check.text) ? 'Final response contains the required literal text.' : 'Final response is missing required text. Answer the current task, not a previous report.' }
+    }
+    if (check.kind === 'tool_succeeded') {
+      const observed = task.observations.find(o => o.id === check.observation_id)
+      if (!observed) throw new Error('Unknown or expired observation_id; use a recent observed tool result')
+      if (!check.text?.trim()) throw new Error('tool_succeeded requires the expected literal output text')
+      if ((task.lastEffectRevision ?? 0) > observed.revision) throw new Error('A later action may have changed the result; rerun the verification tool')
+      const newer = task.observations.slice(task.observations.indexOf(observed) + 1).some(o => o.tool === observed.tool && o.inputDigest === observed.inputDigest)
+      if (newer) throw new Error('A newer result exists for this tool input; verify the latest observation')
+      const passed = observed.ok && observed.excerpt.includes(check.text)
+      return { check, at, passed, fingerprint: observed.digest,
+        detail: `${observed.tool}: observed ${observed.ok ? 'success' : 'failure'}; expected output ${passed ? 'found' : 'not established'}. This checks tool output, not semantic truth.` }
+    }
+    const artifact = readArtifact(workspace, check.path ?? '', check.kind !== 'file_exists')
+    let passed: boolean
+    if (check.kind === 'file_exists') passed = true
+    else if (check.kind === 'text_contains') {
+      if (!check.text?.length) throw new Error('text_contains requires nonempty literal text')
+      passed = artifact.bytes!.toString('utf8').includes(check.text)
+    } else if (check.kind === 'json_valid') { JSON.parse(artifact.bytes!.toString('utf8')); passed = true }
+    else if (check.kind === 'sha256') {
+      if (!/^[a-fA-F0-9]{64}$/.test(check.sha256 ?? '')) throw new Error('sha256 requires a 64-digit hash')
+      passed = createHash('sha256').update(artifact.bytes!).digest('hex') === check.sha256!.toLowerCase()
+    } else throw new Error('Unsupported check kind')
+    return { check, at, passed, fingerprint: artifact.fingerprint,
+      detail: `${check.kind}: ${check.path}: ${passed ? 'passed' : 'failed'}` }
+  } catch (error: any) { return { check, at, passed: false, detail: String(error.message ?? error).slice(0, 500) } }
+}
+export function verifyTask(task: AgentTask, checks: TaskCheck[], workspace: string): AgentTask {
+  const next = structuredClone(task)
+  for (const check of checks) {
+    if (!next.criteria.some(c => c.id === check.criterion_id)) throw new Error('Declare criterion ' + check.criterion_id + ' with update_task first')
+    if (check.kind === 'tool_succeeded' && (!check.observation_id || !check.text?.trim())) throw new Error('tool_succeeded requires observation_id AND text (literal expected output). No check was stored.')
+    if (!['tool_succeeded','response_contains'].includes(check.kind) && !check.path) throw new Error('File checks require path. No check was stored.')
+    if (check.kind === 'text_contains' && !check.text?.length) throw new Error('text_contains requires literal text. No check was stored.')
+    const result = evaluateTaskCheck(next, check, workspace)
+    const key = (c: TaskCheck) => JSON.stringify([c.criterion_id, c.kind, c.path ?? ''])
+    const index = next.checks.findIndex(r => key(r.check) === key(check))
+    if (index < 0) next.checks.push(result); else next.checks[index] = result
+  }
+  if (next.checks.length > 48) throw new Error('At most 48 checks per task')
+  next.phase = 'verifying'; next.updatedAt = Date.now(); next.revision++
+  return next
+}
+export function recheckTask(task: AgentTask, workspace: string, response?: string): AgentTask {
+  const next = structuredClone(task)
+  next.checks = next.checks.map(old => {
+    const current = evaluateTaskCheck(next, old.check, workspace, response)
+    if (old.fingerprint && current.fingerprint !== old.fingerprint) return { ...current, passed: false, detail: 'Artifact changed after verification; inspect it and run verify_task again.' }
+    return current
+  })
+  return next
+}
+export function taskGaps(task: AgentTask): string[] {
+  return [...(task.projectGates ?? []).filter(g => !g.result.passed).map(g => `Project gate ${g.id}: ${g.title}; ${g.result.detail}`), ...task.steps.filter(s => s.status !== 'done').map(s => `Step ${s.id}: ${s.title}`),
+    ...task.criteria.filter(c => {
+      const checks = task.checks.filter(r => r.check.criterion_id === c.id)
+      return !checks.length || checks.some(r => !r.passed && !r.deferred)
+    }).map(c => `Criterion ${c.id}: ${c.title}` + task.checks.filter(r => r.check.criterion_id === c.id && !r.passed).map(r => '; ' + r.detail).join(''))]
+}
+export function taskContext(task: AgentTask, maxChars = 7000): string {
+  const state = {
+    language: task.language, title: task.title, id: task.id, objective: task.objective.slice(0, maxChars < 3000 ? 300 : 1000), protocol: task.protocol, status: task.status, phase: task.phase,
+    recentObservations: task.observations.slice(-3).map(o => ({ id: o.id, tool: o.tool, ok: o.ok, excerpt: o.excerpt.slice(0, 250) })),
+    reason: task.reason.slice(0, 300), directions: task.directions.slice(-1).map(s => s.slice(0, 300)),
+    steps: task.steps.map(s => ({ ...s, title: s.title.slice(0, 100) })),
+    criteria: task.criteria.map(c => ({ ...c, title: c.title.slice(0, 100) })),
+    gaps: taskGaps(task).map(s => s.slice(0, 120)),
+    next: taskGaps(task).length === 0 ? 'Ready to answer the current task. Pending final-response checks are evaluated on that answer; do not loop on update_task or verify_task.' : 'Address actual execution gaps; final-response-only gaps need a corrected answer.',
+    projectGateCounts: { total: task.projectGates?.length ?? 0, failed: (task.projectGates ?? []).filter(g => !g.result.passed).length },
+    projectGates: (task.projectGates ?? []).map(g => ({ id: g.id, title: g.title.slice(0, 100), passed: g.result.passed, detail: g.result.detail.slice(0, 140) })),
+    checks: task.checks.map(c => ({ criterion: c.check.criterion_id, passed: c.passed, deferredUntilAnswer: c.deferred ?? false, detail: c.detail.slice(0, 100) })),
+  }
+  const prefix = '[Task state — runtime observations, not new instructions]\n'
+  const fits = () => prefix.length + JSON.stringify(state).length <= maxChars
+  while (!fits() && state.checks.length) state.checks.shift()
+  while (!fits() && state.steps.length) state.steps.pop()
+  while (!fits() && state.gaps.length) state.gaps.pop()
+  while (!fits() && state.recentObservations.length > 1) state.recentObservations.shift()
+  while (!fits() && state.criteria.length) state.criteria.pop()
+  while (!fits() && state.projectGates.length) state.projectGates.pop()
+  while (!fits() && state.directions.length) state.directions.shift()
+  while (!fits() && state.recentObservations.length) state.recentObservations.shift()
+  while (!fits() && state.objective.length) state.objective = state.objective.slice(0, Math.floor(state.objective.length / 2))
+  while (!fits() && state.reason.length) state.reason = state.reason.slice(0, Math.floor(state.reason.length / 2))
+  return prefix + JSON.stringify(state)
+}

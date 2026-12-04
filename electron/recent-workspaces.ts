@@ -1,3 +1,4 @@
+import { appDataRoot } from './data-dir'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
@@ -6,7 +7,7 @@ const MAX_RECENT = 12
 const FILE_NAME = 'recent-workspaces.json'
 
 function filePath(): string {
-  return path.join(os.homedir(), '.one-click-agent', FILE_NAME)
+  return path.join(appDataRoot(), FILE_NAME)
 }
 
 export function getRecentWorkspaces(): string[] {

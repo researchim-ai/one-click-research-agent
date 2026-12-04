@@ -1,3 +1,4 @@
+import { appDataRoot } from './data-dir'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
@@ -5,7 +6,7 @@ import * as crypto from 'crypto'
 import { embedTexts, isRunning as embedRunning } from './embed'
 import { parseDocument, isDocumentExtension } from './document-parser'
 
-const MEMORY_ROOT = path.join(os.homedir(), '.one-click-agent', 'memory')
+const MEMORY_ROOT = path.join(appDataRoot(), 'memory')
 
 export interface Chunk {
   id: string
