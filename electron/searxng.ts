@@ -1,12 +1,29 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { nativeSearchService, nativeSearchEndpoint, nativeSearchDetail } from './native-search'
 import { appDataRoot } from './data-dir'
 import { execFile, execFileSync, execSync } from 'child_process'
 import { promisify } from 'util'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import type { AppConfig } from './config'
+import { currentRunConfig, type AppConfig } from './config'
 import type { WebSearchStatus } from './types'
 
+interface SearchRuntime { ensure?: () => Promise<WebSearchStatus>; nativeUrl?: string; signal?: AbortSignal; progress?: (phase: string, detail?: string) => void }
+const searchRuntime = new AsyncLocalStorage<SearchRuntime>()
+export const withWebSearchRuntime = <T>(value: SearchRuntime, action: () => T): T => searchRuntime.run(value, action)
+export async function prepareWebSearchAsync(): Promise<string | null> {
+  const conf = loadWebSearchConfig(), scoped = searchRuntime.getStore()
+  if (conf.webSearchProvider === 'disabled') return null
+  if (scoped?.signal?.aborted) throw new Error('Search preparation canceled')
+  const operation = conf.webSearchProvider === 'native-searxng' && scoped?.ensure ? scoped.ensure() : ensureWebSearchBackendAsync(conf, scoped?.progress)
+  let onAbort!: () => void
+  const abort = new Promise<never>((_resolve,reject) => { onAbort = () => reject(new Error('Search preparation canceled')); scoped?.signal?.addEventListener('abort',onAbort,{once:true}) })
+  let status: WebSearchStatus
+  try { status = await Promise.race([operation,abort]) } finally { scoped?.signal?.removeEventListener('abort',onAbort) }
+  if (scoped && conf.webSearchProvider === 'native-searxng') scoped.nativeUrl = status.effectiveBaseUrl ?? undefined
+  return status.effectiveBaseUrl
+}
 const execFileAsync = promisify(execFile)
 
 function delay(ms: number): Promise<void> {
@@ -240,6 +257,7 @@ export function ensureWebSearchBackend(cfg: Pick<AppConfig, 'webSearchProvider' 
   if (cfg.webSearchProvider === 'disabled') {
     return getWebSearchStatus(cfg)
   }
+  if (cfg.webSearchProvider === 'native-searxng') throw new Error('Native SearXNG requires the asynchronous backend API.')
 
   if (cfg.webSearchProvider === 'custom-searxng') {
     const baseUrl = normalizeBaseUrl(cfg.searxngBaseUrl)
@@ -421,8 +439,12 @@ export async function ensureManagedSearxngAsync(): Promise<string> {
   }
 }
 
-export async function ensureWebSearchBackendAsync(cfg: Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'>): Promise<WebSearchStatus> {
+export async function ensureWebSearchBackendAsync(cfg: Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'> & Partial<Pick<AppConfig, 'appLanguage'>>, progress?: (phase: string, detail?: string) => void): Promise<WebSearchStatus> {
   if (cfg.webSearchProvider === 'disabled') {
+    return getWebSearchStatusAsync(cfg)
+  }
+  if (cfg.webSearchProvider === 'native-searxng') {
+    await nativeSearchService().ensure(progress)
     return getWebSearchStatusAsync(cfg)
   }
   if (cfg.webSearchProvider === 'custom-searxng') {
@@ -447,7 +469,12 @@ export async function ensureWebSearchBackendAsync(cfg: Pick<AppConfig, 'webSearc
   return getWebSearchStatusAsync(cfg)
 }
 
-export async function getWebSearchStatusAsync(cfg: Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'>): Promise<WebSearchStatus> {
+export async function getWebSearchStatusAsync(cfg: Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'> & Partial<Pick<AppConfig, 'appLanguage'>>): Promise<WebSearchStatus> {
+  if (cfg.webSearchProvider === 'native-searxng') {
+    const service = nativeSearchService(), state = service.snapshot(), healthy = state.phase === 'ready' && await service.probe()
+    if (state.phase === 'ready' && !healthy) { state.phase = 'error'; state.error = cfg.appLanguage === 'en' ? 'The local service is not responding.' : 'Локальный сервис не отвечает.' }
+    return { provider: cfg.webSearchProvider, dockerAvailable: false, customUrlConfigured: false, effectiveBaseUrl: healthy ? state.url : null, healthy, nativePhase: state.phase, pythonVersion: state.installed ? state.pythonVersion : undefined, detail: nativeSearchDetail(state, cfg.appLanguage) }
+  }
   const dockerOk = await dockerAvailableAsync()
   const customUrl = normalizeBaseUrl(cfg.searxngBaseUrl)
 
@@ -495,6 +522,7 @@ export function resolveWebSearchBaseUrl(cfg: Pick<AppConfig, 'webSearchProvider'
   if (cfg.webSearchProvider === 'custom-searxng') {
     return normalizeBaseUrl(cfg.searxngBaseUrl)
   }
+  if (cfg.webSearchProvider === 'native-searxng') return searchRuntime.getStore()?.nativeUrl ?? nativeSearchEndpoint()
   if (cfg.webSearchProvider === 'managed-searxng') {
     if (autoStartManaged) return ensureManagedSearxng()
     return inspectContainerState() === 'running' ? managedBaseUrl() : null
@@ -503,6 +531,7 @@ export function resolveWebSearchBaseUrl(cfg: Pick<AppConfig, 'webSearchProvider'
 }
 
 export function shouldEnableWebSearchTool(cfg: Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'>): boolean {
+  if (cfg.webSearchProvider === 'native-searxng') return true
   if (cfg.webSearchProvider === 'custom-searxng') {
     return Boolean(normalizeBaseUrl(cfg.searxngBaseUrl))
   }
@@ -513,6 +542,7 @@ export function shouldEnableWebSearchTool(cfg: Pick<AppConfig, 'webSearchProvide
 }
 
 export function getWebSearchStatus(cfg: Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'>): WebSearchStatus {
+  if (cfg.webSearchProvider === 'native-searxng') { const state = nativeSearchService().snapshot(); const url = searchRuntime.getStore()?.nativeUrl ?? nativeSearchEndpoint(); return { provider: cfg.webSearchProvider, dockerAvailable: false, customUrlConfigured: false, effectiveBaseUrl: url, healthy: Boolean(url), nativePhase: state.phase, pythonVersion: state.installed ? state.pythonVersion : undefined, detail: nativeSearchDetail(state) } }
   const dockerOk = dockerAvailable()
   const customUrl = normalizeBaseUrl(cfg.searxngBaseUrl)
 
@@ -562,7 +592,8 @@ export function getWebSearchStatus(cfg: Pick<AppConfig, 'webSearchProvider' | 's
   }
 }
 
-export function loadWebSearchConfig(): Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'> {
+export function loadWebSearchConfig(): Pick<AppConfig, 'webSearchProvider' | 'searxngBaseUrl'> & Partial<Pick<AppConfig, 'appLanguage'>> {
+  const scoped = currentRunConfig(); if (scoped) return { webSearchProvider: scoped.webSearchProvider, searxngBaseUrl: scoped.searxngBaseUrl, appLanguage: scoped.appLanguage }
   try {
     const raw = JSON.parse(fs.readFileSync(configPath(), 'utf-8')) as Partial<AppConfig>
     return {

@@ -17,3 +17,10 @@ export function retainRequestObservations(history: ContextMessage[], request: Co
   if (history.at(-1)?.content === content) return history
   return [...history, { role: 'user', content }]
 }
+
+/** Pressure-only compaction: snapshots are replaceable observations, never user requests. */
+export function compactRequestObservations<T extends ContextMessage>(history: T[], keep=2): T[] {
+  const indices = history.flatMap((m,i) => m.role === 'user' && m.content?.startsWith(OBSERVATION_MARKER) ? [i] : [])
+  const obsolete = new Set(indices.slice(0, Math.max(0, indices.length-Math.max(1,keep))))
+  return obsolete.size ? history.filter((_,i) => !obsolete.has(i)) : history
+}

@@ -1,6 +1,6 @@
 {
   "name": "one-click-research-agent",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Fully local research agent powered by open-source models via llama.cpp",
   "author": {
     "name": "researchim-ai",
@@ -36,7 +36,9 @@
     "build:engine": "node scripts/build-headless.mjs",
     "eval:engine": "node scripts/eval-engine.mjs",
     "eval:summary": "node scripts/summarize-engine-evals.mjs",
-    "test:engine": "vitest run tests/headless-engine.test.ts tests/inference-client.test.ts tests/inference.test.ts tests/llm-endpoint.test.ts tests/gpu-safety.test.ts tests/server-safety.test.ts tests/eval-safety.test.ts tests/llama-install.test.ts tests/critic-headless.test.ts tests/engine-summary.test.ts tests/agent-runtime.test.ts tests/tool-registry.test.ts tests/atomic-file.test.ts tests/durable-run.test.ts tests/worker-inbox.test.ts tests/research-integrity.test.ts tests/workspace-identity.test.ts tests/tool-loadouts.test.ts tests/context-projection.test.ts tests/context-summary.test.ts tests/task-state.test.ts tests/task-language.test.ts tests/project-contract.test.ts tests/desktop-project-workers.test.ts tests/agent-chat-state.test.ts tests/multi-project-ui.test.ts tests/file-search.test.ts tests/source-snapshot.test.ts tests/sources-panel.test.ts tests/command-runner.test.ts"
+    "test:engine": "vitest run tests/headless-engine.test.ts tests/inference-client.test.ts tests/inference.test.ts tests/llm-endpoint.test.ts tests/gpu-safety.test.ts tests/server-safety.test.ts tests/eval-safety.test.ts tests/llama-install.test.ts tests/critic-headless.test.ts tests/engine-summary.test.ts tests/agent-runtime.test.ts tests/tool-registry.test.ts tests/atomic-file.test.ts tests/durable-run.test.ts tests/worker-inbox.test.ts tests/research-integrity.test.ts tests/workspace-identity.test.ts tests/tool-loadouts.test.ts tests/context-projection.test.ts tests/context-summary.test.ts tests/task-state.test.ts tests/task-language.test.ts tests/project-contract.test.ts tests/desktop-project-workers.test.ts tests/agent-chat-state.test.ts tests/multi-project-ui.test.ts tests/file-search.test.ts tests/source-snapshot.test.ts tests/sources-panel.test.ts tests/command-runner.test.ts",
+    "check:browser": "node scripts/check-agent-browser.cjs",
+    "check:native-search": "node scripts/check-native-search.cjs"
   },
   "dependencies": {
     "@monaco-editor/loader": "^1.7.0",

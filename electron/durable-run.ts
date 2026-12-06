@@ -24,7 +24,7 @@ interface JournalState {
   inbox: InboxMessage[]
   receipts: Record<string, string>
 }
-const readonlyTools = new Set(['read_file', 'list_directory', 'find_files', 'search_files', 'get_current_time',
+const readonlyTools = new Set(['read_data', 'job_status', 'list_jobs', 'wait_job', 'compare_jobs','read_file', 'list_directory', 'find_files', 'search_files', 'get_current_time',
   'list_corpus', 'list_selected_corpus', 'list_evidence', 'evidence_matrix', 'evidence_coverage_by_plan',
   'full_text_status', 'list_research_skills', 'load_research_skill', 'recommend_research_skills'])
 const retrySafeTools = new Set(['search_arxiv', 'search_openalex', 'search_huggingface_papers', 'search_web',
@@ -302,4 +302,15 @@ export function removeQueuedInput(workspace: string, sessionId: string, id: stri
   const journal = new DurableRunJournal(journalFile(workspace, sessionId))
   journal.claim()
   try { journal.remove(id) } finally { journal.close() }
+}
+
+/** A user-requested chat reset drops idle queued tasks, not recovery evidence.
+ * Hold the journal lease so a worker cannot start while the queue is cleared. */
+export function clearIdleAgentInbox(workspace: string, sessionId: string): void {
+  const journal = new DurableRunJournal(journalFile(workspace, sessionId))
+  journal.claim()
+  try {
+    if (journal.inspect().active) throw new DurabilityError('Не удалось очистить чат: сначала восстановите прерванный запуск, чтобы сохранить сведения о выполненных действиях.')
+    for (const input of journal.pendingInputs()) journal.remove(input.id)
+  } finally { journal.close() }
 }

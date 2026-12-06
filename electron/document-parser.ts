@@ -24,28 +24,38 @@ const mammoth = require('mammoth') as any
 
 /** Parse PDF via `unpdf` in-process (ESM-only package loaded through dynamic import). */
 async function parsePdf(filePath: string, maxPages?: number): Promise<ParsedDocument> {
+  // PDF.js uses Promise.try internally, including from detached initialization work.
+  // Node 22.12–22.15 (supported CLI runtimes) lacks it: catching getDocumentProxy
+  // cannot prevent that unhandled rejection from terminating the entire agent.
+  const ctor = Promise as any
+  if (typeof ctor.try !== 'function') Object.defineProperty(ctor, 'try', {
+    configurable: true, writable: true,
+    value: function (this: PromiseConstructor, callback: (...args: any[]) => any, ...args: any[]) {
+      return new this(resolve => resolve(callback(...args)))
+    },
+  })
   const unpdf: any = await import('unpdf')
   const buf = fs.readFileSync(filePath)
   const doc = await unpdf.getDocumentProxy(new Uint8Array(buf))
-  const meta = await unpdf.getMeta(doc).catch(() => ({}))
-  const max = Number(maxPages ?? 0)
-  let totalPages: number
-  let text: string
-  if (max > 0) {
-    const res = await unpdf.extractText(doc, { mergePages: false })
-    totalPages = res.totalPages
-    const arr = Array.isArray(res.text) ? res.text : [res.text]
-    text = arr.slice(0, max).join('\n\n')
-  } else {
-    const res = await unpdf.extractText(doc, { mergePages: true })
-    totalPages = res.totalPages
-    text = typeof res.text === 'string' ? res.text : (res.text || []).join('\n\n')
-  }
-  return {
-    text: String(text || '').trim(),
-    pages: Number(totalPages) || undefined,
-    metadata: meta || {},
-    extension: '.pdf',
+  try {
+    const meta = await unpdf.getMeta(doc).catch(() => ({}))
+    const max = Number(maxPages ?? 0)
+    const count = max > 0 ? Math.min(doc.numPages, Math.max(1, Math.trunc(max))) : doc.numPages
+    const pages: string[] = []
+    // Read one page at a time; maxPages bounds actual parsing, not just the returned
+    // text. Extracting the entire PDF in parallel caused avoidable memory spikes.
+    for (let i = 1; i <= count; i++) {
+      const page = await doc.getPage(i)
+      try {
+        const content = await page.getTextContent()
+        pages.push(content.items.filter((item: any) => item.str != null)
+          .map((item: any) => item.str + (item.hasEOL ? '\n' : '')).join(''))
+      } finally { page.cleanup() }
+    }
+    return { text: pages.join('\n\n').trim(), pages: Number(doc.numPages) || undefined,
+      metadata: meta || {}, extension: '.pdf' }
+  } finally {
+    await doc.destroy()
   }
 }
 

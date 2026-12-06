@@ -1,0 +1,109 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { UV_VERSION, UV_ASSETS, PYTHON_VERSION } from './runtime-pins'
+import { writeFileAtomic } from './atomic-file'
+import { terminateCommandTree } from './command-runner'
+export type RuntimeProgress = (phase: string, detail?: string) => void
+export function uvTarget(platform:NodeJS.Platform=process.platform,arch:string=process.arch):keyof typeof UV_ASSETS {
+ const cpu=arch==='x64'?'x86_64':arch==='arm64'?'aarch64':null
+ const suffix=platform==='linux'?'unknown-linux-gnu':platform==='darwin'?'apple-darwin':platform==='win32'?'pc-windows-msvc':null
+ const target=`${cpu}-${suffix}`
+ if(!cpu||!suffix||!Object.hasOwn(UV_ASSETS,target))throw new Error(`Managed Python is unavailable for ${platform}/${arch}`)
+ return target as keyof typeof UV_ASSETS
+}
+export function privatePythonEnv(root:string,extra:NodeJS.ProcessEnv={}):NodeJS.ProcessEnv{
+ const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(?:PYTHON|PIP_|UV_|SEARXNG_|GRANIAN_|VIRTUAL_ENV$|CONDA_|ELECTRON_RUN_AS_NODE$)/i.test(key)))
+ return {...env,UV_CACHE_DIR:path.join(root,'cache'),UV_PYTHON_INSTALL_DIR:path.join(root,'python'),UV_PYTHON_BIN_DIR:path.join(root,'python-bin'),UV_NO_CONFIG:'1',UV_NO_PROGRESS:'1',UV_NO_MODIFY_PATH:'1',XDG_CACHE_HOME:path.join(root,'cache'),PYTHONNOUSERSITE:'1',PYTHONUTF8:'1',FORCE_COLOR:'0',...extra}
+}
+export async function stopOwnedChild(child:ChildProcess):Promise<void>{
+ if(!child.pid||child.exitCode!==null||child.signalCode!==null)return
+ await terminateCommandTree(child.pid,process.platform==='win32')
+ if(process.platform!=='win32'){await new Promise(r=>setTimeout(r,200));await terminateCommandTree(child.pid,true)}
+}
+/** Argument-array execution; no shell, system Python, activation scripts or PATH changes. */
+export async function runRuntimeProgram(executable:string,args:string[],options:{cwd:string;env:NodeJS.ProcessEnv;signal?:AbortSignal;timeoutMs?:number;progress?:RuntimeProgress}):Promise<string>{
+ if(options.signal?.aborted)throw new Error('Runtime operation canceled')
+ const child=spawn(executable,args,{cwd:options.cwd,env:options.env,windowsHide:true,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe']})
+ let stdout='',stderr='',stopping:Promise<void>|undefined,canceled=false,timedOut=false,lastProgress=0,observerError:Error|undefined
+ let notifyStop!:()=>void
+ const stopStarted=new Promise<void>(resolve=>{notifyStop=resolve})
+ const stop=()=>{if(!stopping){stopping=stopOwnedChild(child);notifyStop();void stopping.catch(()=>{})}}
+ const notify=()=>{try{options.progress?.('working',stderr.slice(-1000))}catch(error:any){observerError=error;stop()}}
+ const onAbort=()=>{canceled=true;stop()};options.signal?.addEventListener('abort',onAbort,{once:true})
+ const timer=setTimeout(()=>{timedOut=true;stop()},options.timeoutMs??300000)
+ const pulse=setInterval(notify,5000)
+ child.stdout!.on('data',chunk=>{stdout=(stdout+String(chunk)).slice(-64000)})
+ child.stderr!.on('data',chunk=>{stderr=(stderr+String(chunk)).slice(-16000);if(Date.now()-lastProgress>1500){lastProgress=Date.now();notify()}})
+ try{
+  const closed=new Promise<number|null>((resolve,reject)=>{child.once('error',reject);child.once('close',resolve)})
+  const code=await Promise.race([closed,stopStarted.then(async()=>{await stopping;let drain:ReturnType<typeof setTimeout>|undefined;try{return await Promise.race([closed,new Promise<never>((_resolve,reject)=>{drain=setTimeout(()=>reject(new Error('Runtime cleanup could not confirm process exit')),2000)})])}finally{if(drain)clearTimeout(drain)}})])
+  if(stopping)await stopping
+  if(observerError)throw observerError
+  if(canceled)throw new Error('Runtime operation canceled')
+  if(timedOut)throw new Error('Runtime operation timed out')
+  if(code!==0)throw new Error(`Runtime command failed (${code}): ${stderr.slice(-5000)||stdout.slice(-1000)}`)
+  return stdout
+ }finally{clearTimeout(timer);clearInterval(pulse);options.signal?.removeEventListener('abort',onAbort)}
+}
+export async function verifiedDownload(url:string,file:string,sha256:string,signal?:AbortSignal,progress?:RuntimeProgress,maxBytes=128*1024*1024):Promise<void>{
+ if(fs.existsSync(file)){const bytes=fs.readFileSync(file);if(createHash('sha256').update(bytes).digest('hex')===sha256)return;fs.unlinkSync(file)}
+ fs.mkdirSync(path.dirname(file),{recursive:true});const temporary=file+'.'+randomUUID()+'.part'
+ const response=await fetch(url,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)})
+ if(!response.ok||!response.body)throw new Error(`Download failed: HTTP ${response.status}`)
+ const handle=await fs.promises.open(temporary,'wx',0o600),hash=createHash('sha256');let bytes=0,last=0
+ try{
+  for await(const chunk of response.body as any){if(signal?.aborted)throw new Error('Download canceled');bytes+=chunk.length;if(bytes>maxBytes)throw new Error('Download size limit exceeded');hash.update(chunk);await handle.writeFile(chunk);if(Date.now()-last>1000){last=Date.now();progress?.('downloading',String(bytes))}}
+  if(hash.digest('hex')!==sha256)throw new Error('Downloaded archive SHA256 mismatch')
+  await handle.sync();await handle.close();fs.renameSync(temporary,file)
+ }catch(error){await handle.close().catch(()=>{});fs.rmSync(temporary,{force:true});throw error}
+}
+/** Cross-process installer lock. Only stale locks from exited owners are removed;
+ * no external process is ever killed to acquire it. */
+export async function withRuntimeLock<T>(root:string,signal:AbortSignal|undefined,action:()=>Promise<T>):Promise<T>{
+ fs.mkdirSync(root,{recursive:true});const lock=path.join(root,'.install.lock'),token=randomUUID(),deadline=Date.now()+30*60*1000
+ for(;;){
+  if(signal?.aborted)throw new Error('Installation canceled')
+  try{const fd=fs.openSync(lock,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify({pid:process.pid,token}));fs.fsyncSync(fd)}finally{fs.closeSync(fd)};break}
+  catch(error:any){if(error.code!=='EEXIST')throw error
+   try{const raw=fs.readFileSync(lock,'utf8'),owner=JSON.parse(raw);if(Number.isSafeInteger(owner.pid)&&owner.pid>1){let alive=true;try{process.kill(owner.pid,0)}catch(e:any){if(e.code==='ESRCH')alive=false}if(!alive&&fs.readFileSync(lock,'utf8')===raw){fs.unlinkSync(lock);continue}}}catch{}
+   if(Date.now()>deadline)throw new Error('Another runtime installation is still active; try again later')
+   await new Promise(r=>setTimeout(r,250))
+  }
+ }
+ try{return await action()}finally{try{if(JSON.parse(fs.readFileSync(lock,'utf8')).token===token)fs.unlinkSync(lock)}catch{}}
+}
+export interface ManagedPython { uv:string;python:string;version:string;env:NodeJS.ProcessEnv }
+/** Always use a private, version-pinned runtime. uv obtains/checks the official
+ * python-build-standalone build; it never installs a system interpreter or PATH shim. */
+export async function ensureManagedPython(root:string,signal?:AbortSignal,progress?:RuntimeProgress):Promise<ManagedPython>{
+ const target=uvTarget(),asset=UV_ASSETS[target],folder=path.join(root,'uv',UV_VERSION),uv=path.join(folder,process.platform==='win32'?'uv.exe':'uv'),env=privatePythonEnv(root)
+ return withRuntimeLock(root,signal,async()=>{
+  const stamp=path.join(folder,'installed.json')
+  let valid=false;try{const meta=JSON.parse(fs.readFileSync(stamp,'utf8'));valid=meta.archiveSha256===asset.sha256&&meta.binarySha256===createHash('sha256').update(fs.readFileSync(uv)).digest('hex')}catch{}
+  if(!valid){
+   progress?.('downloading-uv');const archive=path.join(root,'downloads',asset.name)
+   await verifiedDownload(`https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${asset.name}`,archive,asset.sha256,signal,progress)
+   const stage=path.join(root,'uv-stage-'+randomUUID());fs.mkdirSync(stage,{recursive:true})
+   try{
+    if(process.platform==='win32')await runRuntimeProgram('powershell.exe',['-NoProfile','-NonInteractive','-Command','Expand-Archive -LiteralPath $env:OCA_ARCHIVE -DestinationPath $env:OCA_DEST -Force'],{cwd:root,env:{...env,OCA_ARCHIVE:archive,OCA_DEST:stage},signal})
+    else await runRuntimeProgram('tar',['-xzf',archive,'-C',stage],{cwd:root,env,signal})
+    const source=path.join(stage,process.platform==='win32'?'uv.exe':`uv-${target}/uv`)
+    if(!fs.statSync(source).isFile())throw new Error('uv executable missing from verified archive')
+    fs.mkdirSync(folder,{recursive:true});const staged=uv+'.'+randomUUID()+'.tmp';fs.copyFileSync(source,staged);if(process.platform!=='win32')fs.chmodSync(staged,0o700);fs.renameSync(staged,uv);writeFileAtomic(stamp,JSON.stringify({archiveSha256:asset.sha256,binarySha256:createHash('sha256').update(fs.readFileSync(uv)).digest('hex')}))
+   }finally{fs.rmSync(stage,{recursive:true,force:true})}
+  }
+  const uvVersion=(await runRuntimeProgram(uv,['--version'],{cwd:root,env,signal,timeoutMs:10000})).trim()
+  if(!uvVersion.startsWith('uv '+UV_VERSION+' ')&&uvVersion!=='uv '+UV_VERSION)throw new Error('Unexpected private uv version')
+  progress?.('installing-python')
+  await runRuntimeProgram(uv,['python','install',PYTHON_VERSION,'--no-bin'],{cwd:root,env,signal,timeoutMs:1200000,progress})
+  const python=(await runRuntimeProgram(uv,['python','find','--managed-python',PYTHON_VERSION],{cwd:root,env,signal,timeoutMs:10000})).trim()
+  const relative=path.relative(path.join(root,'python'),python)
+  if(!relative||path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep))throw new Error('uv returned a Python outside the private runtime')
+  const version=(await runRuntimeProgram(python,['-I','-c','import sys;print(".".join(map(str,sys.version_info[:3])))'],{cwd:root,env,signal,timeoutMs:10000})).trim()
+  if(version!==PYTHON_VERSION)throw new Error('Unexpected private Python version')
+  writeFileAtomic(path.join(root,'python-runtime.json'),JSON.stringify({python,version,uv:UV_VERSION},null,2))
+  return{uv,python,version,env}
+ })
+}

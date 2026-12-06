@@ -1,126 +1,50 @@
-import { useState, memo } from 'react'
+import { useId, useState, memo } from 'react'
 import { ExternalLinkText } from './ExternalLinkText'
+import { toolFailed, toolTitle, toolSubject } from '../utils/tool-presentation'
+import type { CommandProgress } from '../../electron/command-runner'
 
 interface Props {
-  name: string
-  args: Record<string, unknown>
-  result?: string
-  approvalId?: string
-  approvalStatus?: 'pending' | 'approved' | 'denied'
-  onApprove?: (id: string) => void
-  onDeny?: (id: string) => void
-  externalLinksEnabled?: boolean
-  onOpenLink?: (url: string) => void
+  name: string; args: Record<string, unknown>; result?: string; failed?: boolean; interrupted?: boolean
+  progress?: CommandProgress; durationMs?: number
+  approvalId?: string; approvalStatus?: 'pending' | 'approved' | 'denied'
+  onApprove?: (id: string) => void; onDeny?: (id: string) => void
+  externalLinksEnabled?: boolean; onOpenLink?: (url: string) => void; appLanguage?: 'ru' | 'en'
 }
-
-const TOOL_ICONS: Record<string, string> = {
-  read_file: '○',
-  write_file: '●',
-  edit_file: '◐',
-  list_directory: '◇',
-  find_files: '◈',
-  execute_command: '▸',
-  create_directory: '◇',
-  delete_file: '✕',
-}
-
-function formatArgs(name: string, args: Record<string, unknown>): string {
-  switch (name) {
-    case 'read_file':
-    case 'write_file':
-    case 'delete_file':
-    case 'edit_file':
-    case 'create_directory':
-      return String(args.path ?? '')
-    case 'list_directory':
-      return String(args.path ?? '.') + (args.depth ? ` (depth: ${args.depth})` : '')
-    case 'find_files':
-      return `${args.type === 'content' ? 'grep' : 'glob'}: ${args.pattern}`
-    case 'execute_command':
-      return String(args.command ?? '')
-    default: {
-      const first = Object.values(args)[0]
-      return typeof first === 'string' ? first : ''
-    }
-  }
-}
-
-export const ToolCallBlock = memo(function ToolCallBlock({
-  name,
-  args,
-  result,
-  approvalId,
-  approvalStatus,
-  onApprove,
-  onDeny,
-  externalLinksEnabled = true,
-  onOpenLink,
-}: Props) {
-  const [expanded, setExpanded] = useState(false)
-  const icon = TOOL_ICONS[name] ?? '◦'
-  const brief = formatArgs(name, args)
-  const truncBrief = brief.length > 90 ? brief.slice(0, 87) + '…' : brief
-  const isError = result?.startsWith('Error:') || result?.startsWith('[Denied')
-  const isComplete = result !== undefined
-  const isPending = approvalStatus === 'pending'
-  const isDenied = approvalStatus === 'denied'
-
-  const statusColor = isDenied
-    ? 'text-red-400/70'
-    : isComplete
-      ? isError ? 'text-red-400/70' : 'text-emerald-400/70'
-      : isPending ? 'text-amber-400/70' : 'text-zinc-600'
-
-  const statusIcon = isDenied ? '✕' : isComplete ? (isError ? '✕' : '✓') : isPending ? '⏸' : '…'
-
-  return (
-    <div className={`rounded-md overflow-hidden text-xs font-mono ${
-      isPending ? 'ring-1 ring-amber-500/30' : ''
-    }`}>
-      <button
-        onClick={() => setExpanded((e) => !e)}
-        className="w-full px-2.5 py-1.5 bg-zinc-800/40 text-left hover:bg-zinc-800/70 transition-colors flex items-center gap-1.5 cursor-pointer group"
-      >
-        <span className="text-zinc-600 text-[10px] group-hover:text-zinc-400 transition-colors">{icon}</span>
-        <span className="text-blue-400/80 font-semibold">{name}</span>
-        <span className="text-zinc-600 truncate flex-1 min-w-0">{truncBrief}</span>
-        <span className={`${statusColor} shrink-0 text-[10px]`}>{statusIcon}</span>
-      </button>
-
-      {isPending && approvalId && (
-        <div className="flex items-center gap-2 px-2.5 py-2 bg-amber-500/5 border-t border-amber-500/15">
-          <span className="text-[11px] text-amber-300/80 flex-1">Разрешить выполнение?</span>
-          <button
-            onClick={() => onApprove?.(approvalId)}
-            className="px-2.5 py-1 bg-emerald-600/80 hover:bg-emerald-500 text-white text-[11px] rounded font-medium cursor-pointer transition-colors"
-          >
-            Да
-          </button>
-          <button
-            onClick={() => onDeny?.(approvalId)}
-            className="px-2.5 py-1 bg-zinc-700/60 hover:bg-zinc-600 text-zinc-300 text-[11px] rounded font-medium cursor-pointer transition-colors"
-          >
-            Нет
-          </button>
-        </div>
-      )}
-
-      {expanded && (
-        <div className="bg-zinc-950/60 border-t border-zinc-800/40">
-          {!isComplete && (
-            <pre className="px-2.5 py-1.5 text-zinc-600 text-[11px] whitespace-pre-wrap">
-              {JSON.stringify(args, null, 2)}
-            </pre>
-          )}
-          {result && (
-            <div className={`px-2.5 py-1.5 text-[11px] whitespace-pre-wrap max-h-60 overflow-y-auto ${
-              isError ? 'text-red-400/80' : 'text-zinc-500'
-            }`}>
-              <ExternalLinkText text={result} externalLinksEnabled={externalLinksEnabled} onOpenLink={onOpenLink} />
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
+export const ToolCallBlock = memo(function ToolCallBlock({ name, args, result, failed, interrupted, progress, durationMs,
+  approvalId, approvalStatus, onApprove, onDeny, externalLinksEnabled = true, onOpenLink, appLanguage = 'ru' }: Props) {
+  const [expanded, setExpanded] = useState(false), id = useId(), ru = appLanguage === 'ru'
+  const error = toolFailed(result, failed), complete = result !== undefined, pending = approvalStatus === 'pending', denied = approvalStatus === 'denied'
+  const status = denied ? (ru ? 'Отказано' : 'Denied') : interrupted ? (ru ? 'Не завершено' : 'Incomplete')
+    : pending ? (ru ? 'Нужно разрешение' : 'Approval needed') : complete ? (error ? (ru ? 'Ошибка' : 'Failed') : (ru ? 'Готово' : 'Done')) : (ru ? 'В работе' : 'Running')
+  const elapsed = progress?.elapsedMs ?? durationMs
+  const time = elapsed === undefined ? '' : elapsed < 60000 ? `${Math.floor(elapsed / 1000)} ${ru ? 'с' : 's'}` : `${Math.floor(elapsed / 60000)} ${ru ? 'мин' : 'min'}`
+  const subject = toolSubject(name, args), fullArgs = JSON.stringify(args, null, 2)
+  return <div className={`rounded-lg text-xs overflow-hidden ${pending ? 'ring-1 ring-amber-500/30 bg-amber-500/5' : ''}`}>
+    <button type="button" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(v => !v)}
+      className="w-full flex items-center gap-2 px-2 py-1.5 text-left text-zinc-500 hover:bg-zinc-800/40 hover:text-zinc-300 rounded-lg cursor-pointer transition-colors">
+      <span aria-hidden="true" className="text-[10px] text-zinc-600">{expanded ? '⌄' : '›'}</span>
+      <span className="truncate min-w-0">{toolTitle(name, args, appLanguage)}{subject && <span className="ml-1.5 text-zinc-600">· {subject}</span>}</span>
+      <span className="flex-1" />
+      {time && <span className="text-[10px] tabular-nums shrink-0 text-zinc-600">{time}</span>}
+      <span className={`text-[10px] shrink-0 ${error || denied ? 'text-red-400/80' : pending ? 'text-amber-300/80' : 'text-zinc-500'}`}>
+        <span aria-hidden="true">{error || denied ? '× ' : complete && !interrupted ? '✓ ' : ''}</span>{status}
+      </span>
+    </button>
+    {pending && approvalId && <div data-pending-approval="true" className="px-3 py-2 border-t border-amber-500/15">
+      <p className="text-amber-300/80 mb-2">{ru ? 'Разрешить это действие?' : 'Allow this action?'}</p>
+      <pre className="text-[11px] font-mono whitespace-pre-wrap break-all max-h-60 overflow-auto text-zinc-300 mb-2">{fullArgs}</pre>
+      <div className="flex gap-2">
+        <button type="button" onClick={() => onApprove?.(approvalId)} className="px-3 py-1 rounded bg-emerald-700 text-white cursor-pointer">{ru ? 'Разрешить' : 'Allow'}</button>
+        <button type="button" onClick={() => onDeny?.(approvalId)} className="px-3 py-1 rounded bg-zinc-700 text-zinc-200 cursor-pointer">{ru ? 'Отклонить' : 'Deny'}</button>
+      </div>
+    </div>}
+    {expanded && <div id={id} className="ml-3 border-l border-zinc-800 pl-3 py-2 space-y-2">
+      <div className="text-[10px] text-zinc-500 font-mono">{name}</div>
+      {!pending && <pre className="text-[11px] text-zinc-500 font-mono whitespace-pre-wrap break-all max-h-60 overflow-auto">{fullArgs}</pre>}
+      {result !== undefined ? <div className={`text-[11px] font-mono whitespace-pre-wrap break-all max-h-80 overflow-auto ${error ? 'text-red-300/80' : 'text-zinc-400'}`}>
+        <ExternalLinkText text={result} externalLinksEnabled={externalLinksEnabled} onOpenLink={onOpenLink} />
+      </div> : progress && (progress.stdout || progress.stderr) ? <pre aria-label={ru ? 'Текущий вывод команды' : 'Live command output'} className="text-[11px] text-zinc-400 font-mono whitespace-pre-wrap break-all max-h-60 overflow-auto">{progress.stdout}{progress.stderr && `\n${progress.stderr}`}</pre>
+        : <p className="text-zinc-600 text-[11px]">{interrupted ? (ru ? 'Результат не получен.' : 'No result received.') : (ru ? 'Ожидание результата…' : 'Waiting for result…')}</p>}
+    </div>}
+  </div>
 })

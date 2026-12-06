@@ -65,12 +65,14 @@ export interface AgentEvent {
   runId?: string
   sessionId?: string
   workspace?: string
-  type: 'run_finished' | 'task_state' | 'status' | 'thinking' | 'tool_call' | 'tool_result' | 'tool_outcome' | 'tool_loadout' | 'inbox' | 'inbox_applied' | 'response' | 'error' | 'command_approval' | 'context_usage' | 'new_turn' | 'tool_streaming' | 'stream_stats' | 'open_file' | 'agent_activity' | 'corpus_selection'
+  type: 'job_update' | 'command_progress' | 'run_finished' | 'task_state' | 'status' | 'thinking' | 'tool_call' | 'tool_result' | 'tool_outcome' | 'tool_loadout' | 'inbox' | 'inbox_applied' | 'response' | 'error' | 'command_approval' | 'context_usage' | 'new_turn' | 'tool_streaming' | 'stream_stats' | 'open_file' | 'agent_activity' | 'corpus_selection'
   content?: string
   name?: string
   args?: Record<string, unknown>
   result?: string
   task?: import('./task-state').AgentTask
+  job?: import('./managed-jobs').JobSnapshot
+  commandProgress?: import('./command-runner').CommandProgress
   toolOutcome?: import('./tool-registry').ToolResult
   toolLoadout?: { phase: string; activeTools: string[]; deferredCount: number; schemaBytes: number }
   inbox?: import('./durable-run').InboxMessage[]
@@ -165,6 +167,8 @@ export interface ToolInfo {
 }
 
 export interface WebSearchStatus {
+  nativePhase?: import('./native-search').NativeSearchPhase
+  pythonVersion?: string
   provider: import('./config').WebSearchProvider
   dockerAvailable: boolean
   customUrlConfigured: boolean
@@ -174,5 +178,5 @@ export interface WebSearchStatus {
 }
 
 export interface DesktopRunSnapshot {
-  workspace: string; sessionId: string; runId?: string; startedAt?: number; pendingApprovals?: AgentEvent[]
+  workspace: string; sessionId: string; runId?: string; startedAt?: number; activity?: AgentActivity; pendingApprovals?: AgentEvent[]
 }

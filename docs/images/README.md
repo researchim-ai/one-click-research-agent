@@ -1,19 +1,35 @@
-# Скриншоты для README / Screenshots for the README
+# Скриншоты интерфейса / Interface screenshots
 
-Положите сюда PNG-файлы с этими именами — они автоматически подхватятся в `README.md` и `README_EN.md`.
-Drop PNG files with these exact names here — they are referenced from `README.md` and `README_EN.md`.
+Актуальная серия: **0.1.13**, снята **2026-12-06**, 1600 × 1000 px. Используется в `README.md` и `README_EN.md`.
 
-| Файл / File | Что показать / What to capture |
-|---|---|
-| `starting.png` | Экран запуска (hero): setup llama-server/SearXNG/модели, выбор GPU, кнопка «Запустить». Launch screen (hero): llama-server/SearXNG/model setup, GPU pick, launch button. |
-| `new-research-dialog.png` | Диалог «Новое исследование»: intake-чат, сводка параметров и **чекбоксы источников поиска**. The "New research" dialog: intake chat, parameter summary, and the **search-source checkboxes**. |
-| `deep-research-progress.png` | Идущий прогон: фаза, метрики, статусы quality gates (живой прогресс). A run in progress: phase, metrics, quality-gate status. |
-| `report.png` | Открытый `report.md`: резюме, матрица направлений, доказательная база. An open `report.md`: summary, coverage matrix, evidence base. |
-| `research-library.png` | Список прошлых исследований (открыть/удалить). The list of past research runs. |
+Current set: **0.1.13**, captured **2026-12-06**, 1600 × 1000 px. Used by both READMEs.
 
-## Рекомендации / Tips
+- `workspace-agent.png` — вид «Агент», диалог и открытый итоговый отчёт. / Agent view, conversation, and the completed report.
+- `workspace-editor.png` — вид «Редактор», дерево проекта, TypeScript и чат. / Editor view, project tree, TypeScript, and chat.
+- `tool-activity.png` — компактные действия и раскрытая команда с текущим выводом. / Compact actions and an expanded command with progress output.
+- `research-report.png` — просмотр отчёта с большим пространством для чтения. / Report preview with more space for reading.
+- `setup-current.png` — подготовка модели, ресурсов, поиска и локального движка. / Model, resources, search, and runtime setup.
 
-- Формат PNG, ширина ~1600–2000 px, соотношение близко к 16:9 (кроме таблиц — там любые).
-- Тёмная тема выглядит консистентно со скриншотами интерфейса.
-- Скрывайте личные пути/данные, если они не нужны в кадре.
-- После добавления файлов ничего в README менять не нужно — ссылки уже настроены.
+## Происхождение данных / Data provenance
+
+Это захваты текущих React-компонентов приложения в отдельном Electron-окне, а не нарисованные макеты. IPC заменён на изолированный адаптер для воспроизведения состояния: скриншоты не запускают модель, команды обучения, загрузку весов или изменения пользовательских файлов.
+
+These are captures of the application's current React components in a separate Electron window, not illustrated mockups. An isolated IPC adapter replays state; taking screenshots does not launch a model, training commands, weight downloads, or changes to user files.
+
+Исследовательские экраны используют сохранённые результаты реального локального прогона Qwen4 Q3_K_XL: тема Reinforcement Learning, период 2026-11-06…2026-12-06, 30 кандидатов, 13 отобранных и прочитанных источников, 12 источников в отчёте. Сам отчёт загружен из полученного `report.md`. Путь рабочего пространства заменён на `/projects/local-agent`. Эти кадры показывают сохранённый результат, а не работающий в момент съёмки сервер.
+
+Research views use saved results from a real local Qwen4 Q3_K_XL run: Reinforcement Learning, 2026-11-06…2026-12-06, 30 candidates, 13 selected and read sources, and 12 sources presented in the report. The report content comes from the resulting `report.md`. The workspace path is replaced with `/projects/local-agent`. These views replay a saved result, not a server running during capture.
+
+Работа с кодом и командами показана на демонстрационном проекте с отметкой внизу экрана. Его код, прогресс и сообщения иллюстрируют интерфейс и не являются результатом отдельного реального обучения или benchmark. Экран подготовки воспроизводит выбранную конфигурацию оборудования; показанный размер контекста не является измерением её производительности.
+
+Code and command views use a demonstration project, labeled at the bottom of the screen. Its code, progress, and messages illustrate the interface; they are not results of a separate real training run or benchmark. Setup replays a hardware configuration; its displayed context size is not a performance measurement.
+
+## Обновление / Updating
+
+Снимайте текущие компоненты при согласованном размере окна. Проверяйте кадры визуально: файл действительно открыт, текст читается, нет ошибок рендера или персональных данных. При смене версии обновляйте обе README и описание происхождения данных.
+
+Capture current components at a consistent window size. Inspect every image: the intended file must be open, text readable, and rendering errors and personal data absent. Update both READMEs and this provenance note when the set changes.
+
+Старые изображения `starting.png`, `new-research-dialog.png`, `deep-research-progress.png`, `report.png` и `research-library.png` оставлены для совместимости со старыми ссылками; главные README их больше не используют.
+
+Legacy images are retained for existing links; the main READMEs no longer reference them.

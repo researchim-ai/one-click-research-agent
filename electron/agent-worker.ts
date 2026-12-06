@@ -17,6 +17,8 @@ let workerCtxSize = 32768
 let activeEngine: AgentEngine | null = null
 let activeTarget: { workspace: string; sessionId: string } | null = null
 const pendingApprovals = new Map<string, (approved: boolean) => void>()
+const pendingSearch = new Map<string, { resolve: (value: import('./types').WebSearchStatus) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+const pendingBrowser = new Map<string, { resolve: (value: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
 const pendingQueryCtx = new Map<string, () => void>()
 
 function createWorkerBridge(payload: {
@@ -31,6 +33,16 @@ function createWorkerBridge(payload: {
   workerCtxSize = payload.ctxSize
 
   return {
+    ensureWebSearch: () => new Promise((resolve, reject) => {
+      const id = 'search-' + crypto.randomUUID(), timer = setTimeout(() => { pendingSearch.delete(id); reject(new Error('Local search preparation timed out')) }, 30 * 60 * 1000)
+      pendingSearch.set(id, { resolve, reject, timer }); parentPort!.postMessage({ type: 'search-request', id })
+    }),
+    browserAction: args => new Promise((resolve, reject) => {
+      const id = 'browser-' + crypto.randomUUID()
+      const timer = setTimeout(() => { pendingBrowser.delete(id); reject(new Error('Browser bridge timed out')) }, 20000)
+      pendingBrowser.set(id, { resolve, reject, timer })
+      parentPort!.postMessage({ type: 'browser-request', id, args })
+    }),
     onCommandProcess(event) { parentPort!.postMessage({ type: 'command-process', ...event }) },
     emit(event: AgentEvent) {
       parentPort!.postMessage({ type: 'emit', event })
@@ -78,6 +90,13 @@ function createWorkerBridge(payload: {
 }
 
 parentPort.on('message', async (msg: any) => {
+  if (msg.type === 'search-progress') { parentPort!.postMessage({ type: 'emit', event: { type: 'agent_activity', activity: { phase: 'tool_exec', label: msg.label } } }); return }
+  if (msg.type === 'search-result') { const pending = pendingSearch.get(msg.id); if (pending) { clearTimeout(pending.timer); pendingSearch.delete(msg.id); msg.error ? pending.reject(new Error(msg.error)) : pending.resolve(msg.status) }; return }
+  if (msg.type === 'browser-result') {
+    const pending = pendingBrowser.get(msg.id)
+    if (pending) { clearTimeout(pending.timer); pendingBrowser.delete(msg.id); msg.error ? pending.reject(new Error(msg.error)) : pending.resolve(msg.result) }
+    return
+  }
   if (msg.type === 'enqueue' || msg.type === 'remove-queued') {
     try {
       if (!activeEngine) throw new Error('Agent is not accepting queued messages')
@@ -98,6 +117,8 @@ parentPort.on('message', async (msg: any) => {
   }
   if (msg.type === 'cancel') {
     workerCancelRequested = true
+    for (const p of pendingSearch.values()) { clearTimeout(p.timer); p.reject(new Error('Search preparation canceled')) }; pendingSearch.clear()
+    for (const p of pendingBrowser.values()) { clearTimeout(p.timer); p.reject(new Error('Browser request canceled')) }; pendingBrowser.clear()
     for (const resolve of pendingApprovals.values()) resolve(false)
     pendingApprovals.clear()
     // Abort the currently pending fetch/stream immediately. Merely flipping the

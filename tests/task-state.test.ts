@@ -2,7 +2,7 @@ import { it, expect, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { beginTask, updateTask, verifyTask, recheckTask, taskGaps, addTaskObservation, taskContext } from '../electron/task-state'
+import { beginTask, updateTask, verifyTask, recheckTask, taskGaps, addTaskObservation, taskContext, taskInputDigest } from '../electron/task-state'
 import { ToolRegistry } from '../electron/tool-registry'
 import { TASK_TOOLS } from '../electron/task-tools'
 const dirs: string[] = []
@@ -25,6 +25,22 @@ it('upserts plans without deleting omitted requirements and invalidates checks w
   expect(taskGaps(next)).toEqual([])
   expect(initial.steps[0].status).toBe('pending')
   expect(updateTask(next, { criteria: [{ id: 'valid', title: 'A new requirement' }] }).checks).toEqual([])
+})
+
+it('replaces an incorrect verification method only explicitly, keeps its history and never removes project gates', () => {
+  const ws=workspace();fs.writeFileSync(path.join(ws,'result.json'),'{}')
+  const original=verifyTask(planned(),[{criterion_id:'valid',kind:'file_exists',path:'wrong-target'}],ws)
+  original.projectGates=[{id:'required',title:'Mandatory check',result:{check:{criterion_id:'required',kind:'file_exists',path:'mandatory.txt'},at:1,passed:false,detail:'Missing'}}]
+  expect(()=>verifyTask(original,[{criterion_id:'valid',kind:'json_valid',path:'result.json'}],ws,{replaceExisting:true})).toThrow('concrete reason')
+  const repaired=verifyTask(original,[{criterion_id:'valid',kind:'json_valid',path:'result.json'}],ws,{replaceExisting:true,reason:'The previous check used a wrong target; verify the actual JSON artifact.'})
+  expect(repaired.checks).toHaveLength(1)
+  expect(repaired.checks[0].passed).toBe(true)
+  expect(repaired.checkHistory).toMatchObject([{result:{passed:false,check:{path:'wrong-target'}},reason:expect.stringContaining('wrong target')}])
+  expect(original.checks[0].passed).toBe(false)
+  expect(original.checkHistory).toBeUndefined()
+  expect(repaired.projectGates).toEqual(original.projectGates)
+  expect(taskGaps(repaired).some(g=>g.includes('Project gate required'))).toBe(true)
+  expect(()=>verifyTask(original,[{criterion_id:'unknown',kind:'json_valid',path:'result.json'}],ws,{replaceExisting:true,reason:'Wrong criterion'})).toThrow('Declare criterion')
 })
 it('does not turn a self-reported completed plan into verified acceptance', () => {
   const task = updateTask(planned(), { steps: [{ id: 'build', title: 'Build result', status: 'done' }] })
@@ -63,6 +79,41 @@ it('rejects invented, failed, superseded or pre-mutation tool observations', () 
   expect(verifyTask(task, [successful], ws).checks[0].passed).toBe(true)
   task = addTaskObservation(task, 'write_file', 'Created source', true, { path: 'source' })
   expect(verifyTask(task, [successful], ws).checks[0].passed).toBe(false)
+})
+
+it('refreshes an assertion only from the latest actual execution of exactly the same input, including a failed rerun', () => {
+  const ws=workspace(),args={command:'test',working_directory:'.'}
+  let state=addTaskObservation(planned(),'execute_command','Exit code: 0\nPASS first',true,args)
+  const original=state.observations.at(-1)!.id
+  state=verifyTask(state,[{criterion_id:'valid',kind:'tool_succeeded',observation_id:original,text:'PASS'}],ws)
+  state=addTaskObservation(state,'execute_command','Exit code: 0\nPASS second',true,{working_directory:'.',command:'test'})
+  const latest=state.observations.at(-1)!.id
+  const refreshed=recheckTask(state,ws)
+  expect(refreshed.checks[0]).toMatchObject({passed:true,check:{observation_id:latest},refreshedFrom:original})
+  expect(state.checks[0].check.observation_id).toBe(original)
+  state=addTaskObservation(refreshed,'execute_command','Exit code: 1\nPASS printed before failure',false,args)
+  expect(recheckTask(state,ws).checks[0].passed).toBe(false)
+  state=addTaskObservation(refreshed,'execute_command','Exit code: 0\nPASS unrelated',true,{command:'different-test',working_directory:'.'})
+  expect(recheckTask(state,ws).checks[0].passed).toBe(false)
+  state=addTaskObservation(refreshed,'write_file','Changed input',true,{path:'input'})
+  expect(recheckTask(state,ws).checks[0].passed).toBe(false)
+})
+
+it('keeps bounded head and tail evidence without allowing a fabricated quote across the omitted middle', () => {
+  const ws=workspace(),content='HEAD_OK\n'+'a'.repeat(9000)+'MIDDLE'+'b'.repeat(9000)+'\nFINAL_METRIC=42'
+  const state=addTaskObservation(planned(),'execute_command',content,true,{command:'long-test'})
+  const observed=state.observations[0]
+  expect(observed.excerpt.length+(observed.tail?.length??0)).toBe(8000)
+  expect(verifyTask(state,[{criterion_id:'valid',kind:'tool_succeeded',observation_id:observed.id,text:'FINAL_METRIC=42'}],ws).checks[0].passed).toBe(true)
+  const fabricated=observed.excerpt.slice(-8)+observed.tail!.slice(0,8)+'\nFINAL_METRIC=42'
+  expect(verifyTask(state,[{criterion_id:'valid',kind:'tool_succeeded',observation_id:observed.id,text:fabricated}],ws).checks[0].passed).toBe(false)
+  expect(taskContext(state)).toContain('FINAL_METRIC=42')
+})
+
+it('distinguishes nested values and array order while treating object key order as equivalent', () => {
+  expect(taskInputDigest({a:{nested:1},b:['x','y']})).toBe(taskInputDigest({b:['x','y'],a:{nested:1}}))
+  expect(taskInputDigest({a:{nested:1}})).not.toBe(taskInputDigest({a:{nested:2}}))
+  expect(taskInputDigest({a:['x','y']})).not.toBe(taskInputDigest({a:['y','x']}))
 })
 it('bounds verification work and keeps context JSON well formed for small local models', () => {
   const ws = workspace(); fs.writeFileSync(path.join(ws, 'huge'), Buffer.alloc(2 * 1024 * 1024 + 1))
@@ -107,6 +158,8 @@ it('decodes the flat local-model schema without dropping required arguments', as
   const wire = [{ criterion_id: 'valid', kind: 'text_contains' as const, target: 'result.json', expected: '42' }]
   expect(new ToolRegistry(TASK_TOOLS).validate('verify_task', { checks: wire })).toBeNull()
   expect(decodeTaskChecks(wire)).toEqual([{ criterion_id: 'valid', kind: 'text_contains', path: 'result.json', text: '42' }])
+  expect(() => decodeTaskChecks([{criterion_id:'valid',kind:'text_contains',target:'final_response',expected:'PASS'}])).toThrow('No checks were stored')
+  expect(() => decodeTaskChecks([{criterion_id:'valid',kind:'response_contains',target:'result.json',expected:'PASS'}])).toThrow('target final_response')
 })
 it('validates required final-answer content on the actual candidate, not on tool success', () => {
   const ws = workspace()
@@ -117,6 +170,17 @@ it('validates required final-answer content on the actual candidate, not on tool
   expect(taskGaps(recheckTask(task, ws, 'The previous report is ready.'))).toHaveLength(1)
   expect(taskGaps(recheckTask(task, ws, 'Exact token: TOKEN_42'))).toEqual([])
 })
+
+it('retains multiple literal requirements for one criterion instead of silently overwriting all but the last', () => {
+  const ws=workspace();fs.writeFileSync(path.join(ws,'result.txt'),'alpha')
+  const task=updateTask(beginTask(undefined,'Return all requested values','general'),{criteria:[{id:'answer',title:'Both values appear'}]})
+  const checked=verifyTask(task,[{criterion_id:'answer',kind:'response_contains',text:'alpha'},{criterion_id:'answer',kind:'response_contains',text:'omega'}],ws)
+  expect(checked.checks).toHaveLength(2)
+  expect(taskGaps(recheckTask(checked,ws,'alpha only'))).toHaveLength(1)
+  expect(taskGaps(recheckTask(checked,ws,'alpha and omega'))).toEqual([])
+  const files=verifyTask(task,[{criterion_id:'answer',kind:'text_contains',path:'result.txt',text:'alpha'},{criterion_id:'answer',kind:'text_contains',path:'result.txt',text:'omega'}],ws)
+  expect(files.checks.map(c=>c.passed)).toEqual([true,false])
+})
 it('keeps mandatory gate projection within the small context budget without mutating stored checks', () => {
   const task = planned()
   task.title = 'Я'.repeat(200)
@@ -126,4 +190,32 @@ it('keeps mandatory gate projection within the small context budget without muta
   expect(projected.length).toBeLessThanOrEqual(1800)
   expect(projected).toContain('"total":12,"failed":12')
   expect(JSON.stringify(task)).toBe(before)
+})
+
+it('distinguishes missing check registration from execution failures and gives an actionable final-answer path', () => {
+  const ws=workspace();fs.writeFileSync(path.join(ws,'result.json'),'{}')
+  let state=updateTask(planned(),{steps:[{id:'build',title:'Build result',status:'done'}],criteria:[{id:'answer',title:'Final answer contains the result and limitations'}]})
+  state=verifyTask(state,[{criterion_id:'valid',kind:'json_valid',path:'result.json'}],ws)
+  const context=JSON.parse(taskContext(state).split('\n').slice(1).join('\n'))
+  expect(context.next).toContain('kind=response_contains, target=final_response')
+  expect(context.next).toContain('not update_task')
+  fs.writeFileSync(path.join(ws,'result.json'),'broken')
+  const failed=JSON.parse(taskContext(recheckTask(state,ws)).split('\n').slice(1).join('\n'))
+  expect(failed.next).not.toContain('Execution checks are ready')
+})
+it('invalidates earlier execution checks after batch edits or background completion, but not a patch preview',()=>{
+ const ws=workspace();let task=addTaskObservation(planned(),'execute_command','Exit code: 0\nCONTROL_PASSED',true,{command:'test'})
+ const check={criterion_id:'valid',kind:'tool_succeeded' as const,observation_id:task.observations.at(-1)!.id,text:'CONTROL_PASSED'}
+ task=verifyTask(task,[check],ws);expect(task.checks[0].passed).toBe(true)
+ const preview=addTaskObservation(task,'apply_patch','Preview ready',true,{action:'preview'})
+ expect(recheckTask(preview,ws).checks[0].passed).toBe(true)
+ for(const [tool,args] of [['apply_patch',{action:'apply'}],['job_completed',{job_id:'actual-owned-job'}]] as const){
+  const changed=addTaskObservation(task,tool,'Actual later effect',true,args)
+  expect(recheckTask(changed,ws).checks[0].passed).toBe(false)
+ }
+})
+it('does not tell a research task with empty generic criteria that it is ready to answer',()=>{
+  const task=beginTask(undefined,'Research the requested sources','research')
+  expect(taskContext(task,7000)).toContain('current research gates and report readiness decide completion')
+  expect(taskContext(task,7000)).not.toContain('Ready to answer the current task')
 })

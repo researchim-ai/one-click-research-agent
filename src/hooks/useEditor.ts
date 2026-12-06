@@ -6,6 +6,7 @@ export interface OpenFile {
   path: string
   name: string
   content: string
+  diskContent?: string
   language: string
   lines: number
   size: number
@@ -111,7 +112,7 @@ const EXT_TO_LANG: Record<string, string> = {
   lock: 'json',
 }
 
-function detectLanguage(filename: string): string {
+export function detectLanguage(filename: string): string {
   const lower = filename.toLowerCase()
   // Special filenames
   if (lower === 'dockerfile' || lower.startsWith('dockerfile.')) return 'dockerfile'
@@ -127,87 +128,53 @@ function detectLanguage(filename: string): string {
   return EXT_TO_LANG[ext] ?? 'plaintext'
 }
 
-export function useEditor() {
-  const [openFiles, setOpenFiles] = useState<OpenFile[]>([])
-  const [activeFilePath, setActiveFilePath] = useState<string | null>(null)
+interface EditorState { openFiles: OpenFile[]; activeFilePath: string | null }
+const emptyEditor: EditorState = { openFiles: [], activeFilePath: null }
 
+/** Retain drafts and tabs per task. Late reads update their original task only. */
+export function useEditor(scope = '') {
+  const [contexts, setContexts] = useState<Map<string, EditorState>>(() => new Map())
+  const { openFiles, activeFilePath } = contexts.get(scope) ?? emptyEditor
+  const update = useCallback((fn: (state: EditorState) => EditorState) => {
+    setContexts(previous => {
+      const next = new Map(previous)
+      next.set(scope, fn(previous.get(scope) ?? emptyEditor))
+      return next
+    })
+  }, [scope])
+  const setActiveFilePath = useCallback((filePath: string | null) => update(state => ({ ...state, activeFilePath: filePath })), [update])
   const openFile = useCallback(async (filePath: string) => {
-    // Already open? Just activate
-    const existing = openFiles.find((f) => f.path === filePath)
-    if (existing) {
-      setActiveFilePath(filePath)
-      return
-    }
-
-    const name = filePath.split(/[\\/]/).pop() ?? filePath
-    const kind = detectKind(name)
+    if (openFiles.some(f => f.path === filePath)) { setActiveFilePath(filePath); return }
+    const name = filePath.split(/[/\\]/).pop() ?? filePath, kind = detectKind(name)
     try {
       let file: OpenFile
       if (kind === 'text') {
         const { content, size, lines } = await window.api.readFileContent(filePath)
-        file = { path: filePath, name, content, language: detectLanguage(name), lines, size, kind }
+        file = { path: filePath, name, content, diskContent: content, language: detectLanguage(name), lines, size, kind }
       } else {
         const { dataUrl, size, mime, tooLarge } = await window.api.readFileDataUrl(filePath)
         file = { path: filePath, name, content: '', language: 'plaintext', lines: 0, size, kind, dataUrl, mime, tooLarge }
       }
-      setOpenFiles((prev) => [...prev, file])
-      setActiveFilePath(filePath)
-    } catch (e: any) {
-      console.error('Failed to open file:', e)
-    }
-  }, [openFiles])
-
-  const closeFile = useCallback((filePath: string) => {
-    setOpenFiles((prev) => {
-      const updated = prev.filter((f) => f.path !== filePath)
-      if (activeFilePath === filePath) {
-        const idx = prev.findIndex((f) => f.path === filePath)
-        const next = updated[Math.min(idx, updated.length - 1)]
-        setActiveFilePath(next?.path ?? null)
-      }
-      return updated
-    })
-  }, [activeFilePath])
-
-  const refreshFile = useCallback(async (filePath: string) => {
-    const target = openFiles.find((f) => f.path === filePath)
-    if (target && target.kind !== 'text') return
+      update(state => ({ openFiles: state.openFiles.some(f => f.path === filePath) ? state.openFiles : [...state.openFiles, file], activeFilePath: filePath }))
+    } catch (e: any) { console.error('Failed to open file:', e) }
+  }, [openFiles, update, setActiveFilePath])
+  const closeFile = useCallback((filePath: string) => update(state => {
+    const files = state.openFiles.filter(f => f.path !== filePath), index = state.openFiles.findIndex(f => f.path === filePath)
+    return { openFiles: files, activeFilePath: state.activeFilePath === filePath ? files[Math.min(index, files.length-1)]?.path ?? null : state.activeFilePath }
+  }), [update])
+  const refreshFile = useCallback(async (filePath: string, force = false) => {
+    const target = openFiles.find(f => f.path === filePath)
+    if (!target || target.kind !== 'text' || (!force && target.diskContent !== undefined && target.content !== target.diskContent)) return
     try {
       const { content, size, lines } = await window.api.readFileContent(filePath)
-      setOpenFiles((prev) =>
-        prev.map((f) => f.path === filePath ? { ...f, content, size, lines } : f)
-      )
+      update(state => ({...state, openFiles: state.openFiles.map(f => f.path === filePath && f.content === target.content ? {...f, content, diskContent: content, size, lines} : f)}))
     } catch {}
-  }, [openFiles])
-
-  const updateFileContent = useCallback((filePath: string, content: string) => {
-    setOpenFiles((prev) =>
-      prev.map((f) => f.path === filePath ? { ...f, content, lines: content.split('\n').length } : f)
-    )
-  }, [])
-
-  const closeAll = useCallback(() => {
-    setOpenFiles([])
-    setActiveFilePath(null)
-  }, [])
-
-  const closeOthers = useCallback((keepPath: string) => {
-    setOpenFiles((prev) => prev.filter((f) => f.path === keepPath))
-    setActiveFilePath(keepPath)
-  }, [])
-
-  const activeFile = openFiles.find((f) => f.path === activeFilePath) ?? null
-
-  return {
-    openFiles,
-    activeFile,
-    activeFilePath,
-    openFile,
-    closeFile,
-    closeAll,
-    closeOthers,
-    refreshFile,
-    updateFileContent,
-    setActiveFilePath,
-  }
+  }, [openFiles, update])
+  const updateFileContent = useCallback((filePath: string, content: string) => update(state => ({ ...state,
+    openFiles: state.openFiles.map(f => f.path === filePath ? { ...f, content, lines: content.split('\n').length } : f),
+  })), [update])
+  const closeAll = useCallback(() => update(() => emptyEditor), [update])
+  const closeOthers = useCallback((keepPath: string) => update(state => ({openFiles: state.openFiles.filter(f => f.path === keepPath), activeFilePath: keepPath})), [update])
+  return { openFiles, activeFile: openFiles.find(f => f.path === activeFilePath) ?? null, activeFilePath,
+    openFile, closeFile, closeAll, closeOthers, refreshFile, updateFileContent, setActiveFilePath }
 }

@@ -42,12 +42,17 @@ export interface CorpusEntry {
    * the brittle lexical token-overlap heuristic that failed whenever the query language differed
    * from the source language (e.g. a Russian question over English web pages selected nothing).
    * `semanticQueryKey` binds the score to the exact question+sub-questions it was computed for,
-   * so a re-screen for the same query reuses the cached score (free + deterministic) and a
-   * changed query invalidates it.
+   * so a re-screen for the same query reuses the cached score. A newly read full-text
+   * excerpt may trigger one reassessment of a borderline score; a changed query invalidates it.
    */
   semanticRelevanceScore?: number
   semanticOnTopic?: boolean
   semanticQueryKey?: string
+  /** Full-text excerpt seen during a bounded reassessment of a borderline source. */
+  semanticFullTextHash?: string
+  semanticPromptHash?: string
+  textVersion?: number
+  textKind?: 'fulltext' | 'abstract'
   /**
    * Plan sub-questions (e.g. ["Q1","Q4"]) the LLM judged this source to cover, computed in
    * the same language-agnostic screening pass as `semanticRelevanceScore`. This is the PRIMARY
@@ -90,6 +95,7 @@ export interface CorpusStats {
   reviewLike: number
   selectedReviewLike: number
   highCitation: number
+  abstractOnly: number
 }
 
 export interface CorpusScreenOptions {
@@ -136,6 +142,7 @@ export interface CorpusScreenOptions {
  * topical_precision gate genuinely passable by re-screening instead of only via downgrade.
  */
 export const MIN_SELECTABLE_TOPICAL_PRECISION = 45
+export const CORPUS_TEXT_VERSION = 2
 
 /**
  * Stable cache key for a screening query (question + sub-questions), language- and
@@ -191,6 +198,23 @@ function keyFor(entry: Pick<CorpusEntry, 'doi' | 'arxivId' | 'pmid' | 'url' | 't
   if (entry.pmid) return `pmid:${entry.pmid}`
   if (entry.url) return `url:${entry.url.toLowerCase().replace(/\/$/, '')}`
   return `title:${normalizeTitle(entry.title)}`
+}
+
+/** DOI/arXiv aliases are one work. Keep stable stored IDs, but never count aliases
+ * as independent sources or present the same paper twice in a top-N report. */
+export function uniqueCorpusWorks(entries: CorpusEntry[]): CorpusEntry[] {
+  const seen = new Set<string>()
+  return entries.filter(entry => {
+    const arxiv = entry.arxivId || extractArxivId(`${entry.doi ?? ''} ${entry.url}`)
+    const key = arxiv ? `arxiv:${arxiv.toLowerCase().replace(/v\d+$/, '')}` : keyFor(entry)
+    if (seen.has(key)) return false
+    seen.add(key); return true
+  })
+}
+
+export function isFullTextRead(entry: CorpusEntry): boolean {
+  return (entry.readStatus ? entry.readStatus === 'read' : entry.status === 'read') && entry.textKind !== 'abstract'
+    && !/abstract[- ]only|metadata[- ]only/i.test(entry.readReason ?? '')
 }
 
 export function loadCorpus(workspace: string, outputDir?: string): CorpusEntry[] {
@@ -355,13 +379,14 @@ export function corpusStats(workspace: string, outputDir?: string): CorpusStats 
     rejected: entries.filter((e) => e.screeningStatus === 'rejected').length,
     needsReview: entries.filter((e) => e.screeningStatus === 'needs_review').length,
     queuedFullText: entries.filter((e) => e.readStatus === 'queued' || e.status === 'queued_full_text').length,
-    read: entries.filter((e) => e.readStatus === 'read' || e.status === 'read').length,
+    read: entries.filter(isFullTextRead).length,
+    abstractOnly: entries.filter(e => (e.readStatus === 'read' || e.status === 'read') && !isFullTextRead(e)).length,
     failed: entries.filter((e) => e.readStatus === 'failed').length,
     withDoi: entries.filter((e) => !!e.doi).length,
     withArxiv: entries.filter((e) => !!e.arxivId).length,
-    selectedRead: selected.filter((e) => e.readStatus === 'read' || e.status === 'read').length,
+    selectedRead: selected.filter(isFullTextRead).length,
     highPriority: highPriority.length,
-    highPriorityRead: highPriority.filter((e) => e.readStatus === 'read' || e.status === 'read').length,
+    highPriorityRead: highPriority.filter(isFullTextRead).length,
     reviewLike: entries.filter(isReviewLike).length,
     selectedReviewLike: selected.filter(isReviewLike).length,
     highCitation: entries.filter((e) => (e.citationCount ?? 0) >= 50).length,
@@ -1127,7 +1152,9 @@ export function markCorpusItemRead(workspace: string, id: string, localPath: str
   const entry = entries.find((e) => e.id === id)
   if (!entry) return null
   entry.readStatus = readStatus
-  entry.status = readStatus === 'read' ? 'read' : entry.status
+  if (readStatus === 'read') entry.textVersion = CORPUS_TEXT_VERSION
+  if (readStatus === 'read') entry.textKind = /abstract[- ]only|metadata[- ]only/i.test(reason ?? '') ? 'abstract' : 'fulltext'
+  entry.status = readStatus === 'read' ? 'read' : entry.status === 'rejected' ? 'rejected' : 'candidate'
   entry.localPath = localPath ?? entry.localPath
   entry.readReason = reason
   entry.readAt = Date.now()

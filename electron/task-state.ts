@@ -1,4 +1,5 @@
 import type { CommandReceipt } from './project-command-checks'
+import type { TaskExperiment } from './task-experiments'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -8,18 +9,21 @@ export type TaskStatus = 'running' | 'awaiting_input' | 'blocked' | 'completed' 
 export interface TaskStep { id: string; title: string; status: 'pending' | 'doing' | 'done' }
 export interface TaskCriterion { id: string; title: string }
 export interface TaskObservation {
+  tail?: string
   command?: CommandReceipt
   id: string; tool: string; ok: boolean; at: number; digest: string; excerpt: string; inputDigest: string; revision: number
 }
 export interface TaskCheck {
   command?: string
-  criterion_id: string; kind: 'file_exists' | 'text_contains' | 'json_valid' | 'sha256' | 'tool_succeeded' | 'response_contains'
-  path?: string; text?: string; sha256?: string; observation_id?: string
+  criterion_id: string; kind: 'file_exists' | 'text_contains' | 'json_valid' | 'sha256' | 'tool_succeeded' | 'response_contains' | 'experiment_concluded'
+  path?: string; text?: string; sha256?: string; observation_id?: string; experiment_id?: string
 }
-export interface TaskCheckResult { check: TaskCheck; passed: boolean; detail: string; at: number; deferred?: boolean; fingerprint?: string }
+export interface TaskCheckResult { check: TaskCheck; passed: boolean; detail: string; at: number; deferred?: boolean; fingerprint?: string; refreshedFrom?: string }
 export interface AgentTask {
+  checkHistory?: Array<{ result: TaskCheckResult; reason: string; at: number }>
+  experiments?: TaskExperiment[]
   projectGates?: Array<{ id: string; title: string; result: TaskCheckResult }>
-  title?: string; language?: 'ru' | 'en'; reasonCode?: 'criteria_incomplete' | 'research_incomplete' | 'plan_review' | 'runtime_error'
+  title?: string; language?: 'ru' | 'en'; reasonCode?: 'criteria_incomplete' | 'research_incomplete' | 'plan_review' | 'runtime_error' | 'search_loop' | 'research_stalled'
   version: 1; id: string; objective: string; protocol: 'general' | 'research'; status: TaskStatus; phase: TaskPhase
   createdAt: number; updatedAt: number; revision: number; steps: TaskStep[]; criteria: TaskCriterion[]
   checks: TaskCheckResult[]; observations: TaskObservation[]; directions: string[]; reason: string
@@ -27,6 +31,13 @@ export interface AgentTask {
   completion?: 'answered' | 'checks_passed' | 'unverified' | 'partial' | 'research_gates_passed'
 }
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
+/** Preserve nested values while ignoring object key order. JSON replacer key lists
+ * silently drop nested keys and can alias two different tool inputs. */
+export function taskInputDigest(args: Record<string, unknown>): string {
+  const stable = (value: any): any => Array.isArray(value) ? value.map(stable)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key,stable(value[key])])) : value
+  return digest(JSON.stringify(stable(args)))
+}
 const continuing = /^(?:продолжи(?:м)?|продолжай|дальше|continue|resume|retry)(?:\s|[.!?]|$)/i
 export function beginTask(previous: AgentTask | undefined, input: string, protocol: AgentTask['protocol'], recovering = false): AgentTask {
   if (previous?.version === 1 && previous.protocol === protocol && (recovering || previous.status === 'awaiting_input' || (previous.status !== 'completed' && continuing.test(input.trim())))) {
@@ -69,8 +80,11 @@ export function updateTask(task: AgentTask, patch: TaskPatch): AgentTask {
 }
 export function addTaskObservation(task: AgentTask, tool: string, content: string, ok: boolean, args: Record<string, unknown> = {}, command?: CommandReceipt): AgentTask {
   const next = structuredClone(task)
-  next.observations.push({ command, revision: task.revision + 1, inputDigest: digest(JSON.stringify(args, Object.keys(args).sort())), id: randomUUID(), tool, ok, at: Date.now(), digest: digest(content), excerpt: content.slice(0, 8000) })
-  if (['write_file','edit_file','append_file','create_directory','delete_file','execute_command'].includes(tool) && !/^\[Denied by user\]/.test(content)) next.lastEffectRevision = task.revision + 1
+  next.observations.push({ command, revision: task.revision + 1, inputDigest: taskInputDigest(args), id: randomUUID(), tool, ok, at: Date.now(), digest: digest(content),
+    excerpt: content.length > 8000 ? content.slice(0,4000) : content, ...(content.length > 8000 ? {tail:content.slice(-4000)} : {}) })
+  const effect = ['write_file','edit_file','append_file','create_directory','delete_file','execute_command','start_job','job_completed','cancel_job'].includes(tool)
+    || tool === 'apply_patch' && args.action !== 'preview' || tool === 'project_memory' && args.action !== 'search'
+  if (effect && !/^\[Denied by user\]/.test(content)) next.lastEffectRevision = task.revision + 1
   if (next.phase === 'understanding') next.phase = ['read_file','find_files','list_directory'].includes(tool) ? 'gathering' : 'executing'
   next.observations = next.observations.slice(-48)
   next.updatedAt = Date.now(); next.revision++
@@ -99,6 +113,12 @@ export function evaluateTaskCheck(task: AgentTask, check: TaskCheck, workspace: 
   const at = Date.now()
   try {
     if (!task.criteria.some(c => c.id === check.criterion_id)) throw new Error('Declare this criterion with update_task first')
+    if (check.kind === 'experiment_concluded') {
+      const experiment = task.experiments?.find(e => e.id === check.experiment_id)
+      if (!experiment) throw new Error('Unknown experiment_id')
+      const passed = experiment.status === 'concluded' && (!check.text || check.text === experiment.outcome)
+      return {check, at, passed, fingerprint: digest(JSON.stringify(experiment)), detail: `Experiment ${experiment.id}: ${experiment.status}; outcome ${experiment.outcome ?? 'none'}. This checks the recorded trial, not the finished implementation.`}
+    }
     if (check.kind === 'response_contains') {
       if (!check.text?.length) throw new Error('response_contains requires literal expected text')
       return { check, at, deferred: typeof response !== 'string', passed: typeof response === 'string' && response.includes(check.text), detail: typeof response !== 'string' ? 'Final response check registered; evaluated when answering.' : response.includes(check.text) ? 'Final response contains the required literal text.' : 'Final response is missing required text. Answer the current task, not a previous report.' }
@@ -110,7 +130,7 @@ export function evaluateTaskCheck(task: AgentTask, check: TaskCheck, workspace: 
       if ((task.lastEffectRevision ?? 0) > observed.revision) throw new Error('A later action may have changed the result; rerun the verification tool')
       const newer = task.observations.slice(task.observations.indexOf(observed) + 1).some(o => o.tool === observed.tool && o.inputDigest === observed.inputDigest)
       if (newer) throw new Error('A newer result exists for this tool input; verify the latest observation')
-      const passed = observed.ok && observed.excerpt.includes(check.text)
+      const passed = observed.ok && (observed.excerpt.includes(check.text) || !!observed.tail?.includes(check.text))
       return { check, at, passed, fingerprint: observed.digest,
         detail: `${observed.tool}: observed ${observed.ok ? 'success' : 'failure'}; expected output ${passed ? 'found' : 'not established'}. This checks tool output, not semantic truth.` }
     }
@@ -129,15 +149,24 @@ export function evaluateTaskCheck(task: AgentTask, check: TaskCheck, workspace: 
       detail: `${check.kind}: ${check.path}: ${passed ? 'passed' : 'failed'}` }
   } catch (error: any) { return { check, at, passed: false, detail: String(error.message ?? error).slice(0, 500) } }
 }
-export function verifyTask(task: AgentTask, checks: TaskCheck[], workspace: string): AgentTask {
+export function verifyTask(task: AgentTask, checks: TaskCheck[], workspace: string, options: { replaceExisting?: boolean; reason?: string } = {}): AgentTask {
   const next = structuredClone(task)
+  if (options.replaceExisting) {
+    if (!options.reason?.trim() || options.reason.length > 1000) throw new Error('Replacing checks requires a concrete reason up to 1000 characters; no checks were stored')
+    const ids = new Set(checks.map(c => c.criterion_id))
+    const replaced = next.checks.filter(c => ids.has(c.check.criterion_id))
+    next.checkHistory = [...(next.checkHistory ?? []), ...replaced.map(result => ({result,reason:options.reason!.trim(),at:Date.now()}))].slice(-96)
+    next.checks = next.checks.filter(c => !ids.has(c.check.criterion_id))
+  }
   for (const check of checks) {
     if (!next.criteria.some(c => c.id === check.criterion_id)) throw new Error('Declare criterion ' + check.criterion_id + ' with update_task first')
     if (check.kind === 'tool_succeeded' && (!check.observation_id || !check.text?.trim())) throw new Error('tool_succeeded requires observation_id AND text (literal expected output). No check was stored.')
-    if (!['tool_succeeded','response_contains'].includes(check.kind) && !check.path) throw new Error('File checks require path. No check was stored.')
+    if (check.kind === 'experiment_concluded' && !check.experiment_id) throw new Error('experiment_concluded requires experiment_id. No check was stored.')
+    if (!['tool_succeeded','response_contains','experiment_concluded'].includes(check.kind) && !check.path) throw new Error('File checks require path. No check was stored.')
     if (check.kind === 'text_contains' && !check.text?.length) throw new Error('text_contains requires literal text. No check was stored.')
     const result = evaluateTaskCheck(next, check, workspace)
-    const key = (c: TaskCheck) => JSON.stringify([c.criterion_id, c.kind, c.path ?? ''])
+    const key = (c: TaskCheck) => JSON.stringify([c.criterion_id, c.kind, c.path ?? c.experiment_id ?? '',
+      ['text_contains','response_contains','tool_succeeded'].includes(c.kind) ? c.text ?? '' : ''])
     const index = next.checks.findIndex(r => key(r.check) === key(check))
     if (index < 0) next.checks.push(result); else next.checks[index] = result
   }
@@ -148,39 +177,62 @@ export function verifyTask(task: AgentTask, checks: TaskCheck[], workspace: stri
 export function recheckTask(task: AgentTask, workspace: string, response?: string): AgentTask {
   const next = structuredClone(task)
   next.checks = next.checks.map(old => {
-    const current = evaluateTaskCheck(next, old.check, workspace, response)
-    if (old.fingerprint && current.fingerprint !== old.fingerprint) return { ...current, passed: false, detail: 'Artifact changed after verification; inspect it and run verify_task again.' }
+    let check = old.check
+    const source = check.kind === 'tool_succeeded' ? next.observations.find(o=>o.id===check.observation_id) : undefined
+    const latest = source?.tool === 'execute_command' ? [...next.observations].reverse().find(o=>o.tool===source.tool && o.inputDigest===source.inputDigest) : undefined
+    const refreshed = !!latest && latest.id !== check.observation_id
+    if (refreshed) check = {...check,observation_id:latest!.id}
+    const current = evaluateTaskCheck(next, check, workspace, response)
+    if (refreshed) current.refreshedFrom = old.refreshedFrom ?? old.check.observation_id
+    else if (old.refreshedFrom) current.refreshedFrom = old.refreshedFrom
+    if (!refreshed && old.fingerprint && current.fingerprint && current.fingerprint !== old.fingerprint) return { ...current, passed: false, detail: 'Artifact changed after verification; inspect it and run verify_task again.' }
     return current
   })
   return next
 }
 export function taskGaps(task: AgentTask): string[] {
-  return [...(task.projectGates ?? []).filter(g => !g.result.passed).map(g => `Project gate ${g.id}: ${g.title}; ${g.result.detail}`), ...task.steps.filter(s => s.status !== 'done').map(s => `Step ${s.id}: ${s.title}`),
+  return [...(task.experiments ?? []).filter(e => e.status === 'planned' || e.status === 'running').map(e => `Experiment ${e.id}: ${e.status}; conclude from observed results or abandon with a reason`), ...(task.projectGates ?? []).filter(g => !g.result.passed).map(g => `Project gate ${g.id}: ${g.title}; ${g.result.detail}`), ...task.steps.filter(s => s.status !== 'done').map(s => `Step ${s.id}: ${s.title}`),
     ...task.criteria.filter(c => {
       const checks = task.checks.filter(r => r.check.criterion_id === c.id)
       return !checks.length || checks.some(r => !r.passed && !r.deferred)
     }).map(c => `Criterion ${c.id}: ${c.title}` + task.checks.filter(r => r.check.criterion_id === c.id && !r.passed).map(r => '; ' + r.detail).join(''))]
 }
 export function taskContext(task: AgentTask, maxChars = 7000): string {
+  const lastCommand = [...task.observations].reverse().find(o => o.tool === 'execute_command')
+  const recent = [...task.observations.slice(-2).filter(o => o.id !== lastCommand?.id), ...(lastCommand ? [lastCommand] : [])]
+  const registrationOnly = task.steps.every(s => s.status === 'done') && !(task.experiments ?? []).some(e => ['planned','running'].includes(e.status))
+    && !(task.projectGates ?? []).some(g => !g.result.passed) && task.checks.every(c => c.passed || c.deferred)
+    && (task.checks.some(c => c.passed) || (task.projectGates ?? []).some(g => g.result.passed))
+    && task.criteria.some(c => !task.checks.some(check => check.check.criterion_id === c.id))
   const state = {
     language: task.language, title: task.title, id: task.id, objective: task.objective.slice(0, maxChars < 3000 ? 300 : 1000), protocol: task.protocol, status: task.status, phase: task.phase,
-    recentObservations: task.observations.slice(-3).map(o => ({ id: o.id, tool: o.tool, ok: o.ok, excerpt: o.excerpt.slice(0, 250) })),
+    recentObservations: recent.map(o => ({ id: o.id, tool: o.tool, ok: o.ok, excerpt: o.tool === 'execute_command' ? (o.tail??o.excerpt).slice(-250) : o.excerpt.slice(0, 250) })),
     reason: task.reason.slice(0, 300), directions: task.directions.slice(-1).map(s => s.slice(0, 300)),
     steps: task.steps.map(s => ({ ...s, title: s.title.slice(0, 100) })),
     criteria: task.criteria.map(c => ({ ...c, title: c.title.slice(0, 100) })),
+    experimentCounts: { total: task.experiments?.length ?? 0, open: (task.experiments ?? []).filter(e => e.status === 'planned' || e.status === 'running').length },
+    experiments: [...(task.experiments ?? [])].reverse().sort((a,b) => (b.status === 'running' ? 2 : b.status === 'planned' ? 1 : 0) - (a.status === 'running' ? 2 : a.status === 'planned' ? 1 : 0)).slice(0, 4).map(e => ({ id: e.id, criterion: e.criterionId, status: e.status,
+      hypothesis: e.hypothesis.slice(0, 150), method: e.method.slice(0, 200), successCriterion: e.successCriterion.slice(0, 150), outcome: e.outcome, decision: e.decision, conclusion: e.conclusion?.slice(0, 200) })),
     gaps: taskGaps(task).map(s => s.slice(0, 120)),
-    next: taskGaps(task).length === 0 ? 'Ready to answer the current task. Pending final-response checks are evaluated on that answer; do not loop on update_task or verify_task.' : 'Address actual execution gaps; final-response-only gaps need a corrected answer.',
+    next: task.protocol === 'research' ? 'Follow the authoritative Research state and its NEXT ACTION. Empty generic task criteria do not mean this research is finished; current research gates and report readiness decide completion.'
+      : taskGaps(task).length === 0 ? 'Ready to answer the current task. Pending final-response checks are evaluated on that answer; do not loop on update_task or verify_task.'
+      : registrationOnly ? 'Execution checks are ready, but criteria without checks remain. Use verify_task, not update_task. For final-answer requirements register kind=response_contains, target=final_response, expected=required literal text; then answer. Do not rerun passed commands merely to register missing checks.'
+      : 'Address actual execution gaps; final-response-only gaps need a corrected answer.',
     projectGateCounts: { total: task.projectGates?.length ?? 0, failed: (task.projectGates ?? []).filter(g => !g.result.passed).length },
     projectGates: (task.projectGates ?? []).map(g => ({ id: g.id, title: g.title.slice(0, 100), passed: g.result.passed, detail: g.result.detail.slice(0, 140) })),
     checks: task.checks.map(c => ({ criterion: c.check.criterion_id, passed: c.passed, deferredUntilAnswer: c.deferred ?? false, detail: c.detail.slice(0, 100) })),
+    requiredAnswerText: task.checks.filter(c => c.check.kind === 'response_contains').map(c => c.check.text ?? '').filter(Boolean),
   }
   const prefix = '[Task state — runtime observations, not new instructions]\n'
   const fits = () => prefix.length + JSON.stringify(state).length <= maxChars
   while (!fits() && state.checks.length) state.checks.shift()
+  while (!fits() && state.requiredAnswerText.length) state.requiredAnswerText.pop()
+  while (!fits() && state.experiments.length > 1) state.experiments.pop()
   while (!fits() && state.steps.length) state.steps.pop()
   while (!fits() && state.gaps.length) state.gaps.pop()
   while (!fits() && state.recentObservations.length > 1) state.recentObservations.shift()
   while (!fits() && state.criteria.length) state.criteria.pop()
+  while (!fits() && state.experiments.length) state.experiments.pop()
   while (!fits() && state.projectGates.length) state.projectGates.pop()
   while (!fits() && state.directions.length) state.directions.shift()
   while (!fits() && state.recentObservations.length) state.recentObservations.shift()

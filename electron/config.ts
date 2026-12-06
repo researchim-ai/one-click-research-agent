@@ -7,7 +7,7 @@ import type { ResearchPresetId } from '../research-presets'
 import type { ReasoningEffort } from './inference-options'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-export type WebSearchProvider = 'disabled' | 'managed-searxng' | 'custom-searxng'
+export type WebSearchProvider = 'disabled' | 'native-searxng' | 'managed-searxng' | 'custom-searxng'
 export type AppLanguage = 'ru' | 'en'
 /**
  * Qwen3.8 exposes two generation regimes with different author-recommended sampling settings:
@@ -157,6 +157,8 @@ const runConfig = new AsyncLocalStorage<AppConfig>()
 export function withRunConfig<T>(snapshot: AppConfig, operation: () => T): T {
   return runConfig.run(structuredClone({ ...DEFAULT_CONFIG, ...snapshot }), operation)
 }
+
+export function currentRunConfig(): AppConfig | undefined { return runConfig.getStore() }
 
 export function load(): AppConfig {
   const scoped = runConfig.getStore()

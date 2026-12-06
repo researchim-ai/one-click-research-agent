@@ -1,141 +1,175 @@
+<div align="center">
+
+<img src="build/icons/icon.svg" width="64" alt="One-Click Research Agent logo">
+
 # One-Click Research Agent
 
-Russian version: [`README.md`](README.md)
+**A local agent that takes a question through research, code, experiments, and verification.**
 
-Current version: **0.1.12** · [Changelog](CHANGELOG.md) · [Release instructions](docs/RELEASING.md)
+Windows · Linux · macOS · Local models · Open source
 
-`one-click-research-agent` is a desktop app (Electron + React) with an autonomous AI agent and a local LLM (via `llama.cpp`) for research work. It is a general-purpose agent: it works with your files, runs commands, searches the web and scholarly indexes, reads documents, and helps you dig into a topic — entirely on your machine, without sending data to external AI APIs.
+[Download](https://github.com/researchim-ai/one-click-research-agent/releases) · [Русский](README.md) · [Capabilities](#what-you-can-delegate) · [Build from source](#for-developers)
 
-One of its key functions is a **managed deep-research workflow**: the agent plans, searches for sources, reads full texts, extracts quote-backed evidence, runs quality gates, and assembles a final report end to end.
+Version **0.1.13** · [Apache 2.0](LICENSE)
 
-![One-Click Research Agent — launch screen: set up llama.cpp, the model, and the server in one click](docs/images/starting.png)
+</div>
 
-## What it is
+![Agent view: task, conversation, and research results](docs/images/workspace-agent.png)
 
-This is not "just another chat UI" — it is a local agentic runtime. Beyond regular agent work (reading and editing files, running commands, searching), its flagship function is a managed **deep-research** workflow that can:
+One-Click Research Agent is a desktop application for local LLMs served through `llama.cpp`. It researches topics, reads documents, works with projects, writes code, runs commands, and checks results. Inference requires no cloud AI API or paid subscription.
 
-- run a topic investigation as a managed pipeline, not a single model answer;
-- search scholarly indexes (arXiv, OpenAlex, PubMed, and more) and the web;
-- read full paper texts (HTML/PDF) and extract evidence with exact quotes;
-- verify output quality through a set of quality gates;
-- assemble a structured report with an evidence matrix and links;
-- keep every artifact local inside a `.research/` folder.
+Research can lead to implementation: investigate approaches, formulate a hypothesis, test it, implement a solution, and check whether it meets the original objective.
 
-Three product principles:
+## What you can delegate
 
-- **Local-first** — files, sources, evidence, and reports stay on your machine.
-- **Open-source-only** — runs on a local `llama.cpp`, no dependency on proprietary APIs.
-- **Agentic workflows** — the system reads, runs, verifies, and synthesizes instead of only generating text.
+- **Investigate a topic.** Find papers and web sources, read available full texts, compare findings, and produce a report with citations and limitations.
+- **Work on a project.** Explore code, fix a bug, make changes, inspect diffs, and run verification commands.
+- **Test an idea.** Record a hypothesis and success criterion, run a managed job, collect logs and metrics, compare alternatives, and decide what to implement.
+- **Explore your data.** Read PDFs, text documents, CSV, and JSONL; search project materials and retain findings for later tasks.
 
-## Screenshots
+Example tasks:
 
-| New research | Research in progress |
-|---|---|
-| ![New research dialog: LLM intake, run parameters, and the search-source picker](docs/images/new-research-dialog.png) | ![Live run progress: stages, metrics, quality gates, and reasoning trace](docs/images/deep-research-progress.png) |
+> Investigate local document-search approaches. Choose one for my project, implement it, and evaluate it on a separate set of queries. Save the comparison and explain the limitations.
 
-| Final report | Research library |
-|---|---|
-| ![report.md: summary, key findings, evidence matrix](docs/images/report.png) | !["My research": list of past runs with open-report and delete](docs/images/research-library.png) |
+> Find new reinforcement learning papers from a specified month. Read their full texts, select the 12 most relevant sources, and write a review with evidence for the key findings.
 
-## Key features
+## Two workspace views
 
-- **Managed deep-research workflow** (`managed-deep-v1`): a state machine with `INIT → PLANNED → CORPUS_READY → READING → EVIDENCE → GATES → REPORT_READY`.
-- **New-research dialog with LLM intake**: describe the task in plain text (topic, date range, language, depth, constraints) and the model fills the run parameters; a manual form is also available.
-- **Quality gates**: before the report the run checks plan/source coverage, recency, date-range compliance, topical precision, review coverage, evidence-to-corpus linkage, citation coverage, and more.
-- **Evidence-grounded report**: every claim is backed by a read source and a quote; evidence strength is labeled (`strong` / `quote-backed` / `limited`).
-- **Source selection & restriction**: allow only the engines you want (e.g. "arXiv only") — the restriction is hard-enforced at the level of tools the agent can even call.
-- **Full-text reading**: HTML/PDF parsed to markdown, with fallback to open-access versions (arXiv/OpenAlex OA) for closed DOIs.
-- **Language-agnostic**: the agent reads sources in any language and writes the report in the language you choose.
-- **Research library**: browse past runs, open reports, delete them from disk.
-- **Message queue**: while the agent is working you can keep typing follow-up tasks — they stack up and run one by one.
-- **Editable prompts**: all system prompts live in `prompts/*.md` and can be overridden by the user.
-- **Local server management**: model setup, one-click `llama.cpp` update, and server restart.
+The **Agent / Editor** switch changes how you view the current task while preserving the conversation and execution state.
 
-## How the managed research runs
+**Agent** puts conversation, tasks, and results first. Files, tool details, and execution history open when needed.
 
-1. **Plan** — the agent states the main question and sub-questions, saves `plan.md`, and (by default) stops for approval.
-2. **Search & corpus** — runs several targeted queries over the allowed sources, builds `corpus.jsonl`, and ranks candidates.
-3. **Screening** — semantic (LLM) + deterministic selection by relevance, dates, and source type; strict date windows are enforced at day precision.
-4. **Reading** — downloads full texts of selected papers (into `fulltext/`).
-5. **Evidence** — extracts quote-backed claims into `evidence.jsonl` and links them to plan items.
-6. **Quality gates** — runs the checks and repairs targeted gaps (gather more sources, read more, extract more evidence). A loop guard downgrades genuinely unreachable coverage gates to warnings so a run always terminates.
-7. **Report** — generates `report.md`: executive summary, key findings, a coverage/evidence-strength matrix, and the evidence base with links.
+**Editor** places the file tree, code, changes, and terminal alongside the agent. Use it to inspect what the agent read or changed.
 
-## Search sources
+![Editor view: project files, code, and conversation](docs/images/workspace-editor.png)
 
-Scholarly indexes and the web:
+Tool actions appear as compact entries. Expand one to inspect its arguments, output, or errors, or open the execution panel. While the agent runs, you can **steer the current task** or **queue the next task**. Steering is applied at a safe execution boundary; it does not instantly interrupt every command.
 
-- `search_arxiv`, `search_openalex`, `search_semantic_scholar`, `search_crossref`, `search_pubmed`, `search_biorxiv`, `search_huggingface_papers`, `search_web` (via SearXNG).
+![Compact tool actions and execution details](docs/images/tool-activity.png)
 
-In the new-research dialog you can choose which sources to use. If you leave out some, the agent physically cannot reach the others (hard restriction) and will broaden queries / shift the date window within the allowed sources instead.
+## Research with evidence
 
-## Privacy
+Deep research is a managed process:
 
-- local files are the default source of truth;
-- research artifacts stay local until you export them;
-- inference runs on a local open-source model via `llama.cpp`;
-- no cloud AI API dependency in the core design.
+1. **Plan.** Define the main question, subquestions, and review checkpoints. Approve or revise the plan before proceeding.
+2. **Discover and screen.** Search permitted indexes and assess relevance, source type, and the requested date range.
+3. **Read.** Retrieve HTML/PDF and available open-access versions. Abstract-only access is recorded separately and never counted as a full-text read.
+4. **Collect evidence.** Link claims to sources and plan items; check quotations against saved source text.
+5. **Check and repair.** Address specific gaps. Under strict quality policy, checks are not automatically weakened: unresolved blockers must be disclosed.
+6. **Report.** Produce a summary, key findings, source reviews, synthesis by section, and limitations. The completed report opens in the workspace.
 
-## Install & run
+Structural and quotation-provenance checks help catch errors; they do not prove the scientific truth of every conclusion. Findings must distinguish observations from interpretation and disclose insufficient evidence.
 
-Windows (setup / portable), Linux (AppImage / deb / tar.gz), and macOS (dmg / zip) builds are published on the [Releases](../../releases) page after GitHub Actions succeeds for the corresponding tag.
+![Report from an actual local reinforcement learning research run](docs/images/research-report.png)
 
-From source:
+Available discovery tools include **arXiv, OpenAlex, Semantic Scholar, Crossref, PubMed, bioRxiv, Hugging Face Papers**, and web search through **SearXNG**. Research settings can restrict the allowed sources. The runtime enforces search-tool restrictions and strict date windows; the agent must not widen your dates just to meet a source count.
 
-Requires Node.js **22.12+**; **24.23.0** is recommended. The Electron 45 app requires macOS **13+**.
+Each run stores its materials under `.research/<date>_<topic>/`: `plan.md`, `corpus.jsonl`, `fulltext/`, `evidence.jsonl`, `quality-gates.json`, `report.md`, and run state. Editorial review notes are stored separately. Past research is available in the library.
+
+## Projects, rules, and execution control
+
+- **Multiple projects.** Each workspace has its own chats, instructions, and artifacts. Runs can execute concurrently in different projects; throughput depends on shared local-model resources.
+- **Project instructions.** Add `AGENTS.md` to the project root; the compatible `AGENT.md` spelling is also supported. View and edit rules from the interface.
+- **Mandatory checks.** `.agent/project.json` defines denied tools, required approvals, and completion gates. Command checks use actual execution results and track changes to specified input files.
+- **Managed jobs.** Run long commands with logs, metrics, monitoring, and cancellation. A successful tool call and a completed task are tracked separately.
+- **Project memory.** Findings and corrections remain available for later tasks. These are working records with provenance, not automatically verified facts.
+
+Details: [commands and mandatory checks](docs/COMMAND_EXECUTION_AND_GATES.md) · [tools, jobs, memory, and browser](docs/AGENT_CAPABILITIES.md). These technical guides are currently in Russian.
+
+## Installation
+
+Download the appropriate file from [Releases](https://github.com/researchim-ai/one-click-research-agent/releases). Available assets depend on successful builds for that release.
+
+- **Windows:** installer; a portable build is also available for x64.
+- **Linux:** AppImage, deb, or tar.gz; x64 and ARM64.
+- **macOS:** dmg or zip; Intel and Apple Silicon. Requires macOS 13 or later.
+
+If needed, make the Linux AppImage executable:
 
 ```bash
-npm install      # install dependencies
-npm run dev      # run in development mode
-npm run build    # build renderer + electron
-npm run package:linux  # package for Linux (AppImage + deb)
+chmod +x one-click-research-agent-0.1.13-x86_64.AppImage
+./one-click-research-agent-0.1.13-x86_64.AppImage
 ```
 
-## First run
+### First launch
 
-1. Start the app (`npm run dev` or a prebuilt binary).
-2. Let the setup wizard prepare the local model and `llama.cpp` server.
-3. Open a workspace folder.
-4. Click "New research" and describe the task in plain text — the model fills the parameters.
-5. Review the summary (topic, date range, language, sources), optionally restrict the sources, and click "Start research".
-6. Approve the plan — the agent then runs autonomously through to `report.md`.
+1. Choose the interface language and model on the setup screen.
+2. Install the runtime and download weights through the interface. Updating `llama.cpp` is an explicit user action; the application does not silently update it.
+3. Choose a web-search option or leave it disabled.
+4. Start the local server and open a project folder.
+5. Send an ordinary task in chat or create a managed research run with **Research…**.
 
-## Settings
+![Current model and local runtime setup screen](docs/images/setup-current.png)
 
-The settings panel includes:
+### Models and memory
 
-- model and GPU mode selection, `llama.cpp` update and server restart;
-- **AI source-screening budget** — how long to give the LLM for semantic screening;
-- web search via `SearXNG`: `disabled` / `managed local` (Docker) / `custom URL`;
-- research presets and profiles (`Universal`, `ML/AI`, `Biology`, `Math`, `Finance`, `Paper Reproduction`, etc.);
-- editing of system prompts.
+The catalog includes **Qwen4-35B-A3B**, **Qwen3.8-27B**, and **Qwen3.5-9B**. Several GGUF quantizations are available; the interface estimates placement based on hardware and context length.
 
-## `.research/` artifacts
+Different CPU/GPU configurations are supported, including partial weight placement in RAM. Speed, usable context, and quality depend on the model, quantization, backend, VRAM, and RAM. A model's maximum context does not imply it will fit or run quickly on every computer. The smaller 9B model provides an entry point for less powerful hardware; larger models and longer contexts require more memory.
 
-Each run is its own folder under `.research/<timestamp>_<slug>/`:
+### Web search without Docker
 
-- `plan.md` — the research plan;
-- `corpus.jsonl` — discovered sources and their screening;
-- `fulltext/` — saved full texts;
-- `evidence.jsonl`, `claims.jsonl` — evidence and claims;
-- `quality-gates.json` — gate results;
-- `report.md` — the final report;
-- `run.json` — managed-run state;
-- `reasoning-trace.jsonl` — the agent's reasoning/action trace.
+SearXNG supports three deployment options:
 
-## Project map
+- **Managed Python without Docker.** The app downloads a private Python through a pinned `uv` and creates a search environment in its data directory. No manual Python installation is needed; system Python and project environments are left unchanged.
+- **Docker.** A managed local SearXNG instance if Docker is already installed.
+- **Custom URL.** An existing SearXNG instance with its JSON API enabled.
 
-Detailed architecture map (mermaid diagrams, modules, tools, IPC, `.research/` artifacts, extension points):
+Initial installation needs internet access. The bundled search server listens only on `127.0.0.1`. Results depend on upstream search engines and their restrictions. Scholarly indexes have their own tools and do not require SearXNG.
 
-→ [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md)
+## What stays local
 
-High-level structure:
+Inference runs locally. Chats, working files, evidence, and reports are stored on your computer; generation does not require sending them to a cloud LLM provider.
 
-- `electron/` — main process, agent runtime, tools, model/server integration;
-- `src/` — React renderer UI;
-- `prompts/` — editable prompts;
-- `research-presets.ts`, `research-profiles.ts`, `search-sources.ts` — registries of presets, profiles, and search sources.
+**Web search and source retrieval use the internet:** queries reach the selected search services, and pages are fetched from external sites. Downloading models, the runtime, and the search environment also requires network access. Commands and browser actions may contact external services as part of the task.
 
-## Status
+Authorized commands run with the application's process permissions. Project rules and approvals help control actions; they are not an OS-level sandbox.
 
-The project is under active development. The README evolves alongside the research runtime.
+## For developers
+
+Requires **Node.js 22.12+**; CI uses **24.23.0**. Building native dependencies may require Python and your platform's compiler tools.
+
+```bash
+npm ci
+npm run dev
+```
+
+Checks and packaging:
+
+```bash
+npm test
+npm run build
+npm run release:check
+
+# Package the target platform on an appropriate host
+npm run package:linux -- --publish never
+npm run package:win -- --publish never
+npm run package:mac -- --publish never
+```
+
+### Run the engine without the UI
+
+Use the same production engine from the CLI with an already running `llama-server`:
+
+```bash
+npm run engine -- --workspace /path/to/project \
+  --prompt-file /path/to/task.txt \
+  --api-url http://127.0.0.1:18763 \
+  --output /path/to/results
+```
+
+The run saves its result, events, and session. File-tool writes require `--allow-file-writes`; shell commands are disabled by default. `--allow-project-commands` permits only project verification commands; `--allow-commands` permits arbitrary shell commands. Authorized shell commands can themselves modify files with the process's permissions.
+
+Additional checks: `npm run check:electron`, `npm run check:browser`, and `npm run check:native-search`. The latter two test an actual browser and local-search installation. Search validation needs network access; browser validation on Linux needs a graphical session or Xvfb.
+
+## Documentation and contributions
+
+- [Architecture and project map](docs/PROJECT_MAP.md)
+- [Agent capabilities and tool limitations](docs/AGENT_CAPABILITIES.md)
+- [Command execution and mandatory checks](docs/COMMAND_EXECUTION_AND_GATES.md)
+- [Release process](docs/RELEASING.md)
+- [Report a bug or suggest an improvement](https://github.com/researchim-ai/one-click-research-agent/issues)
+
+The project is evolving. Bug reports should include the OS, application and runtime versions, model, quantization, and reproduction steps. Remove personal data and secrets before sharing logs.
+
+Screenshots show version 0.1.13 components in Russian; the app also supports English. Research views use saved results from a real local run. Code and command views use a demonstration project. [Screenshot details](docs/images/README.md).

@@ -377,3 +377,14 @@ body [class*="peekview"] .preview.inline .overflow-guard {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* The conversation stays primary. On smaller windows, results get a readable
+   surface instead of squeezing both the report and chat into narrow columns. */
+.workspace-result-pane { min-width: 320px; }
+@media (max-width: 1100px) {
+  .workspace-surface[data-layout="agent"] .workspace-result-pane.is-open { position: absolute; inset: 0; z-index: 30; width: 100% !important; max-width: none !important; }
+  .workspace-surface[data-layout="agent"] .workspace-result-divider { display: none; }
+}
+@media (max-width: 760px) {
+  .task-navigation { width: 200px; }
+}

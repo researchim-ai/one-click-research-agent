@@ -1,7 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { loadCorpus } from './corpus'
-import { loadEvidence } from './evidence'
+import { loadCorpus, isFullTextRead } from './corpus'
+import { loadActiveEvidence } from './evidence'
 import { parsePlan, planProgress } from './planner'
 import { resolveResearchDir } from '../research-paths'
 
@@ -43,11 +43,11 @@ function writeAuditFiles(dir: string, audit: ResearchAudit): void {
 export function auditResearchRun(workspace: string, opts?: { outputDir?: string; yearFrom?: number; yearTo?: number; minSelected?: number; minRead?: number; minEvidence?: number }): ResearchAudit {
   const dir = researchDir(workspace, opts?.outputDir)
   const corpus = loadCorpus(workspace, opts?.outputDir)
-  const evidence = loadEvidence(workspace, opts?.outputDir)
+  const evidence = loadActiveEvidence(workspace, opts?.outputDir)
   const planItems = parsePlan(workspace, opts?.outputDir)
   const progress = planProgress(planItems)
   const selected = corpus.filter((e) => e.screeningStatus === 'selected')
-  const selectedRead = selected.filter((e) => e.readStatus === 'read' || e.status === 'read')
+  const selectedRead = selected.filter(isFullTextRead)
   const highPriority = selected.filter((e) => e.readPriority === 'high')
   const highPriorityRead = highPriority.filter((e) => e.readStatus === 'read' || e.status === 'read')
   const outsideDateRange = corpus.filter((e) => e.screeningStatus === 'selected' && e.year && ((opts?.yearFrom && e.year < opts.yearFrom) || (opts?.yearTo && e.year > opts.yearTo))).length

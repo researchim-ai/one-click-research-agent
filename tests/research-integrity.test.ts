@@ -157,3 +157,120 @@ it('recognizes Russian continuation controls with Unicode word boundaries',async
  expect(isCompactResumeMessage('продолжай меленький')).toBe(true)
  expect(isCompactResumeMessage('продолжи компактно')).toBe(true)
 })
+it('persists user quality policy and cannot lower its minima or switch research kind through tool arguments',async()=>{
+  const {managedKickoffThresholds}=await import('../electron/research-resume')
+  const kickoff=`# Start managed research run\nMinimum selected sources: 12\nMinimum full-text reads: 8\nEvidence per plan section: 2\nRequire quality pass before report: yes\nResearch artifact directory: ${out}\n- run_quality_gates: research_kind: 'academic'.`
+  const requested=managedKickoffThresholds(kickoff,out)!
+  expect(requested).toEqual({minSelected:12,minFullTextReads:8,evidencePerSection:2,requireQualityPass:true,researchKind:'academic'})
+  expect(managedKickoffThresholds(kickoff,'.research/other')).toBeNull()
+  expect(managedKickoffThresholds('[Runtime observations]\n'+kickoff,out)).toBeNull()
+  ensureResearchRunSpec(ws,out,{requestedThresholds:requested})
+  for(let i=0;i<8;i++){
+    const result=executeTool('run_quality_gates',{output_dir:out,min_selected:1,min_full_text_reads:0,evidence_per_section:0,research_kind:'general'},ws)
+    expect(result).not.toContain('Downgraded to warnings')
+  }
+  const spec=JSON.parse(fs.readFileSync(path.join(ws,out,'run.json'),'utf8'))
+  expect(spec.thresholds).toMatchObject(requested)
+  expect(spec.requestedThresholds).toEqual(requested)
+  const gates=JSON.parse(fs.readFileSync(path.join(ws,out,'quality-gates.json'),'utf8'))
+  expect(gates.results.find((f:any)=>f.gate==='selected_corpus_minimum').passed).toBe(false)
+})
+
+it('repairs a failing claim by stable id when its text or plan section changes and rejects stitched quotations immediately',()=>{
+  const entry=corpus()
+  executeTool('record_evidence',{claim:'An earlier overstatement.',corpus_ids:entry.id,plan_item_id:'Q5',output_dir:out},ws)
+  const id=loadEvidence(ws,out)[0].id
+  const bad=executeTool('record_evidence',{claim_id:id,claim:'Revised observed result.',quote:'The trial enrolled ... a 10% change.',output_dir:out},ws)
+  expect(bad).toContain('needs_review');expect(bad).toContain('ONE contiguous verbatim quote')
+  expect(loadEvidence(ws,out)).toHaveLength(1)
+  const good=executeTool('record_evidence',{claim_id:id,claim:'The trial enrolled 120 participants.',plan_item_id:'Q4',quote:entry.snippet,output_dir:out},ws)
+  expect(good).toContain('Updated evidence '+id+': supported')
+  expect(loadEvidence(ws,out)).toMatchObject([{id,claim:'The trial enrolled 120 participants.',planItemId:'Q4',corpusIds:[entry.id],quote:entry.snippet,status:'supported'}])
+  expect(executeTool('record_evidence',{claim_id:'C-missing',claim:'Never create this.',output_dir:out},ws)).toContain('does not exist')
+  expect(loadEvidence(ws,out)).toHaveLength(1)
+})
+
+it('accepts typographic quote glyph differences while rejecting changed numbers or omitted interior text',()=>{
+  const entry=corpus()
+  entry.snippet='The model’s “success” rate reaches 88.76% after 30 updates.'
+  write('source.md',entry.snippet);write('corpus.jsonl',JSON.stringify(entry)+'\n')
+  const quote='The model\'s "success" rate reaches 88.76% after 30 updates.'
+  const base={claim:'Observed success rate.',corpus_ids:entry.id,output_dir:out}
+  expect(executeTool('record_evidence',{...base,quote},ws)).toContain(': supported')
+  const id=loadEvidence(ws,out)[0].id
+  expect(executeTool('record_evidence',{...base,claim_id:id,quote:quote.replace('88.76','98.76')},ws)).toContain(': needs_review')
+  expect(executeTool('record_evidence',{...base,claim_id:id,quote:'The model\'s ... 30 updates.'},ws)).toContain(': needs_review')
+})
+
+it('never counts DOI and versioned arXiv aliases as independent selected review sources',()=>{
+  const entry=corpus()
+  const a={...entry,id:'arxiv',arxivId:'2611.12345v2',url:'https://arxiv.org/abs/2611.12345v2',publicationType:'survey'}
+  const b={...entry,id:'doi',arxivId:undefined,doi:'10.48550/arXiv.2611.12345',url:'https://doi.org/10.48550/arXiv.2611.12345',publicationType:'survey'}
+  write('corpus.jsonl',[a,b].map(e=>JSON.stringify(e)).join('\n'))
+  const results=runQualityGates(ws,undefined,{outputDir:out,minSources:1,minEvidence:0,minSelected:2,minReviewLike:2,requirePlanCompletion:false} as any).results
+  expect(results.find(r=>r.gate==='selected_corpus_minimum')?.passed).toBe(false)
+  expect(results.find(r=>r.gate==='review_source_coverage')?.passed).toBe(false)
+  expect(results.find(r=>r.gate==='review_source_coverage')?.blockers[0]).toContain('Only 1 selected')
+})
+
+it('rejects saved HTML previews labelled as full-text reads and requests one bounded refresh',()=>{
+  const entry=corpus()
+  write('source.md','Title: Observed trial\nLength: 100000 chars\nFormat: markdown\n\n---\n\nA short excerpt.\n… [truncated]')
+  const results=runQualityGates(ws,undefined,{outputDir:out,minSources:1,minEvidence:0,requirePlanCompletion:false}).results
+  const integrity=results.find(r=>r.gate==='full_text_artifact_integrity')!
+  expect(integrity.passed).toBe(false);expect(integrity.blockers[0]).toContain(entry.id);expect(integrity.blockers[0]).toContain('refresh:true')
+  write('source.md','Title: Observed trial\nLength: 15 chars\n\n---\n\nComplete source')
+  expect(runQualityGates(ws,undefined,{outputDir:out,minSources:1,minEvidence:0,requirePlanCompletion:false}).results.find(r=>r.gate==='full_text_artifact_integrity')?.passed).toBe(true)
+})
+
+it('does not punish successful rejection of discovery noise and does not direct failed sources into empty read batches',()=>{
+  const entry=corpus()
+  executeTool('plan_research',{question:'Observed trial',sub_questions:['Read available data','Reproducibility'],output_dir:out},ws)
+  const failed={...entry,id:'failed',url:'https://example.invalid/unavailable',title:'Unavailable source',localPath:undefined,readStatus:'failed',status:'candidate',readPriority:'high',subQuestions:['Q2']}
+  const rejected=Array.from({length:20},(_,i)=>({...entry,id:`noise-${i}`,url:`https://example.invalid/noise-${i}`,screeningStatus:'rejected',readStatus:'not_read',status:'rejected'}))
+  write('corpus.jsonl',[{...entry,subQuestions:['Q1']},failed,...rejected].map(e=>JSON.stringify(e)).join('\n'))
+  const results=runQualityGates(ws,undefined,{outputDir:out,minSources:1,minEvidence:0,requirePlanCompletion:false}).results
+  expect(results.find(r=>r.gate==='noise_ratio')?.passed).toBe(true)
+  const plan=results.find(r=>r.gate==='plan_section_coverage')!.blockers.join('\n')
+  expect(plan).toContain('assigned items already failed');expect(plan).not.toContain('read_full_text_batch (failed)')
+  expect(results.find(r=>r.gate==='high_priority_availability')?.blockers[0]).toContain('reject_corpus_items')
+  write('corpus.jsonl',[{...entry,semanticOnTopic:false},...rejected].map(e=>JSON.stringify(e)).join('\n'))
+  expect(runQualityGates(ws,undefined,{outputDir:out,minSources:1,minEvidence:0,requirePlanCompletion:false}).results.find(r=>r.gate==='noise_ratio')?.passed).toBe(false)
+})
+
+it('keeps abstract-only artifacts usable as labelled evidence but never counts them as full-text reads',async()=>{
+  const {corpusStats,markCorpusItemRead}=await import('../electron/corpus')
+  const entry=corpus()
+  markCorpusItemRead(ws,entry.id,entry.localPath,'read','abstract only via Europe PMC (full text unavailable)',out)
+  expect(corpusStats(ws,out)).toMatchObject({selectedRead:0,read:0,abstractOnly:1})
+  executeTool('record_evidence',{claim:'Observed abstract result.',corpus_ids:entry.id,quote:entry.snippet,output_dir:out},ws)
+  expect(loadEvidence(ws,out)[0].notes).toContain('abstract-only evidence')
+  const results=runQualityGates(ws,undefined,{outputDir:out,minSources:1,minEvidence:0,minFullTextReads:1,requirePlanCompletion:false} as any).results
+  expect(results.find(r=>r.gate==='full_text_coverage')?.passed).toBe(false)
+})
+
+it('never counts a failed current read as successful because of a stale legacy status',async()=>{
+ const {isFullTextRead,markCorpusItemRead,corpusStats}=await import('../electron/corpus')
+ const entry=corpus()
+ expect(isFullTextRead({...entry,readStatus:'failed',status:'read'} as any)).toBe(false)
+ markCorpusItemRead(ws,entry.id,undefined,'failed','Current fetch failed',out)
+ expect(corpusStats(ws,out).selectedRead).toBe(0)
+})
+
+it('archives rejected-source claims without deleting them and can replace source links through a stable claim id',async()=>{
+ const {loadActiveEvidence,evidenceStats}=await import('../electron/evidence')
+ const entry=corpus()
+ executeTool('record_evidence',{claim:'An observed result.',corpus_ids:entry.id,quote:entry.snippet,confidence:'high',output_dir:out},ws)
+ const id=loadEvidence(ws,out)[0].id
+ executeTool('reject_corpus_items',{ids:entry.id,reason:'Unavailable full text',output_dir:out},ws)
+ expect(loadEvidence(ws,out)).toHaveLength(1);expect(loadActiveEvidence(ws,out)).toHaveLength(0)
+ expect(evidenceStats(ws,out).total).toBe(0)
+ const good={...entry,id:'replacement',url:'https://example.invalid/replacement',snippet:'A new independent trial enrolled 42 participants.',localPath:out+'/new.md'}
+ write('new.md',good.snippet)
+ const old=JSON.parse(fs.readFileSync(path.join(ws,out,'corpus.jsonl'),'utf8').trim())
+ write('corpus.jsonl',[old,good].map(e=>JSON.stringify(e)).join('\n'))
+ const result=executeTool('record_evidence',{claim_id:id,claim:'The new trial enrolled 42 participants.',corpus_ids:good.id,quote:good.snippet,sources:'',notes:'',output_dir:out},ws)
+ expect(result).toContain('Updated evidence '+id+': supported')
+ expect(loadActiveEvidence(ws,out)).toMatchObject([{id,corpusIds:['replacement'],sourceIdxs:[],confidence:'high'}])
+ expect(loadEvidence(ws,out)).toHaveLength(1)
+})

@@ -70,6 +70,7 @@ interface ElectronAPI {
 
   onAgentEvent(cb: (event: import('../electron/types').AgentEvent) => void): () => void
   onDownloadProgress(cb: (progress: import('../electron/types').DownloadProgress) => void): () => void
+  onWebSearchProgress?(cb: (status: import('../electron/types').WebSearchStatus) => void): () => void
   onBuildStatus(cb: (status: string) => void): () => void
   onMenuAction(cb: (action: string, payload?: unknown) => void): () => void
   onWorkspaceFilesChanged(cb: () => void): () => void
@@ -97,7 +98,7 @@ interface ElectronAPI {
   getAgentRecovery(workspace: string, sessionId: string): Promise<{ active: { id: string; recovering: boolean; actions: import('../electron/durable-run').JournalAction[] } | null; inbox: import('../electron/durable-run').InboxMessage[]; acceptedInputIds: string[]; canReview: boolean }>
   resolveAgentAction(workspace: string, sessionId: string, id: string, status: 'completed' | 'not_executed', explanation: string): Promise<void>
   removeAgentInput(workspace: string, sessionId: string, id: string): Promise<void>
-  getResearchPlan(workspace: string): Promise<{ items: { text: string; done: boolean; line: number }[]; progress: { total: number; done: number; pct: number } }>
+  getResearchPlan(workspace: string, outputDir?: string): Promise<{ items: { text: string; done: boolean; line: number }[]; progress: { total: number; done: number; pct: number } }>
   getResearchProfiles(): Promise<import('../research-profiles').ResearchProfile[]>
   getResearchDashboard(workspace: string, outputDir?: string): Promise<{
     profile: import('../research-profiles').ResearchProfile
@@ -130,7 +131,7 @@ interface ElectronAPI {
   }): Promise<{ patch?: any; error?: string }>
   setResearchSourceIncluded(workspace: string, outputDir: string, id: string, included: boolean): Promise<{ ok: boolean; selected: number }>
   getResearchSourceSelection(workspace: string, outputDir: string): Promise<import('../electron/types').CorpusSelectionItem[]>
-  listResearchArtifacts(workspace: string): Promise<Array<{ relPath: string; size: number; mtime: number; kind: string }>>
+  listResearchArtifacts(workspace: string, outputDir?: string): Promise<Array<{ relPath: string; size: number; mtime: number; kind: string }>>
   listResearchRuns(workspace: string): Promise<Array<{
     outputDir: string; dirName: string; topic: string; createdAt: number; mtime: number;
     hasReport: boolean; reportPath: string; reportSize: number; reportMtime: number;

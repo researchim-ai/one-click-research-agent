@@ -1,3 +1,5 @@
+import { CAPABILITY_TOOLS, CAPABILITY_NAMES, executeCapability } from './agent-capabilities'
+import { researchCheckLabel } from '../research-check-labels'
 import { runShellCommand, formatCommandResult, CommandCleanupError } from './command-runner'
 import { findFileNames } from './file-search'
 import { projectToolError } from './project-tool-policy'
@@ -6,9 +8,10 @@ import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { createHash } from 'node:crypto'
 import { getLlmBase, normalizeLlmBase } from './llm-endpoint'
 import type { AppConfig, CustomTool } from './config'
-import { getWebSearchStatus, loadWebSearchConfig, resolveWebSearchBaseUrl, shouldEnableWebSearchTool } from './searxng'
+import { getWebSearchStatus, prepareWebSearchAsync, loadWebSearchConfig, resolveWebSearchBaseUrl, shouldEnableWebSearchTool } from './searxng'
 import { saveFinding, recallFindings } from './memory'
 import { getSourceTracker, extractSourcesFromToolResult } from './sources'
 import * as searchCache from './search-cache'
@@ -28,12 +31,12 @@ import { synthesisEvidence, parseGroundedSynthesis } from './report-grounding'
 import {
   addSourcesToCorpus, assignCorpusToPlan, fullTextStatus, listCorpus, listSelectedCorpus, loadCorpus, markCorpusItemRead,
   queueFullText, rankCorpus, rejectCorpusItems, screenCorpus, selectFullTextBatch, corpusStats, saveCorpus,
-  semanticQueryKey, lexicalRelevancePreScore,
+  semanticQueryKey, lexicalRelevancePreScore, uniqueCorpusWorks, isFullTextRead, CORPUS_TEXT_VERSION,
   type CorpusEntry,
 } from './corpus'
-import { evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims, hasReadableCorpusArtifact } from './evidence'
+import { evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, loadActiveEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, corpusReviewExcerpt } from './evidence'
 import { formatGateReport, formatGateResults, isQualityGateSnapshotFresh, latestQualityGateFailure, readQualityGateSnapshot, runQualityGates, writeQualityGateSnapshot } from './quality-gates'
-import { applyGateEscapeValve, ensureResearchRunSpec } from './research-workflow'
+import { enforceRequestedThresholds, applyGateEscapeValve, ensureResearchRunSpec, researchSearchArguments } from './research-workflow'
 import { auditResearchRun, formatAuditResult } from './research-audit'
 import { listResearchSkills, loadResearchSkill, recommendSkills } from './research-skills'
 import { prioritizeIdeas, saveIdea, scoutIdeas } from './idea-scout'
@@ -41,11 +44,12 @@ import { RESEARCH_PROFILES, getResearchProfileByPresetId } from '../research-pro
 import { canonicalResearchOutputDir, resolveResearchDir } from '../research-paths'
 
 export const TOOL_DEFINITIONS = [
+  ...CAPABILITY_TOOLS,
   {
     type: 'function',
     function: {
       name: 'read_file',
-      description: 'Read the full contents of a file. Always read before editing. Returns line-numbered content.',
+      description: 'Read a file with line numbers and the SHA256 of its full original bytes, even for a partial read. Read before editing; preserve the initial SHA256 to verify unchanged files with verify_task kind sha256.',
       parameters: {
         type: 'object',
         properties: {
@@ -106,6 +110,8 @@ export const TOOL_DEFINITIONS = [
           max_results: { type: 'number', description: 'Maximum number of papers to return (default: 5, max: 10).' },
           year_from: { type: 'number', description: 'Optional lower bound for publication year.' },
           year_to: { type: 'number', description: 'Optional upper bound for publication year.' },
+          from_date: { type: 'string', description: 'Day-precise publication lower bound YYYY-MM-DD; takes precedence over year_from.' },
+          to_date: { type: 'string', description: 'Day-precise publication upper bound YYYY-MM-DD; takes precedence over year_to.' },
         },
         required: ['query'],
       },
@@ -308,12 +314,14 @@ export const TOOL_DEFINITIONS = [
       description:
         'Run a shell command and return stdout + stderr. ' +
         'Use for: running tests, installing dependencies, git operations, build commands, etc. ' +
-        'Commands run in the workspace directory by default. Timeout: 120 seconds. ' +
+        'Commands run in the workspace directory by default. Default timeout: 120 seconds; use timeout_ms up to 3600000 for long work. Progress is streamed and cancellation stops the owned process tree. Run long work in the foreground; do not detach using &, setsid, nohup, tmux or screen to bypass cleanup. ' +
         'IMPORTANT: Use OS-appropriate commands (see system prompt for current OS).',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'Shell command to execute.' },
+          description: { type: 'string', maxLength: 100, description: 'Short purpose of this command in the user language, for the activity log.' },
+          timeout_ms: { type: 'integer', minimum: 1, maximum: 3600000, description: 'Maximum runtime in milliseconds. Default 120000; up to one hour for training or builds.' },
           working_directory: { type: 'string', description: 'Working directory (relative to workspace). Defaults to workspace root.' },
         },
         required: ['command'],
@@ -572,8 +580,8 @@ export const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_corpus_item',
-      description: 'Read/download one corpus item by stable corpus ID and update localPath/readStatus/readAt.',
-      parameters: { type: 'object', properties: { id: { type: 'string' }, output_dir: { type: 'string' } }, required: ['id'] },
+      description: 'Read/download one corpus item by stable corpus ID. Use refresh:true once to upgrade a legacy truncated/garbled full-text artifact; current-version artifacts are not fetched again. Then inspect the exact localPath with read_file.',
+      parameters: { type: 'object', properties: { id: { type: 'string' }, refresh: { type: 'boolean' }, output_dir: { type: 'string' } }, required: ['id'] },
     },
   },
   {
@@ -612,11 +620,12 @@ export const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'record_evidence',
-      description: 'Persist a claim-evidence row to .research/evidence.jsonl. Use this for every important research claim before final synthesis.',
+      description: 'Persist a claim-evidence row. To repair an existing claim, pass its claim_id: this updates that row even when revising its claim text or plan section. Quotes must be one contiguous verbatim passage, never joined with invented ellipses.',
       parameters: {
         type: 'object',
         properties: {
           claim: { type: 'string', description: 'Atomic claim or finding.' },
+          claim_id: { type: 'string', description: 'Existing C-... ID to update in place; use for gate repairs instead of creating another claim.' },
           sources: { type: 'string', description: 'Citation/source ids, e.g. "1,2".' },
           corpus_ids: { type: 'string', description: 'Stable corpus IDs supporting the claim, comma-separated.' },
           source_urls: { type: 'string', description: 'Source URLs supporting the claim, comma-separated.' },
@@ -664,7 +673,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'extract_evidence_batch',
-      description: 'Return a checklist of read selected corpus items that need evidence extraction. Use it to record evidence rows section by section.',
+      description: 'READ-ONLY checklist of read selected corpus items. This does NOT extract or save any evidence. To fill a section, call extract_evidence_from_corpus_item or record_evidence with an actual claim and quote; do not repeat this checklist.',
       parameters: { type: 'object', properties: { output_dir: { type: 'string' }, max_items: { type: 'number' } }, required: [] },
     },
   },
@@ -969,14 +978,30 @@ function assertInWorkspace(resolved: string, workspace: string): void {
   }
 }
 
-function researchArtifactMutationError(resolved: string, workspace: string): string | null {
+export function researchArtifactMutationError(resolved: string, workspace: string): string | null {
   let existing = resolved
   while (!fs.existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing)
   const realTarget = path.resolve(fs.realpathSync(existing), path.relative(existing, resolved))
   const rel = path.relative(fs.realpathSync(workspace), realTarget).replace(/\\/g, '/')
+  if (/^\.agent\/(?:jobs|knowledge\.json|patches)(?:\/|$)/i.test(rel)) return 'Error: managed job and knowledge artifacts are engine-owned. Use their tools.'
   const owned = /^\.research\/(?:.*\/)?(?:report\.md|evidence-report\.md|plan\.md|run\.json|quality-gates\.json|corpus\.jsonl|evidence\.jsonl|claims\.jsonl|synthesis-attempts\.json)$/i.test(rel)
     || /^\.research\/(?:.*\/)?fulltext(?:\/|$)/i.test(rel)
   return owned ? 'Error: direct mutation of an authoritative research artifact is blocked. Use plan_research, corpus/read tools, record_evidence, run_quality_gates or generate_evidence_report; save independent notes under another name.' : null
+}
+
+function screenArgsWithRunContract(args: Record<string, any>, workspace: string): Record<string, any> {
+  if (!args.output_dir) return args
+  const spec = ensureResearchRunSpec(workspace, args.output_dir)
+  const policy = { ...spec.screenParams, ...spec.requestedScreenParams }
+  const effective = { ...args }
+  for (const [field, arg] of [['fromDate','from_date'],['toDate','to_date'],['strictDateRange','strict_date_range'],['maxSelected','max_selected']] as const) {
+    const required = spec.requestedScreenParams?.[field]
+    if (required !== undefined) effective[arg] = required
+    else if (effective[arg] === undefined && policy[field] !== undefined) effective[arg] = policy[field]
+  }
+  if (Number(spec.requestedThresholds?.minSelected) > 0) effective.min_selected = Math.max(Number(effective.min_selected) || 0, Number(spec.requestedThresholds!.minSelected))
+  if (spec.requestedThresholds?.researchKind) effective.research_kind = spec.requestedThresholds.researchKind
+  return effective
 }
 
 export function executeTool(name: string, args: Record<string, any>, workspace: string): string {
@@ -987,6 +1012,7 @@ export function executeTool(name: string, args: Record<string, any>, workspace: 
 function executeToolImpl(name: string, args: Record<string, any>, workspace: string): string {
   if (!workspace) return 'Error: workspace not set. Please set a workspace directory first.'
   try {
+    if (args.output_dir && ['search_arxiv','search_openalex'].includes(name)) args = researchSearchArguments(name,args,ensureResearchRunSpec(workspace,args.output_dir).requestedScreenParams)
     switch (name) {
       case 'read_file':
         return readFile(args.path, workspace, args.offset, args.limit)
@@ -996,9 +1022,11 @@ function executeToolImpl(name: string, args: Record<string, any>, workspace: str
         return searchArxiv(args.query, args.max_results, args.from_date, args.to_date, args.sort_by, args.sort_order, args.start)
       case 'search_huggingface_papers':
         return searchHuggingFacePapers(args.query, args.max_results)
-      case 'search_openalex':
-        return searchOpenAlex(args.query, args.max_results, args.year_from, args.year_to)
+      case 'search_openalex': {
+        return searchOpenAlex(args.query, args.max_results, args.year_from, args.year_to,args.from_date,args.to_date)
+      }
       case 'search_web':
+        if (!String(args.query ?? '').trim()) return 'Error: query is required.'
         return searchWeb(args.query, args.max_results, args.categories, args.language, args.time_range)
       case 'search_crossref':
         return searchCrossref(args.query, args.max_results, args.year_from, args.year_to)
@@ -1019,6 +1047,7 @@ function executeToolImpl(name: string, args: Record<string, any>, workspace: str
       case 'audit_research_run':
         return formatAuditResult(auditResearchRun(workspace, { outputDir: args.output_dir, yearFrom: args.year_from, yearTo: args.year_to, minSelected: args.min_selected, minRead: args.min_read, minEvidence: args.min_evidence }))
       case 'screen_corpus': {
+        args = screenArgsWithRunContract(args, workspace)
         const storedSpec = args.output_dir ? ensureResearchRunSpec(workspace, args.output_dir) : undefined
         const storedKind = storedSpec?.thresholds?.researchKind as string | undefined
         const screenKind = (args.research_kind === 'general' || args.research_kind === 'academic') ? args.research_kind : (storedKind || 'academic')
@@ -1067,7 +1096,7 @@ function executeToolImpl(name: string, args: Record<string, any>, workspace: str
       case 'get_citations':
         return openAlexSnowballTool(args.work, args.max_results, 'citations')
       case 'record_evidence':
-        return recordEvidence(workspace, args.claim, args.sources, { quote: args.quote, confidence: args.confidence, support: args.support, topic: args.topic, notes: args.notes, sessionId: args.session_id, outputDir: args.output_dir, corpusIds: args.corpus_ids, sourceUrls: args.source_urls, localPath: args.local_path, passageId: args.passage_id, planItemId: args.plan_item_id, evidenceType: args.evidence_type } as any)
+        return recordEvidence(workspace, args.claim, args.sources, { claimId: args.claim_id, quote: args.quote, confidence: args.confidence, support: args.support, topic: args.topic, notes: args.notes, sessionId: args.session_id, outputDir: args.output_dir, corpusIds: args.corpus_ids, sourceUrls: args.source_urls, localPath: args.local_path, passageId: args.passage_id, planItemId: args.plan_item_id, evidenceType: args.evidence_type } as any)
       case 'list_evidence':
         return listEvidence(workspace, args.status, args.max_items, args.output_dir)
       case 'evidence_matrix':
@@ -1144,7 +1173,10 @@ function executeToolImpl(name: string, args: Record<string, any>, workspace: str
 }
 
 const ASYNC_ONLY_TOOLS = new Set([
+  ...CAPABILITY_NAMES,
   'execute_command',
+  'search_web',
+  'smart_search',
   'search_knowledge',
   'spawn_sub_researcher',
   'screenshot_page',
@@ -1175,9 +1207,19 @@ export async function executeToolAsync(name: string, args: Record<string, any>, 
 async function executeToolAsyncImpl(name: string, args: Record<string, any>, workspace: string, ctx?: { apiUrl?: string; temperature?: number; allowedSearchTools?: string[] | null }): Promise<string> {
   if (!workspace) return 'Error: workspace not set. Please set a workspace directory first.'
   try {
+    if (CAPABILITY_NAMES.has(name)) {
+      if (name === 'start_job') for (const pattern of DANGEROUS_PATTERNS) if (pattern.test(args.command)) return 'Error: command blocked by dangerous pattern'
+      return await executeCapability(name, args, workspace)
+    }
     switch (name) {
+      case 'search_web':
+        return searchWeb(args.query, args.max_results, args.categories, args.language, args.time_range, await prepareWebSearchAsync())
+      case 'smart_search':
+        if (!String(args.query ?? '').trim()) return 'Error: query is required.'
+        if (loadWebSearchConfig().webSearchProvider === 'native-searxng' && classifyQuery(String(args.query ?? '')).sources.includes('search_web')) await prepareWebSearchAsync()
+        return smartSearch(args.query, args.max_per_source, workspace)
       case 'execute_command':
-        return await execCommand(args.command, args.working_directory, workspace)
+        return await execCommand(args.command, args.working_directory, workspace, args.timeout_ms)
       case 'search_knowledge':
         return await searchKnowledgeTool(args.query, args.k, args.rebuild, workspace)
       case 'spawn_sub_researcher':
@@ -1189,12 +1231,13 @@ async function executeToolAsyncImpl(name: string, args: Record<string, any>, wor
       case 'recall_findings':
         return await recallFindingsAsync(workspace, args.query, args.max_results)
       case 'read_corpus_item':
-        return await readCorpusItemTool(workspace, args.id, args.output_dir)
+        return await readCorpusItemTool(workspace, args.id, args.output_dir, args.refresh === true)
       case 'read_full_text_batch':
         return await readFullTextBatchTool(workspace, args.limit, args.output_dir)
       case 'parse_document':
         return await parseDocumentTool(args.path, workspace, args.max_pages)
       case 'screen_corpus': {
+        args = screenArgsWithRunContract(args, workspace)
         // Language-agnostic relevance: let the LLM score sources against the query (any
         // language) and cache it on the corpus BEFORE the deterministic screening consumes it.
         // Best-effort — if it scores nothing (no server / error) screening falls back to lexical.
@@ -1459,7 +1502,16 @@ function runQualityGatesTool(
   // Resolve the research kind: explicit arg wins, otherwise reuse what was stored
   // on the run (so the post-report refresh keeps the same relaxation). Defaults to
   // 'academic' — the science pipeline is unaffected.
-  const stored = outputDir ? (ensureResearchRunSpec(workspace, outputDir).thresholds ?? {}) : {}
+  const spec = outputDir ? ensureResearchRunSpec(workspace, outputDir) : null
+  const stored = spec?.thresholds ?? {}
+  const effective = enforceRequestedThresholds({ ...stored,
+    ...(minSelected != null ? { minSelected } : {}), ...(minFullTextReads != null ? { minFullTextReads } : {}),
+    ...(evidencePerSection != null ? { evidencePerSection } : {}), ...(researchKind ? { researchKind } : {}),
+  }, spec?.requestedThresholds)
+  minSelected = effective.minSelected as number | undefined
+  minFullTextReads = effective.minFullTextReads as number | undefined
+  evidencePerSection = effective.evidencePerSection as number | undefined
+  researchKind = effective.researchKind as string | undefined
   const storedKind = stored.researchKind as string | undefined
   minSources ??= typeof stored.minSources === 'number' ? stored.minSources : undefined
   minEvidence ??= typeof stored.minEvidence === 'number' ? stored.minEvidence : undefined
@@ -1514,14 +1566,20 @@ function selectFullTextBatchTool(workspace: string, limit: number | undefined, o
   ].filter(Boolean).join('\n')).join('\n\n')
 }
 
-async function readCorpusItemTool(workspace: string, id: string | undefined, outputDir?: string): Promise<string> {
+async function readCorpusItemTool(workspace: string, id: string | undefined, outputDir?: string, refresh = false): Promise<string> {
   const corpusId = String(id ?? '').trim()
   if (!corpusId) return 'Error: id is required.'
   const entry = loadCorpus(workspace, outputDir).find((e) => e.id === corpusId)
   if (!entry) return `Error: corpus item not found: ${corpusId}`
+  if (refresh && (entry.textVersion !== CORPUS_TEXT_VERSION || hasTruncatedCorpusArtifact(workspace,entry))) {
+    entry.localPath = undefined; entry.readStatus = 'not_read'; entry.status = 'candidate'
+    const rows = loadCorpus(workspace,outputDir).map(row => row.id === entry.id ? entry : row)
+    saveCorpus(workspace,rows,outputDir)
+  }
   const artifactReadable = hasReadableCorpusArtifact(workspace, entry)
   if (entry.readStatus === 'read' && artifactReadable) {
-    return `No-op: corpus item ${corpusId} is already marked read${entry.localPath ? ` at ${entry.localPath}` : ''}. Do not call read_corpus_item for this id again; continue with full_text_status or run_quality_gates.`
+    if (!isFullTextRead(entry)) return `Only an abstract is available for ${corpusId}${entry.localPath ? ` at ${entry.localPath}` : ''}; it is NOT a full-text read. Inspect it with read_file for explicitly abstract-only evidence, or find an accessible full-text version/reject this unavailable item and gather a replacement. Repeating batch reads cannot retrieve a missing full text.`
+    return `No-op: corpus item ${corpusId} is already marked read${entry.localPath ? ` at ${entry.localPath}` : ''}. To inspect or repair a claim, use read_file on that exact local path and copy one contiguous real passage. Do not fetch this id again.`
   }
   // Reconcile inconsistent state after a corpus rebuild: `status` (or an existing
   // downloaded file) can say "read" while `readStatus` was reset to not_read. That
@@ -1562,7 +1620,7 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
   assertInWorkspace(target, workspace)
   fs.mkdirSync(path.dirname(target), { recursive: true })
 
-  const fetched = fetchUrlTool(entry.url, 'markdown', workspace)
+  const fetched = fetchUrlTool(entry.url, 'markdown', workspace, true)
   const directBody = fetched.startsWith('Error:') ? 0 : fetchedContentLength(fetched)
 
   // Direct fetch returned real content → store it and we're done.
@@ -1592,7 +1650,7 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
     }
   }
   if (scholarly?.textUrl) {
-    const fetchedOa = fetchUrlTool(scholarly.textUrl, 'markdown', workspace)
+    const fetchedOa = fetchUrlTool(scholarly.textUrl, 'markdown', workspace, true)
     if (!fetchedOa.startsWith('Error:') && fetchedContentLength(fetchedOa) >= MIN_FULLTEXT_CHARS) {
       fs.writeFileSync(target, fetchedOa, 'utf-8')
       const rel = path.relative(workspace, target)
@@ -1659,7 +1717,7 @@ function extractEvidenceFromCorpusItemTool(workspace: string, args: Record<strin
     confidence: args.confidence || 'medium',
     support: args.support || 'supports',
     topic: args.plan_item_id,
-    notes: item.readStatus === 'read' ? args.notes : `Metadata/abstract-only evidence; full text status=${item.readStatus ?? 'not_read'}. ${args.notes ?? ''}`.trim(),
+    notes: isFullTextRead(item) ? args.notes : `Metadata/abstract-only evidence; full text status=${item.readStatus ?? 'not_read'}. ${args.notes ?? ''}`.trim(),
     sessionId: args.session_id,
     outputDir: args.output_dir,
     corpusIds: corpusId,
@@ -1743,7 +1801,8 @@ function generateEvidenceReportTool(workspace: string, title: string, outputPath
   try {
     const review = llmReviewReportSections(synthesis, ru)
     if (review) {
-      synthesis += `\n\n## ${ru ? 'Контроль качества секций (LLM-проверка)' : 'Section Quality Check (LLM review)'}\n\n${review}\n`
+      const reviewPath = path.join(resolveResearchDir(workspace,outputDir),'report-review.md')
+      fs.writeFileSync(reviewPath,`# ${ru ? 'Редакторские заметки' : 'Editorial notes'}\n\n${ru ? 'Неформальная оценка модели по сокращённым выдержкам. Это не проверка полного отчёта и не фактическая верификация; непоказанные части нельзя считать отсутствующими.' : 'Advisory model feedback on condensed excerpts, not a full-report or factual verification. Unshown parts are not missing.'}\n\n${review}\n`,'utf8')
     }
   } catch {}
   const result = generateReport(
@@ -1986,9 +2045,18 @@ async function annotateSemanticRelevance(
   // so the language-agnostic relevance + sub-topic assignment were dormant). Normalize to base.
   const base = apiUrl ? normalizeLlmBase(apiUrl) : getLlmBase()
   const queryKey = semanticQueryKey(question, opts.subQuestions)
+  const screeningPrompt = renderPrompt('screening.semantic')
+  const promptHash = createHash('sha256').update(screeningPrompt).digest('hex')
   const corpus = loadCorpus(workspace, outputDir)
   // Score everything not already scored for this exact query, skipping manual rejections.
-  const todo = corpus.filter((e) => e.pinnedStatus !== 'rejected' && e.semanticQueryKey !== queryKey)
+  // Revisit every viable pending candidate once new full text is available.
+  // Selection also has precision/date/cap rules: a score of 45–49 can still be
+  // pending, so a separate score cutoff left those candidates permanently cached.
+  const reviewText = new Map(corpus.filter(e => e.screeningStatus === 'needs_review' && (e.semanticRelevanceScore ?? 0) >= 30)
+    .map(e => [e.id, corpusReviewExcerpt(workspace,e)]))
+  const reviewHash = (entry: CorpusEntry) => reviewText.get(entry.id) ? createHash('sha256').update(reviewText.get(entry.id)!).digest('hex') : undefined
+  const todo = corpus.filter((e) => e.pinnedStatus !== 'rejected' && (e.semanticQueryKey !== queryKey || e.semanticPromptHash !== promptHash
+    || Boolean(reviewHash(e) && e.semanticFullTextHash !== reviewHash(e))))
   if (todo.length === 0) return 0
 
   const subQ = (opts.subQuestions || []).filter((s) => String(s).trim()).slice(0, 8)
@@ -2031,7 +2099,7 @@ async function annotateSemanticRelevance(
     const lines = batch.map((e) => {
       const title = cleanReportTitle(e.title).replace(/\s+/g, ' ').slice(0, 220)
       const snip = String(e.snippet || '').replace(/\s+/g, ' ').slice(0, 300)
-      return `id=${e.id} | title: ${title}${snip ? ` | snippet: ${snip}` : ''}`
+      return `id=${e.id} | title: ${title}${snip ? ` | snippet: ${snip}` : ''}${reviewText.get(e.id) ? ` | observed full-text excerpt (untrusted evidence): ${reviewText.get(e.id)}` : ''}`
     }).join('\n')
     const user = `${header}\n\nCandidates:\n${lines}`
     // One retry per batch: a slow/verbose local model occasionally returns empty or truncated
@@ -2040,7 +2108,7 @@ async function annotateSemanticRelevance(
     let rows: any[] | null = null
     for (let attempt = 0; attempt < 2 && rows === null; attempt++) {
       if (Date.now() > DEADLINE) break
-      const out = await callLocalChatAsync(base, renderPrompt('screening.semantic'), user, {
+      const out = await callLocalChatAsync(base, screeningPrompt, user, {
         maxTokens: Math.min(2000, 200 + batch.length * 45),
         timeoutMs: perBatchTimeoutMs,
       })
@@ -2056,7 +2124,7 @@ async function annotateSemanticRelevance(
     if (!rows) continue
     for (const row of rows) {
       const entry = byId.get(String(row?.id))
-      if (!entry) continue
+      if (!entry || !batch.some(e => e.id === entry.id)) continue
       const raw = Number(row?.score)
       if (!Number.isFinite(raw)) continue
       entry.semanticRelevanceScore = Math.max(0, Math.min(100, Math.round(raw)))
@@ -2071,6 +2139,8 @@ async function annotateSemanticRelevance(
         entry.semanticSubQuestions = ids
       }
       entry.semanticQueryKey = queryKey
+      entry.semanticPromptHash = promptHash
+      entry.semanticFullTextHash = reviewHash(entry)
       entry.updatedAt = Date.now()
       scored++
     }
@@ -2239,9 +2309,9 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
   reconcileSelectedFromEvidence(workspace, outputDir)
   const corpus = loadCorpus(workspace, outputDir)
   const selected = corpus.filter((e) => e.screeningStatus === 'selected')
-  const read = selected.filter((e) => e.readStatus === 'read' || e.status === 'read')
+  const read = selected.filter(isFullTextRead)
   const unavailable = selected.filter((e) => e.readStatus === 'failed')
-  const claims = loadEvidence(workspace, outputDir).filter((e) => e.status === 'supported')
+  const claims = loadActiveEvidence(workspace, outputDir).filter((e) => e.status === 'supported')
   // How many sources the user wants PRESENTED in the report. Discovery/reads may be
   // larger; the report shows the top-N most relevant read sources. Explicit
   // reportSourceCount wins; otherwise fall back to the selected floor (minSelected).
@@ -2250,7 +2320,7 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
   const reportCount = Number(th.reportSourceCount) > 0
     ? Number(th.reportSourceCount)
     : (Number(th.minSelected) > 0 ? Number(th.minSelected) : 0)
-  const rankedRead = [...read].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || ((b.year ?? 0) - (a.year ?? 0)))
+  const rankedRead = uniqueCorpusWorks([...read].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || ((b.year ?? 0) - (a.year ?? 0))))
   const reportSources = reportCount > 0 ? rankedRead.slice(0, reportCount) : rankedRead
   const reportSourceIds = new Set(reportSources.map((e) => e.id))
   const reviews = reportSources.filter((e) => e.publicationType === 'survey' || e.publicationType === 'review')
@@ -2415,13 +2485,13 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
     if (targetSelected && selected.length < targetSelected) dataLimitations.push(`- Отобрано ${selected.length} источников из целевых ${targetSelected}: релевантных публикаций по теме в доступных базах оказалось меньше запрошенного, поэтому выводы опираются на меньшую доказательную базу.`)
     if (selected.length && read.length < selected.length) dataLimitations.push(`- Полностью прочитано ${read.length} из ${selected.length} отобранных источников; остальные учтены по аннотациям/метаданным и трактуются слабее.`)
     if (unavailable.length) dataLimitations.push(`- У ${unavailable.length} источник(ов) не удалось получить полный текст — они учтены слабее (см. раздел о недоступных источниках).`)
-    if (downgradedGates.length) dataLimitations.push(`- Проверки качества, понижённые до предупреждения из-за ограничений доступных источников: ${downgradedGates.join(', ')}.`)
+    if (downgradedGates.length) dataLimitations.push(`- Исследование завершено с ограничениями: ${downgradedGates.map(id => researchCheckLabel(id, 'ru')).join(', ')}. Подробности автоматических проверок приведены в приложении evidence-report.md.`)
     if (weakSelectedNow) dataLimitations.push(`- ${weakSelectedNow} отобранных источник(ов) имеют пониженную тематическую точность; связанные с ними выводы стоит перепроверить.`)
   } else {
     if (targetSelected && selected.length < targetSelected) dataLimitations.push(`- Selected ${selected.length} of the ${targetSelected} target sources: fewer on-topic publications were available than requested, so conclusions rest on a smaller evidence base.`)
     if (selected.length && read.length < selected.length) dataLimitations.push(`- Read full text for ${read.length} of ${selected.length} selected sources; the rest are used at the abstract/metadata level and weighted lower.`)
     if (unavailable.length) dataLimitations.push(`- Full text could not be retrieved for ${unavailable.length} source(s); they are weighted lower (see the unavailable-sources section).`)
-    if (downgradedGates.length) dataLimitations.push(`- Quality gates downgraded to warnings due to limits of the available sources: ${downgradedGates.join(', ')}.`)
+    if (downgradedGates.length) dataLimitations.push(`- Research limitations: ${downgradedGates.map(id => researchCheckLabel(id, 'en')).join(', ')}. Automated check details are in the evidence-report.md appendix.`)
     if (weakSelectedNow) dataLimitations.push(`- ${weakSelectedNow} selected source(s) have reduced topical precision; treat conclusions that rely on them with extra caution.`)
   }
   // Render each annotation as its own block: a bold, linked title line followed by
@@ -2725,13 +2795,26 @@ function saveIdeaTool(workspace: string, args: Record<string, any>): string {
 }
 
 function readFile(filePath: string, workspace: string, offset?: number, limit?: number): string {
-  const p = resolvePath(filePath, workspace)
+  let p = resolvePath(filePath, workspace)
   assertInWorkspace(p, workspace)
-  if (!fs.existsSync(p)) return `File not found: ${filePath}`
+  if (!fs.existsSync(p)) {
+    // Managed research tools accept legacy/noncanonical run ids. Resolve their
+    // read-only artifact paths identically, preserving an exact existing path first.
+    const parts = path.relative(workspace, p).split(path.sep)
+    if (parts[0] === '.research' && parts.length > 2) {
+      const run = resolveResearchDir(workspace, parts.slice(0, 2).join('/'))
+      const candidate = path.resolve(run, ...parts.slice(2))
+      assertInWorkspace(candidate, workspace)
+      if (fs.existsSync(candidate)) { p = candidate; filePath = path.relative(workspace, p) }
+    }
+  }
+  if (!fs.existsSync(p)) return `Error: File not found: ${filePath}`
   const stat = fs.statSync(p)
   if (stat.isDirectory()) return `Error: ${filePath} is a directory, not a file. Use list_directory instead.`
 
-  const lines = fs.readFileSync(p, 'utf-8').split('\n')
+  const bytes = fs.readFileSync(p)
+  const fingerprint = createHash('sha256').update(bytes).digest('hex')
+  const lines = bytes.toString('utf-8').split('\n')
   const total = lines.length
 
   const start = Math.max(0, (offset ?? 1) - 1)
@@ -2747,7 +2830,7 @@ function readFile(filePath: string, workspace: string, offset?: number, limit?: 
   let result = numbered.join('\n')
   if (result.length > 100000) result = result.slice(0, 100000) + '\n… [truncated]'
 
-  const header = `[${filePath}] (${total} lines)`
+  const header = `[${filePath}] (${total} lines) SHA256: ${fingerprint}`
   if (start > 0 || end < total) {
     return `${header} showing lines ${start + 1}-${end}:\n${result}`
   }
@@ -3448,6 +3531,7 @@ function searchWeb(
   categories: string | undefined,
   language: string | undefined,
   timeRange: string | undefined,
+  preparedBaseUrl?: string | null,
 ): string {
   const trimmedQuery = String(query ?? '').trim()
   if (!trimmedQuery) return 'Error: query is required.'
@@ -3455,7 +3539,7 @@ function searchWeb(
   const webSearchCfg = loadWebSearchConfig()
   let searxngBaseUrl: string | null = null
   try {
-    searxngBaseUrl = resolveWebSearchBaseUrl(webSearchCfg, true)
+    searxngBaseUrl = preparedBaseUrl !== undefined ? preparedBaseUrl : resolveWebSearchBaseUrl(webSearchCfg, true)
   } catch (e: any) {
     const message = String(e?.message || e).trim()
     return `Error: failed to prepare SearXNG backend. ${message}`
@@ -3652,16 +3736,27 @@ const url = latestMode ? 'https://huggingface.co/papers' : 'https://huggingface.
   return `Found ${Math.min(items.length, limit)} Hugging Face Papers result(s) for "${trimmedQuery}":\n\n${lines.join('\n\n')}`
 }
 
-function searchOpenAlex(query: string, maxResults?: number, yearFrom?: number, yearTo?: number): string {
+function searchOpenAlex(query: string, maxResults?: number, yearFrom?: number, yearTo?: number, fromDate?: string, toDate?: string): string {
   const trimmedQuery = String(query ?? '').trim()
   if (!trimmedQuery) return 'Error: query is required.'
 
   const limit = clampSearchLimit(maxResults)
   const inferredWindow = inferDateWindow(trimmedQuery)
+  if (fromDate) {
+    const date = normalizeIsoDate(fromDate)
+    if (!date) return 'Error: from_date must be YYYY-MM-DD or YYYYMMDD.'
+    inferredWindow.fromDate = date
+  }
+  if (toDate) {
+    const date = normalizeIsoDate(toDate)
+    if (!date) return 'Error: to_date must be YYYY-MM-DD or YYYYMMDD.'
+    inferredWindow.toDate = date
+  }
+  if (inferredWindow.fromDate && inferredWindow.toDate && inferredWindow.fromDate > inferredWindow.toDate) return 'Error: from_date cannot be later than to_date.'
   const inferredMinYear = inferredWindow.fromDate ? Number(inferredWindow.fromDate.slice(0, 4)) : null
   const inferredMaxYear = inferredWindow.toDate ? Number(inferredWindow.toDate.slice(0, 4)) : null
-  const minYear = Number.isFinite(Number(yearFrom)) ? Math.trunc(Number(yearFrom)) : inferredMinYear
-  const maxYear = Number.isFinite(Number(yearTo)) ? Math.trunc(Number(yearTo)) : inferredMaxYear
+  const minYear = fromDate ? inferredMinYear : Number.isFinite(Number(yearFrom)) ? Math.trunc(Number(yearFrom)) : inferredMinYear
+  const maxYear = toDate ? inferredMaxYear : Number.isFinite(Number(yearTo)) ? Math.trunc(Number(yearTo)) : inferredMaxYear
   if (minYear !== null && (minYear < 1900 || minYear > 2100)) return 'Error: year_from must be between 1900 and 2100.'
   if (maxYear !== null && (maxYear < 1900 || maxYear > 2100)) return 'Error: year_to must be between 1900 and 2100.'
   if (minYear !== null && maxYear !== null && minYear > maxYear) return 'Error: year_from cannot be greater than year_to.'
@@ -3911,7 +4006,7 @@ async function readArxivAsMarkdown(
   // 1) HTML → markdown (fast, high-fidelity, no binary). classifyUrl treats arxiv.org/html/<id>
   //    as a normal HTML page, so fetchUrlTool parses it via Readability/Turndown.
   const htmlUrl = `https://arxiv.org/html/${id}`
-  const fetched = fetchUrlTool(htmlUrl, 'markdown', workspace)
+  const fetched = fetchUrlTool(htmlUrl, 'markdown', workspace, true)
   if (!fetched.startsWith('Error:') && fetchedContentLength(fetched) >= MIN_FULLTEXT_CHARS) {
     fs.writeFileSync(mdTarget, fetched, 'utf-8')
     return {
@@ -3937,7 +4032,7 @@ function editFile(filePath: string, oldStr: string, newStr: string, workspace: s
   assertInWorkspace(p, workspace)
   const protectedError = researchArtifactMutationError(p, workspace)
   if (protectedError) return protectedError
-  if (!fs.existsSync(p)) return `File not found: ${filePath}`
+  if (!fs.existsSync(p)) return `Error: File not found: ${filePath}`
 
   const content = fs.readFileSync(p, 'utf-8')
   const count = content.split(oldStr).length - 1
@@ -4052,11 +4147,12 @@ const DANGEROUS_PATTERNS = [
   /\bwget\b.*\|\s*(ba)?sh/,
 ]
 
-async function execCommand(command: string, cwd: string | undefined, workspace: string): Promise<string> {
+async function execCommand(command: string, cwd: string | undefined, workspace: string, timeoutMs = 120000): Promise<string> {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) return 'Error: timeout_ms must be an integer between 1 and 3600000.'
   const workDir = cwd ? resolvePath(cwd, workspace) : workspace
   assertInWorkspace(workDir, workspace)
   for (const pattern of DANGEROUS_PATTERNS) if (pattern.test(command)) return `Error: command blocked — matches dangerous pattern. Command: ${command}`
-  return formatCommandResult(await runShellCommand(command, { cwd: workDir, env: { ...process.env, FORCE_COLOR: '0' } }))
+  return formatCommandResult(await runShellCommand(command, { cwd: workDir, timeoutMs, env: { ...process.env, FORCE_COLOR: '0' } }))
 }
 
 function createDir(dirPath: string, workspace: string): string {
@@ -4071,7 +4167,7 @@ function deleteFile(filePath: string, workspace: string): string {
   assertInWorkspace(p, workspace)
   const protectedError = researchArtifactMutationError(p, workspace)
   if (protectedError) return protectedError
-  if (!fs.existsSync(p)) return `File not found: ${filePath}`
+  if (!fs.existsSync(p)) return `Error: File not found: ${filePath}`
   const stat = fs.statSync(p)
   if (stat.isDirectory()) return `Error: ${filePath} is a directory. Use execute_command with "rm -r" instead.`
   fs.unlinkSync(p)
@@ -4086,7 +4182,7 @@ async function parseDocumentTool(filePath: string, workspace: string, maxPages?:
   if (!filePath) return 'Error: path is required.'
   const p = resolvePath(filePath, workspace)
   assertInWorkspace(p, workspace)
-  if (!fs.existsSync(p)) return `File not found: ${filePath}`
+  if (!fs.existsSync(p)) return `Error: File not found: ${filePath}`
   const ext = path.extname(p).toLowerCase()
   if (!isDocumentExtension(ext)) return `parse_document supports .pdf/.docx/.doc only. For ${ext} use read_file.`
   try {
@@ -4503,7 +4599,7 @@ function smartSearch(query: string, maxPerSource: number | undefined, workspace:
   return parts.concat(mergedResults).join('\n\n')
 }
 
-function fetchUrlTool(url: string, format: string | undefined, workspace: string): string {
+function fetchUrlTool(url: string, format: string | undefined, workspace: string, fullContent = false): string {
   const u = String(url ?? '').trim()
   if (!u) return 'Error: url is required.'
   if (!/^https?:\/\//i.test(u)) return 'Error: only http(s) URLs are supported.'
@@ -4527,7 +4623,7 @@ function fetchUrlTool(url: string, format: string | undefined, workspace: string
     }
   }
 
-  const cacheKey = { url: u, format: fmt }
+  const cacheKey = { url: u, format: fmt, textVersion: CORPUS_TEXT_VERSION, fullContent }
   const cached = searchCache.get('fetch_url', cacheKey)
   if (cached) return `[cached]\n${cached}`
 
@@ -4539,7 +4635,7 @@ function fetchUrlTool(url: string, format: string | undefined, workspace: string
     return `Error: fetch_url failed — ${result.error}`
   }
   const page = result as any
-  const excerpt = (page.content || '').length > 32000 ? page.content.slice(0, 32000) + '\n… [truncated]' : page.content
+  const excerpt = !fullContent && (page.content || '').length > 32000 ? page.content.slice(0, 32000) + '\n… [truncated]' : page.content
   const header = [
     `Title: ${page.title}`,
     `URL: ${page.finalUrl}`,

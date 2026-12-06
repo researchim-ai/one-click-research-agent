@@ -36,6 +36,15 @@ afterEach(() => {
 })
 
 describe('composeSynthesisReport report-source limit', () => {
+  it('keeps research limitations readable while leaving internal check names to the appendix', () => {
+    ensureResearchRunSpec(ws, OUT, { downgradedGates: ['full_text_coverage'], thresholds: { minSelected: 3 } })
+    const report = composeSynthesisReport(ws, 'Test', OUT, true)
+    expect(report).toContain('Прочитанные полные тексты')
+    expect(report).toContain('evidence-report.md')
+    expect(report).toContain('Отобрано 0 источников из целевых 3')
+    expect(report).not.toContain('full_text_coverage')
+  })
+
   it('presents only the top-N most relevant sources when a count is set', () => {
     // 10 read+selected sources with ascending score: id10 has the highest score.
     const entries = Array.from({ length: 10 }, (_, k) => makeEntry(k + 1, (k + 1) * 10))
@@ -70,4 +79,15 @@ describe('composeSynthesisReport report-source limit', () => {
     const report = composeSynthesisReport(ws, 'Test', OUT, true)
     for (let i = 1; i <= 5; i++) expect(report).toContain(`id0${i}`)
   })
+})
+
+it('never synthesizes findings from a rejected source while preserving its raw evidence record',async()=>{
+ const {loadEvidence,loadActiveEvidence}=await import('../electron/evidence')
+ const good=makeEntry(1,90),bad={...makeEntry(2,100),screeningStatus:'rejected',pinnedStatus:'rejected',status:'rejected',readStatus:'failed'}
+ fs.writeFileSync(path.join(ws,OUT,'corpus.jsonl'),[good,bad].map(e=>JSON.stringify(e)).join('\n'))
+ const rows=[{id:'C-good',claim:'ACTIVE_OBSERVED_FINDING',corpusIds:[good.id],sourceIdxs:[],status:'supported',support:'supports',confidence:'high',createdAt:1},{id:'C-bad',claim:'DO_NOT_SYNTHESIZE_ARCHIVED_FINDING',corpusIds:[bad.id],sourceIdxs:[],status:'supported',support:'supports',confidence:'high',createdAt:1}]
+ fs.writeFileSync(path.join(ws,OUT,'evidence.jsonl'),rows.map(e=>JSON.stringify(e)).join('\n'))
+ const report=composeSynthesisReport(ws,'Observed topic',OUT,false)
+ expect(report).toContain('ACTIVE_OBSERVED_FINDING');expect(report).not.toContain('DO_NOT_SYNTHESIZE_ARCHIVED_FINDING')
+ expect(loadEvidence(ws,OUT)).toHaveLength(2);expect(loadActiveEvidence(ws,OUT)).toHaveLength(1)
 })

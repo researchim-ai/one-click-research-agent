@@ -25,6 +25,7 @@ async function mount(
     language?: "ru" | "en";
     update?: () => Promise<any>;
     start?: () => Promise<any>;
+    provider?: string;
   } = {},
 ) {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -36,7 +37,7 @@ async function mount(
       ctxSize: 131072,
       gpuMode: "single",
       gpuIndex: 1,
-      webSearchProvider: "disabled",
+      webSearchProvider: options.provider ?? "disabled",
     })),
     detectResources: vi.fn(async () => ({
       ramTotalMb: 65536,
@@ -238,3 +239,16 @@ it("ignores a stale installed-version response that arrives after the user updat
   expect(container.textContent).not.toContain("b10061");
   expect(button("Запустить агента").disabled).toBe(false);
 });
+
+it('prepares search with a private Python by default, without requiring Docker',async()=>{
+ const {api}=await mount({tag:'b12977'})
+ await flush(()=>container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Поиск в интернете"]')!.click())
+ await flush(()=>button('Запустить агента').click())
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'native-searxng'}))
+ expect(api.ensureWebSearch).toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'native-searxng'}))
+})
+it('preserves an explicitly configured Docker backend',async()=>{
+ const {api}=await mount({tag:'b12977',provider:'managed-searxng'})
+ await flush(()=>button('Запустить агента').click())
+ expect(api.ensureWebSearch).toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'managed-searxng'}))
+})

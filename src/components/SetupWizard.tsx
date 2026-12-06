@@ -10,6 +10,7 @@ import type {
 import type { WebSearchProvider } from "../../electron/config";
 import { SetupBackendUpdate, setupErrorText } from "./SetupBackendUpdate";
 import "./setup.css";
+import { AppBrand } from "./AppBrand";
 import { gpuMemoryRecoveryText } from '../../gpu-launch-errors';
 import {
   isKnownUnsupportedQwen4Backend,
@@ -270,6 +271,12 @@ export function SetupWizard({
     await window.api.saveConfig({ ctxSize: value }).catch(() => {});
   };
 
+  useEffect(() => {
+    if (phase !== "search") return;
+    let previous = "";
+    return window.api.onWebSearchProgress?.((status) => { if (status.detail !== previous) { previous = status.detail; setLogs(logs => [...logs, status.detail]); } });
+  }, [phase]);
+
   const addLog = (msg: string) => {
     setLogs((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
   };
@@ -316,7 +323,7 @@ export function SetupWizard({
       const nextWebSearchProvider: WebSearchProvider = useSearxngSearch
         ? savedWebSearchProvider === "custom-searxng" && savedSearxngBaseUrl
           ? "custom-searxng"
-          : "managed-searxng"
+          : savedWebSearchProvider === "managed-searxng" ? "managed-searxng" : "native-searxng"
         : "disabled";
 
       await window.api.saveConfig({
@@ -349,7 +356,9 @@ export function SetupWizard({
 
       if (useSearxngSearch) {
         setPhase("search");
-        if (nextWebSearchProvider === "managed-searxng") {
+        if (nextWebSearchProvider === "native-searxng") {
+          addLog(L ? "Подготавливаем собственный Python и локальный поиск без Docker…" : "Preparing a private Python runtime and local search without Docker…");
+        } else if (nextWebSearchProvider === "managed-searxng") {
           addLog(
             L
               ? "\u{1F50D} Подготавливаем локальный SearXNG через Docker…"
@@ -531,17 +540,11 @@ export function SetupWizard({
     <div className="setup-shell">
       <div className="setup-page">
         <header className="setup-topbar">
-          <div className="setup-brand">
-            <span className="setup-brand-mark">
-              <SetupIcon name="spark" />
-            </span>
-            <span>
-              Research Agent
-              <span className="setup-brand-caption">
-                {L ? "Локальное рабочее пространство" : "Your local workspace"}
-              </span>
-            </span>
-          </div>
+          <AppBrand
+            className="setup-brand"
+            iconSize={38}
+            caption={L ? "Локальное рабочее пространство" : "Your local workspace"}
+          />
           <div
             className="setup-language"
             aria-label={L ? "Язык интерфейса" : "Interface language"}
@@ -810,8 +813,8 @@ export function SetupWizard({
                   <h2>{L ? "Поиск в интернете" : "Web search"}</h2>
                   <p>
                     {L
-                      ? "Дополните научный поиск веб-источниками. Для локального SearXNG нужен Docker."
-                      : "Add web sources to academic search. Local SearXNG requires Docker."}
+                      ? "Приложение подготовит локальный поиск и собственный Python. Docker не нужен; при первой установке потребуется интернет."
+                      : "The app prepares local search and its own Python. Docker is not required; first installation needs internet."}
                   </p>
                 </div>
                 <button

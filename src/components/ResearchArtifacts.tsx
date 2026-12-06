@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useRef } from 'react'
 
 interface PlanItem {
   text: string
@@ -15,6 +15,7 @@ interface Artifact {
 
 interface Props {
   workspace: string
+  outputDir: string
   appLanguage?: 'ru' | 'en'
   onOpenFile?: (absPath: string) => void
 }
@@ -35,34 +36,35 @@ function fmtSize(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`
 }
 
-export function ResearchArtifacts({ workspace, appLanguage = 'ru', onOpenFile }: Props) {
+export function ResearchArtifacts({ workspace, outputDir, appLanguage = 'ru', onOpenFile }: Props) {
   const L = appLanguage === 'ru'
   const [items, setItems] = useState<Artifact[]>([])
   const [plan, setPlan] = useState<PlanItem[]>([])
   const [progress, setProgress] = useState<{ total: number; done: number; pct: number }>({ total: 0, done: 0, pct: 0 })
   const [collapsed, setCollapsed] = useState(true)
 
-  const refresh = useCallback(async () => {
-    if (!workspace || !window.api) return
-    try {
-      const [arts, planData] = await Promise.all([
-        window.api.listResearchArtifacts(workspace).catch(() => []),
-        window.api.getResearchPlan(workspace).catch(() => ({ items: [], progress: { total: 0, done: 0, pct: 0 } })),
-      ])
-      setItems(arts || [])
-      setPlan(planData.items || [])
-      setProgress(planData.progress || { total: 0, done: 0, pct: 0 })
-    } catch {
-      setItems([])
-      setPlan([])
-    }
-  }, [workspace])
-
+  const epoch = useRef(0)
   useEffect(() => {
-    refresh()
+    const generation = ++epoch.current
+    let stale = false, pending = false
+    setItems([]); setPlan([]); setProgress({ total: 0, done: 0, pct: 0 })
+    const refresh = async () => {
+      if (!workspace || !window.api || pending) return
+      pending = true
+      try {
+        const [arts, planData] = await Promise.all([
+          window.api.listResearchArtifacts(workspace, outputDir), window.api.getResearchPlan(workspace, outputDir),
+        ])
+        if (stale || generation !== epoch.current) return
+        setItems(arts || []); setPlan(planData.items || [])
+        setProgress(planData.progress || { total: 0, done: 0, pct: 0 })
+      } catch { if (!stale) { setItems([]); setPlan([]) } }
+      finally { pending = false }
+    }
+    void refresh()
     const id = window.setInterval(refresh, 5000)
-    return () => window.clearInterval(id)
-  }, [refresh])
+    return () => { stale = true; window.clearInterval(id) }
+  }, [workspace, outputDir])
 
   const handleOpen = (relPath: string) => {
     if (!workspace || !onOpenFile) return
@@ -80,11 +82,12 @@ export function ResearchArtifacts({ workspace, appLanguage = 'ru', onOpenFile }:
   return (
     <div className="border-t border-zinc-800/60 bg-[#0a0e14]">
       <button
+        aria-expanded={!collapsed}
         onClick={() => setCollapsed((v) => !v)}
         className="w-full flex items-center gap-2 px-3 py-1.5 text-[11px] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60 transition-colors cursor-pointer"
       >
         <span className="text-[9px]">{collapsed ? '▸' : '▾'}</span>
-        <span>🗂 {L ? 'Артефакты исследования' : 'Research artifacts'}</span>
+        <span>🗂 {L ? 'Файлы исследования' : 'Research files'}</span>
         {items.length > 0 && (
           <span className="ml-1 px-1.5 py-px rounded bg-zinc-800 text-zinc-300 text-[10px] font-mono">{items.length}</span>
         )}
@@ -105,7 +108,7 @@ export function ResearchArtifacts({ workspace, appLanguage = 'ru', onOpenFile }:
           {plan.length > 0 && (
             <div className="rounded border border-zinc-800 bg-zinc-900/30 p-2">
               <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">
-                {L ? 'План' : 'Plan'} · .research/plan.md
+                {L ? 'План' : 'Plan'} · {outputDir}/plan.md
               </div>
               <div className="space-y-0.5">
                 {plan.map((p, i) => (

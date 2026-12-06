@@ -1,0 +1,85 @@
+import { it,expect,vi,afterEach } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { uvTarget,privatePythonEnv,verifiedDownload,withRuntimeLock,runRuntimeProgram } from '../electron/managed-python'
+import { NativeSearchService,nativeSearchPaths } from '../electron/native-search'
+import { shouldEnableWebSearchTool,loadWebSearchConfig } from '../electron/searxng'
+import { load,withRunConfig } from '../electron/config'
+const directory=()=>fs.mkdtempSync(path.join(os.tmpdir(),'native-search-test-'))
+const env=()=>({...privatePythonEnv(os.tmpdir()),...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})})
+afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
+it('selects pinned uv builds for the supported OS/architecture pairs without requiring Docker or system Python',()=>{
+ for(const platform of ['linux','darwin','win32']as const)for(const arch of ['x64','arm64'])expect(uvTarget(platform,arch)).toMatch(/x86_64|aarch64/)
+ expect(()=>uvTarget('linux','ia32')).toThrow('unavailable')
+ expect(shouldEnableWebSearchTool({webSearchProvider:'native-searxng',searxngBaseUrl:null})).toBe(true)
+})
+it('isolates runtime caches and removes project/system Python configuration without changing process environment',()=>{
+ vi.stubEnv('PYTHONPATH','UNTRUSTED_PROJECT');vi.stubEnv('VIRTUAL_ENV','USER_ENV');vi.stubEnv('UV_INDEX_URL','https://untrusted.invalid');vi.stubEnv('PIP_INDEX_URL','https://untrusted.invalid')
+ const value=privatePythonEnv('/private/runtime')
+ expect(value.PYTHONPATH).toBeUndefined();expect(value.VIRTUAL_ENV).toBeUndefined();expect(value.UV_INDEX_URL).toBeUndefined();expect(value.PIP_INDEX_URL).toBeUndefined()
+ expect(value.UV_PYTHON_INSTALL_DIR).toBe(path.join('/private/runtime','python'));expect(value.PYTHONNOUSERSITE).toBe('1');expect(value.PATH).toBe(process.env.PATH);expect(process.env.PYTHONPATH).toBe('UNTRUSTED_PROJECT')
+})
+it('verifies download hashes, reuses the cached archive without fetching and removes failed partial files',async()=>{
+ const root=directory(),file=path.join(root,'archive'),body=Buffer.from('OFFICIAL_ARCHIVE'),sha=createHash('sha256').update(body).digest('hex')
+ const fetcher=vi.fn(async()=>new Response(body));vi.stubGlobal('fetch',fetcher)
+ try{
+  await verifiedDownload('https://example.invalid/archive',file,sha);expect(fs.readFileSync(file)).toEqual(body)
+  await verifiedDownload('https://example.invalid/archive',file,sha);expect(fetcher).toHaveBeenCalledTimes(1)
+  fs.writeFileSync(file,'CORRUPTED');await verifiedDownload('https://example.invalid/archive',file,sha);expect(fetcher).toHaveBeenCalledTimes(2)
+  await expect(verifiedDownload('https://example.invalid/archive',path.join(root,'wrong'),'0'.repeat(64))).rejects.toThrow('SHA256 mismatch')
+  expect(fs.readdirSync(root)).toEqual(['archive'])
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+it('serializes installers, cancels waiters without stealing a live lock and recovers only an exited owner',async()=>{
+ const root=directory();let release!:()=>void
+ try{
+  const first=withRuntimeLock(root,undefined,()=>new Promise<void>(r=>{release=r}));const controller=new AbortController()
+  const waiting=withRuntimeLock(root,controller.signal,async()=>{throw new Error('Should never run')});controller.abort();await expect(waiting).rejects.toThrow('canceled');expect(fs.existsSync(path.join(root,'.install.lock'))).toBe(true)
+  release();await first;expect(fs.existsSync(path.join(root,'.install.lock'))).toBe(false)
+  fs.writeFileSync(path.join(root,'.install.lock'),JSON.stringify({pid:9876543,token:'exited'}))
+  const kill=vi.spyOn(process,'kill').mockImplementation((pid,signal)=>{expect(pid).toBe(9876543);expect(signal).toBe(0);throw Object.assign(new Error('gone'),{code:'ESRCH'})})
+  expect(await withRuntimeLock(root,undefined,async()=>42)).toBe(42);kill.mockRestore();expect(fs.existsSync(path.join(root,'.install.lock'))).toBe(false)
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+it('runs executable arguments literally, preserves diagnostics and cancels owned installer processes',async()=>{
+ const root=directory(),controller=new AbortController()
+ try{
+  expect(await runRuntimeProgram(process.execPath,['-e','process.stdout.write(process.argv[1])','literal $() & ; % !'],{cwd:root,env:env()})).toBe('literal $() & ; % !')
+  await expect(runRuntimeProgram(process.execPath,['-e','console.error("INSTALL_DIAGNOSTIC");process.exit(7)'],{cwd:root,env:env()})).rejects.toThrow('INSTALL_DIAGNOSTIC')
+  const ready=path.join(root,'ready'),late=path.join(root,'late'),program=`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},'ready');setTimeout(()=>fs.writeFileSync(${JSON.stringify(late)},'BAD'),900);setInterval(()=>{},1000)`
+  const pending=runRuntimeProgram(process.execPath,['-e',program],{cwd:root,env:env(),signal:controller.signal,timeoutMs:5000})
+  const end=Date.now()+3000;while(!fs.existsSync(ready)){if(Date.now()>end)throw new Error('Fixture not ready');await new Promise(r=>setTimeout(r,10))}
+  controller.abort();await expect(pending).rejects.toThrow('canceled');await new Promise(r=>setTimeout(r,1000));expect(fs.existsSync(late)).toBe(false)
+ }finally{controller.abort();fs.rmSync(root,{recursive:true,force:true})}
+},12000)
+it('reports progress observer failures instead of crashing or leaving a process behind',async()=>{
+ const root=directory()
+ try{await expect(runRuntimeProgram(process.execPath,['-e','console.error("READY");setInterval(()=>{},1000)'],{cwd:root,env:env(),timeoutMs:3000,progress:()=>{throw new Error('Progress sink failed')}})).rejects.toThrow('Progress sink failed')}
+ finally{fs.rmSync(root,{recursive:true,force:true})}
+},5000)
+it('serves only its owned identity, coalesces concurrent starts and closes the actual server port',async()=>{
+ const root=directory(),phases:string[]=[];let launches=0
+ const script=path.join(root,'fixture.cjs')
+ fs.writeFileSync(script,"let broken=false;require('node:http').createServer((req,res)=>{if(req.url==='/break'){broken=true;res.end('broken');return}res.setHeader('content-type','application/json');res.end(JSON.stringify({service:'oca-searxng',instance:broken?'WRONG_INSTANCE':process.env.OCA_SEARCH_INSTANCE,json_api:true}))}).listen(Number(process.argv[2]),'127.0.0.1')")
+ const service=new NativeSearchService(root,async(_root,_signal,progress)=>{
+  progress?.('installing-python');const paths=nativeSearchPaths(root);fs.mkdirSync(path.dirname(paths.python),{recursive:true});fs.writeFileSync(paths.python,'FIXTURE_ONLY');fs.writeFileSync(paths.marker,JSON.stringify({revision:service.snapshot().revision}));return process.execPath
+ },((_exe,args,options)=>{launches++;return spawn(process.execPath,[script,args![2]],{...options,env:{...options!.env,...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})}})})as typeof spawn)
+ try{
+  const [a,b]=await Promise.all([service.ensure(phase=>phases.push(phase)),service.ensure()]);expect(a).toBe(b);expect(launches).toBe(1);expect(phases).toContain('ready');expect(await service.probe()).toBe(true)
+  await fetch(a+'/break');expect(await service.probe()).toBe(false)
+  await service.stop();await expect(fetch(a)).rejects.toThrow();expect(service.snapshot().phase).toBe('stopped')
+ }finally{await service.stop();fs.rmSync(root,{recursive:true,force:true})}
+},20000)
+it('cancels a startup even when stop arrives before asynchronous preparation starts',async()=>{
+ const root=directory();let launches=0
+ const service=new NativeSearchService(root,async(_root,signal)=>{if(signal.aborted)throw new Error('canceled');return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('canceled')),{once:true}))},(()=>{launches++;throw new Error('Must not launch')})as any)
+ try{const pending=service.ensure();const rejected=expect(pending).rejects.toThrow('canceled');await service.stop();await rejected;expect(launches).toBe(0);expect(service.active).toBe(false);expect(service.snapshot().phase).toBe('not-installed')}
+ finally{await service.stop();fs.rmSync(root,{recursive:true,force:true})}
+})
+it('uses the run snapshot for web search rather than another project\'s saved settings',()=>{
+ const conf={...load(),webSearchProvider:'native-searxng' as const,searxngBaseUrl:null}
+ withRunConfig(conf,()=>expect(loadWebSearchConfig().webSearchProvider).toBe('native-searxng'))
+})

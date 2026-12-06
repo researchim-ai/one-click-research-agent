@@ -205,3 +205,77 @@ describe('resolveResearchContextMode requires an explicit trigger', () => {
     expect(resolveResearchContextMode({ userMessage: 'continue', outputDir: null })).toBe('resume')
   })
 })
+
+describe('run recovery trust boundary',()=>{
+  const run='.research/2026-12-06_17-49-50_meta-learning'
+  it('resolves fulltext paths, trailing punctuation and Windows separators to the containing run',()=>{
+    for(const text of [`${run}/fulltext/paper.md`,`${run}/evidence.jsonl]`,`${run}).`,run.replaceAll('/','\\')+'\\fulltext\\paper.md']) {
+      expect(extractResearchOutputDirFromText('output_dir: "'+text+'"')).toBe(run)
+    }
+    expect(extractResearchOutputDirFromText('output_dir: ".research/../outside"')).toBeNull()
+  })
+  it('restores from the pinned session, ignoring paths in tool results and stale observations',async()=>{
+    const {compactSessionForWorkerResume,extractResearchOutputDirFromMessages}=await import('../electron/research-resume')
+    const {OBSERVATION_MARKER}=await import('../electron/request-observations')
+    const messages=[{role:'system',content:'SYSTEM'},{role:'user',content:'Research artifact directory: '+run},{role:'tool',content:'.research/2026-12-06_20-00-00_other/fulltext/paper.md'},{role:'user',content:OBSERVATION_MARKER+' output_dir: ".research/2026-12-06_21-00-00_wrong"'}]
+    expect(extractResearchOutputDirFromMessages(messages)).toBe(run)
+    const compact=compactSessionForWorkerResume({messages,researchOutputDir:run})
+    expect(compact.messages.at(-1)?.content).toContain(run)
+    expect(JSON.stringify(compact)).not.toContain('wrong')
+    expect(JSON.stringify(compact)).not.toContain('other')
+    expect(extractResearchOutputDirFromMessages(messages.slice(2))).toBeNull()
+  })
+})
+it('never wipes a general or unbound chat when the user says continue',async()=>{
+  const {compactSessionForWorkerResume}=await import('../electron/research-resume')
+  const messages=[{role:'system',content:'SYSTEM'},{role:'user',content:'Train the real model; keep DATASET_NONCE independent.'},{role:'assistant',content:'Observed training progress NONCE_LOG'}]
+  const general={messages,researchOutputDir:'.research/2026-12-06_17-49-50_old',task:{protocol:'general'}}
+  expect(compactSessionForWorkerResume(general)).toBe(general)
+  const unbound={messages}
+  expect(compactSessionForWorkerResume(unbound)).toBe(unbound)
+})
+it('rehydrates an existing borderline review candidate from an older gate snapshot instead of requesting the same search again',async()=>{
+  const {buildResearchWorkingSet}=await import('../electron/research-context')
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  const ws=fs.mkdtempSync(path.join(os.tmpdir(),'research-review-recovery-')),out='.research/old-gates'
+  try{
+    ensureResearchRunSpec(ws,out,{state:'GATES_FAILED',thresholds:{requireQualityPass:true}})
+    fs.writeFileSync(path.join(ws,out,'corpus.jsonl'),JSON.stringify({id:'candidate-review',title:'Reinforcement Learning for Network Science: A Comprehensive Survey',publicationType:'survey',screeningStatus:'needs_review',semanticOnTopic:true,semanticRelevanceScore:38,readStatus:'queued',status:'queued_full_text',url:'https://example.invalid/review',tags:[],addedAt:0,updatedAt:0})+'\n')
+    writeQualityGateSnapshot(ws,out,[{gate:'review_source_coverage',passed:false,score:50,blockers:['Only one selected review/survey source; need two.'],warnings:[]}])
+    const context=buildResearchWorkingSet(ws,out,12000)
+    expect(context).toContain('candidate-review')
+    expect(context).toContain('Inspect the existing review candidate IDs')
+    expect(context).toContain('read_corpus_item')
+  }finally{fs.rmSync(ws,{recursive:true,force:true})}
+})
+
+it('grounds completion in the current report and removes its brief when evidence changes',async()=>{
+  const {buildResearchWorkingSet}=await import('../electron/research-context')
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  const ws=fs.mkdtempSync(path.join(os.tmpdir(),'research-final-brief-')),out='.research/finished'
+  try{
+    ensureResearchRunSpec(ws,out,{state:'REPORT_READY'})
+    fs.writeFileSync(path.join(ws,out,'report.md'),'# Report\n\n## Ключевые выводы\n\n- CURRENT_VERIFIED_FINDING [paper](https://example.invalid/paper).\n\n## Appendix\nEXCLUDED_APPENDIX\n')
+    writeQualityGateSnapshot(ws,out,[{gate:'claim_support',passed:true,score:100,blockers:[],warnings:[]}])
+    const context=buildResearchWorkingSet(ws,out,6000)
+    expect(context).toContain('CURRENT_VERIFIED_FINDING')
+    expect(context).toContain('Earlier chat drafts may include rejected findings')
+    expect(context).not.toContain('EXCLUDED_APPENDIX')
+    fs.writeFileSync(path.join(ws,out,'evidence.jsonl'),JSON.stringify({id:'changed',claim:'New unverified claim'})+'\n')
+    expect(buildResearchWorkingSet(ws,out,6000)).not.toContain('CURRENT_VERIFIED_FINDING')
+  }finally{fs.rmSync(ws,{recursive:true,force:true})}
+})
+
+it('drops superseded drafts only from completion requests while retaining user steering and subsequent tool pairs',async()=>{
+  const {researchCompletionHistory}=await import('../electron/research-context')
+  const {OBSERVATION_MARKER}=await import('../electron/request-observations')
+  const policy={role:'system',content:'POLICY'},task={role:'user',content:'TASK'},steer={role:'user',content:'Preserve my date range'}
+  const call={role:'assistant',content:'',tool_calls:[{id:'current',function:{name:'read_file',arguments:'{}'}}]}
+  const result={role:'tool',content:'CURRENT_REPORT',tool_call_id:'current'}
+  const history=[policy,task,{role:'assistant',content:'REMOVED_SOURCE_FINDING'},{role:'user',content:OBSERVATION_MARKER+' OLD_STATE'},steer,call,result]
+  expect(researchCompletionHistory(history,5)).toEqual([policy,task,steer,call,result])
+  expect(history).toHaveLength(7)
+  expect(history[2].content).toBe('REMOVED_SOURCE_FINDING')
+})

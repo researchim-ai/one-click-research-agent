@@ -212,3 +212,28 @@ it.each([false, true])('enforces explicit CLI authorization for a real project c
     await expect(fs.stat(path.join(f.workspace, 'executed.txt'))).rejects.toThrow()
   }
 }, CASE_TIMEOUT_MS)
+
+it('explains exact command authorization so a wrapped denied command can be corrected without expanding permissions', async () => {
+  const f = await fixture()
+  await fs.mkdir(path.join(f.workspace, '.agent'), { recursive: true })
+  await fs.writeFile(path.join(f.workspace, 'verify.cjs'), "require('node:fs').writeFileSync('executed.txt','REAL_COMMAND');console.log('CLI_TEST_PASS')")
+  const command = `"${process.execPath}" verify.cjs`
+  await fs.writeFile(path.join(f.workspace, '.agent', 'project.json'), JSON.stringify({ version: 1,
+    gates: [{ id: 'tests', title: 'Real tests pass', kind: 'command_succeeded', command, inputs: ['verify.cjs'], expected: 'CLI_TEST_PASS' }] }))
+  await fs.writeFile(f.config, JSON.stringify({ appLanguage: 'en', maxIterations: 6, generationMode: 'instruct' }))
+  await fs.writeFile(f.loader, `globalThis.fetch=async(url,opts={})=>{
+    if(url.endsWith('/props'))return Response.json({default_generation_settings:{n_ctx:65536}});
+    if(url.endsWith('/tokenize'))return Response.json({tokens:Array(Math.ceil(JSON.parse(opts.body).content.length/4)).fill(1)});
+    const body=JSON.parse(opts.body),results=body.messages.filter(m=>m.role==='tool');let delta;
+    if(!body.messages.some(m=>m.role==='system'&&m.content.includes('execute_command already captures exit status, stdout and stderr')))throw Error('Missing execution permissions before the first action');
+    if(!results.length)delta={tool_calls:[{index:0,id:'wrapped',type:'function',function:{name:'execute_command',arguments:JSON.stringify({command:${JSON.stringify(command + '; echo done')}})}}]};
+    else if(results.length===1){if(!results[0].content.includes('Only these exact project commands')||!results[0].content.includes('without cd, redirections'))throw Error('Missing actionable denial reason');delta={tool_calls:[{index:0,id:'exact',type:'function',function:{name:'execute_command',arguments:JSON.stringify({command:${JSON.stringify(command)}})}}]}}
+    else delta={content:'The exact project check passed.'};
+    return new Response('data: '+JSON.stringify({choices:[{delta,finish_reason:delta.tool_calls?'tool_calls':'stop'}]})+'\\n\\ndata: [DONE]\\n\\n');
+  };`)
+  const result = await f.run('corrected-command', { extra: ['--protocol', 'general', '--allow-project-commands'] })
+  expect(result.failed, JSON.stringify(result.result)).toBe(false)
+  expect(result.result.toolCalls).toHaveLength(2)
+  expect(result.result.task.projectGates[0].result.passed).toBe(true)
+  expect(await fs.readFile(path.join(f.workspace, 'executed.txt'), 'utf8')).toBe('REAL_COMMAND')
+}, CASE_TIMEOUT_MS)

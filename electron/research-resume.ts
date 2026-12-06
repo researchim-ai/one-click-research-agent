@@ -5,14 +5,19 @@ import { evidenceStats } from './evidence'
 import { parsePlan, planProgress } from './planner'
 import { latestQualityGateFailure } from './quality-gates'
 import { resolveResearchDir } from '../research-paths'
+import { OBSERVATION_MARKER } from './request-observations'
 import { ensureResearchRunSpec, formatWorkflowGuidance } from './research-workflow'
 
 // JS \b is ASCII-oriented: it never ends a Cyrillic word before whitespace.
 const RESUME_RE = /^(?:продолжай|продолжи|продолжайте|continue|resume|go on|дальше|продолжить|продолжение)(?=$|[^\p{L}\p{N}_])/iu
-const RESEARCH_ARTIFACT_RE = /\/(?:run\.json|evidence\.jsonl|corpus\.jsonl|claims\.jsonl|plan\.md|quality-gates\.json|report\.md|evidence-report\.md)$/i
-
-function normalizeExtractedOutputDir(value: string): string {
-  return value.replace(/\\/g, '/').replace(RESEARCH_ARTIFACT_RE, '')
+// A path copied from a report or fulltext artifact still identifies its containing
+// run, never an independent nested workflow. Do not accept traversal components.
+function normalizeExtractedOutputDir(value: string): string | null {
+  const normalized = value.replace(/\\/g, '/')
+  if (normalized.split('/').some(part => part === '..')) return null
+  const run = normalized.match(/^\.research\/([\p{L}\p{N}_][\p{L}\p{N}_.-]*)/u)?.[1]
+  return run && !run.endsWith('.json') && !run.endsWith('.jsonl') && !run.endsWith('.md')
+    ? `.research/${run}` : null
 }
 
 export function isResearchResumeMessage(text: string): boolean {
@@ -66,7 +71,7 @@ export function findLatestResearchRunDir(workspace: string): string | null {
 }
 
 export function extractResearchOutputDirFromText(text: string): string | null {
-  const raw = String(text ?? '')
+  const raw = String(text ?? '').replace(/\\/g, '/')
   const explicit = raw.match(/output_dir:\s*["'`]?(\.research\/[^\s"'`]+)["'`]?/i)?.[1]
   if (explicit) return normalizeExtractedOutputDir(explicit)
   const labeled = raw.match(/Research artifact directory:\s*["'`]?(\.research\/[^\s"'`]+)["'`]?/i)?.[1]
@@ -78,7 +83,9 @@ export function extractResearchOutputDirFromText(text: string): string | null {
 
 export function extractResearchOutputDirFromMessages(messages: Array<{ role?: string; content?: string }>): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const dir = extractResearchOutputDirFromText(String(messages[i].content ?? ''))
+    const message = messages[i]
+    if (message.role !== 'user' || message.content?.startsWith(OBSERVATION_MARKER)) continue
+    const dir = extractResearchOutputDirFromText(String(message.content ?? ''))
     if (dir) return dir
   }
   return null
@@ -94,9 +101,11 @@ export function trimResumeSystemPrompt(content: string): string {
 }
 
 /** Strip chat history before worker load — resume rebuilds state from .research/ on disk. */
-export function compactSessionForWorkerResume<T extends { messages: Array<{ role?: string; content?: string }> }>(session: T): T {
+export function compactSessionForWorkerResume<T extends { messages: Array<{ role?: string; content?: string }>; researchOutputDir?: string | null; task?: { protocol?: string } }>(session: T): T {
+  if (session.task?.protocol === 'general') return session
+  const outputDir = session.researchOutputDir || extractResearchOutputDirFromMessages(session.messages)
+  if (!outputDir) return session
   const system = session.messages.find((m) => m.role === 'system')
-  const outputDir = extractResearchOutputDirFromMessages(session.messages)
   if (!system) {
     return {
       ...session,
@@ -174,5 +183,34 @@ export function researchRunProgressSummary(workspace: string, outputDir?: string
     brief: lines.join('\n'),
     detail: `${dir} · plan ${progress.done}/${progress.total} · corpus ${stats.selected} · evidence ${evidence.total}`,
     statusLine: `📂 Продолжаю тот же research run: \`${dir}\`. На диске: corpus (${stats.selected} источников), evidence (${evidence.total} claims), plan (${progress.pct}%). Все артефакты в .research/ — качество сохранено.`,
+  }
+}
+
+/** Parse only the app's explicit, user-authored kickoff, never an instrument observation. */
+export function managedKickoffThresholds(text: string, outputDir: string): Record<string, number | boolean | string> | null {
+  if (!/^# Start managed research run\s*$/m.test(text) || !text.trimStart().startsWith('# Start managed research run')
+    || extractResearchOutputDirFromText(text) !== outputDir) return null
+  const requested: Record<string, number | boolean | string> = {}
+  for (const [label,key] of [['Minimum selected sources','minSelected'],['Minimum full-text reads','minFullTextReads'],['Evidence per plan section','evidencePerSection']]) {
+    const raw = text.match(new RegExp('^'+label+': ([0-9]+)\\s*$','m'))?.[1]
+    if (raw !== undefined && Number(raw) <= 10000) requested[key] = Number(raw)
+  }
+  const quality = text.match(/^Require quality pass before report: (yes|no)\s*$/m)?.[1]
+  if (quality) requested.requireQualityPass = quality === 'yes'
+  const kind = text.match(/^- run_quality_gates:[^\n]*research_kind: ['"](academic|general)['"]/m)?.[1]
+  if (kind) requested.researchKind = kind
+  return requested
+}
+
+/** Recover the user's screening policy before the model's first screen call, also on resume. */
+export function managedKickoffScreenParams(text: string, outputDir: string) {
+  if (!managedKickoffThresholds(text, outputDir)) return null
+  const dates = text.match(/^Date range: (\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/m)
+  const strict = text.match(/^Strict date range: (yes|no)\s*$/m)?.[1]
+  const max = text.match(/^- screen_corpus:[^\n]*`max_selected: (\d+)`/m)?.[1]
+  return {
+    ...(dates ? { fromDate: dates[1], toDate: dates[2] } : {}),
+    ...(strict ? { strictDateRange: strict === 'yes' } : {}),
+    ...(max && Number(max) <= 10000 ? { maxSelected: Number(max) } : {}),
   }
 }

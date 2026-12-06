@@ -21,6 +21,36 @@ export function validateTaskLanguage(patch: TaskPatch, language: 'ru' | 'en'): s
   return invalid.length ? `Выбран русский язык. Перепишите пользовательские поля ${invalid.join(', ')} по-русски. Имена файлов, идентификаторы, код и точные проверяемые значения сохраняйте без изменений.` : null
 }
 
+/** Localize known status labels in prose without rewriting code, quotations,
+ * links or required literal payloads. This is not a general translation pass. */
+export function localizeTaskStatusWords(text: string, language: 'ru' | 'en', literals: readonly string[] = []): string {
+  if (language !== 'ru') return text
+  const statusPattern = /\b(?:watched inputs unchanged|verification complete|task complete|exit code|exit status|passed|failed|completed|successfully|successful|pending)\b/gi
+  const protectedPattern = /```[\s\S]*?```|`[^`\n]*`|\[[^\]\n]*\]\([^\)\n]*\)|https?:\/\/[^\s)]+|"[^"\n]*"|'[^'\n]*'|«[^»]*»|^[ \t]*>.*$/gm
+  // Translating a few labels must not make an otherwise English answer appear Russian.
+  if (taskAnswerLanguageIssue(text.replace(protectedPattern,'').replace(statusPattern,''), language, literals)) return text
+  const protectedRanges = [...text.matchAll(protectedPattern)].map(m => [m.index!,m.index!+m[0].length])
+  for (const literal of literals.filter(Boolean)) {
+    let index = text.indexOf(literal)
+    while (index >= 0) { protectedRanges.push([index,index+literal.length]); index=text.indexOf(literal,index+literal.length) }
+  }
+  const labels: Record<string,string> = {passed:'пройдено',failed:'не пройдено',completed:'завершено',successfully:'успешно',successful:'успешный',pending:'ожидает выполнения','verification complete':'проверка завершена','task complete':'задача завершена','exit code':'код завершения','exit status':'код завершения','watched inputs unchanged':'входные файлы не изменились'}
+  return text.replace(statusPattern,(word,offset:number) =>
+    protectedRanges.some(([start,end]) => offset < end && offset+word.length > start) ? word : labels[word.toLowerCase()])
+}
+
+/** Fix capitalization of required answer literals only where the model already
+ * wrote the same text in prose. Never change code, source quotes or URLs. */
+export function alignRequiredAnswerCase(text: string, literals: readonly string[]): string {
+  for (const literal of literals.filter(Boolean)) {
+    if (text.includes(literal)) continue
+    const ranges=[...text.matchAll(/```[\s\S]*?```|`[^`\n]*`|\[[^\]\n]*\]\([^\)\n]*\)|https?:\/\/[^\s)]+|"[^"\n]*"|'[^'\n]*'|«[^»]*»|^[ \t]*>.*$/gm)].map(m=>[m.index!,m.index!+m[0].length])
+    const escaped=literal.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+    text=text.replace(new RegExp(escaped,'gi'),(match,offset:number)=>ranges.some(([start,end])=>offset<end&&offset+match.length>start)?match:literal)
+  }
+  return text
+}
+
 /** Inspect presentation prose only; exact literals, code, paths and quoted source text remain untouched. */
 export function taskAnswerLanguageIssue(text: string, language: 'ru' | 'en', literals: readonly string[] = [], identifiers: readonly string[] = []): boolean {
   if (language !== 'ru') return false
@@ -34,7 +64,17 @@ export function taskAnswerLanguageIssue(text: string, language: 'ru' | 'en', lit
     prose = prose.replace(new RegExp('(^|\\n)\\s*(?:[-*+]\\s+|\\d+\\.\\s+)?(?:\\*\\*)?' + escaped + '(?:\\*\\*)?\\s*[:=]', 'g'), '$1')
   }
   if (/\b(?:passed|failed|completed|successfully|successful|pending|verification complete|task complete)\b/i.test(prose)) return true
-  return prose.split('\n').filter(line => line.trim()).some(line => needsRussianPresentation(line))
+  if (!/[\u0400-\u04ff]/u.test(prose)) return needsRussianPresentation(prose)
+  // In otherwise Russian text, Latin-only headings, model names, metrics and
+  // table labels are not enough evidence of a wrong-language answer. Look for
+  // actual English clauses instead of rejecting any line with Latin letters.
+  return prose.split('\n').some(line => {
+    if (!line.trim() || /[\u0400-\u04ff]/u.test(line) || /^\s*#{1,6}\s/.test(line) || !needsRussianPresentation(line)) return false
+    const words = line.match(/[a-zA-Z]+/g) ?? []
+    const functionWords = line.match(/\b(?:the|this|that|these|those|is|are|was|were|has|have|had|will|would|should|could|can|must|with|without|from|into|and|but|your|you|we|our|it|its|not|for|to|of|all|here|please)\b/gi) ?? []
+    const predicate = /\b(?:is|are|was|were|will|would|should|could|must|has|have)\b/i.test(line)
+    return words.length >= 4 && functionWords.length >= 2 || words.length >= 3 && functionWords.length >= 1 && (predicate || /[.!?]\s*$/.test(line))
+  })
 }
 
 /** Identifiers are collected only from successful file reads, not model assertions. */
@@ -48,4 +88,18 @@ export function observedJsonFieldNames(observations: readonly TaskObservation[])
     }
   }
   return [...names]
+}
+
+/** Localization must not change exact payloads or measured numbers. Conservative:
+ * if a rewrite cannot retain these, keep the original answer instead. */
+export function preservesAnswerPayload(original: string, candidate: string, literals: readonly string[] = []): boolean {
+  const payloads = [...original.matchAll(/```[\s\S]*?```|`[^`\n]*`|\[[^\]\n]*\]\([^\)\n]*\)|https?:\/\/[^\s)]+|"[^"\n]*"|'[^'\n]*'|«[^»]*»/g)].map(match=>match[0])
+  for (const match of original.matchAll(/\b[A-Za-z][\w]*(?:[-./][\w]+)*\b/g)) if (/\d|_|[\/]|\.[a-zA-Z]{1,8}$/.test(match[0]) || /^[A-Z]{2,}$/.test(match[0])) payloads.push(match[0])
+  for (const literal of literals.filter(Boolean)) if (original.includes(literal)) payloads.push(literal)
+  for (const payload of new Set(payloads)) if (!candidate.includes(payload)) return false
+  const numbers = (text: string) => text.match(/(?<![\p{L}\p{N}_])\d+(?:[.,]\d+)*%?(?![\p{L}\p{N}_])/gu) ?? []
+  const counts = new Map<string,number>()
+  for (const value of numbers(candidate)) counts.set(value,(counts.get(value)??0)+1)
+  for (const value of numbers(original)) { const count=counts.get(value)??0; if(!count)return false; counts.set(value,count-1) }
+  return true
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { researchCheckLabel } from '../../research-check-labels'
 import type { ResearchProfile } from '../../research-profiles'
 
 interface RunInfo {
@@ -117,18 +118,18 @@ export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', on
   const stripPlanId = (id: string, text: string) => text.replace(new RegExp(`^${id}[.)]?\\s*`), '').trim()
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0b0f15] p-6">
+    <div className="@container/dashboard flex-1 overflow-y-auto bg-[#0b0f15] p-4">
       <div className="max-w-4xl mx-auto space-y-5">
         {/* Header: active run + profile */}
         <div className="rounded-2xl border border-zinc-800 bg-zinc-950/50 p-5">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-col items-start justify-between gap-4 @2xl/dashboard:flex-row">
             <div className="min-w-0">
               <div className="text-[11px] uppercase tracking-wider text-zinc-500">
-                {run ? (L ? 'Текущее исследование' : 'Current research') : (L ? 'Активный Research Profile' : 'Active Research Profile')}
+                {run ? (L ? 'Текущее исследование' : 'Current research') : (L ? 'Профиль исследования' : 'Active Research Profile')}
               </div>
               {run ? (
                 <>
-                  <h2 className="text-xl font-semibold text-zinc-100 mt-1 truncate" title={run.topic ?? undefined}>
+                  <h2 className="text-xl font-semibold text-zinc-100 mt-1 break-words" title={run.topic ?? undefined}>
                     {run.topic || (L ? 'Без названия' : 'Untitled')}
                   </h2>
                   <p className="text-xs text-zinc-500 mt-1.5">
@@ -144,7 +145,7 @@ export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', on
                 </>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
               {reportReady && run && onOpenReport && (
                 <button
                   type="button"
@@ -177,7 +178,7 @@ export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', on
 
           {/* Phase track */}
           {run && (
-            <div className="mt-5 flex items-center gap-1.5">
+            <div className="mt-5 grid grid-cols-3 gap-x-3 gap-y-2 @lg/dashboard:grid-cols-6">
               {PHASES.map((ph, i) => {
                 const done = curPhase > i || reportReady
                 const active = curPhase === i && !reportReady
@@ -197,9 +198,9 @@ export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', on
         </div>
 
         {/* Live metrics from the active run */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 @3xl/dashboard:grid-cols-4 gap-3">
           <Metric label={L ? 'План' : 'Plan'} value={`${data.plan.done}/${data.plan.total}`} hint={`${data.plan.pct}%`} />
-          <Metric label={L ? 'Корпус (отобрано)' : 'Corpus (selected)'} value={`${data.corpus.selected}/${data.corpus.total}`} hint={`${data.corpus.primary} primary`} />
+          <Metric label={L ? 'Корпус (отобрано)' : 'Corpus (selected)'} value={`${data.corpus.selected}/${data.corpus.total}`} hint={`${data.corpus.primary} ${L ? 'первоисточников' : 'primary sources'}`} />
           <Metric label={L ? 'Прочитано' : 'Read'} value={`${data.corpus.selectedRead}/${data.corpus.selected}`} hint={data.corpus.failed ? `${data.corpus.failed} ${L ? 'ошибок' : 'failed'}` : (L ? 'полный текст' : 'full text')} />
           <Metric label={L ? 'Доказательства' : 'Evidence'} value={`${data.evidence.supported}/${data.evidence.total}`} hint={L ? 'подтверждено' : 'supported'} />
         </div>
@@ -262,31 +263,21 @@ export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', on
           </Panel>
         )}
 
-        {/* Quality gates status */}
         {run && run.gates.length > 0 && (
-          <Panel title={L ? 'Проверки качества (quality gates)' : 'Quality gates'}>
-            <div className="flex flex-wrap gap-2">
-              {run.gates.map((g) => {
-                const cls = g.downgraded
-                  ? 'border-amber-500/30 text-amber-300 bg-amber-500/5'
-                  : g.failing
-                    ? 'border-red-500/30 text-red-300 bg-red-500/5'
-                    : 'border-emerald-500/30 text-emerald-300 bg-emerald-500/5'
-                const mark = g.downgraded ? '▼' : g.failing ? '✗' : '✓'
-                return (
-                  <span key={g.gate} className={`px-2 py-1 rounded-lg text-[11px] border ${cls}`} title={g.downgraded ? (L ? 'понижен до предупреждения' : 'downgraded to a warning') : undefined}>
-                    {mark} {g.gate} · {Math.round(g.score)}
-                  </span>
-                )
-              })}
-            </div>
-            {downgraded.length > 0 && (
-              <p className="text-[11px] text-amber-200/70 mt-3">
-                {L
-                  ? '▼ — проверка понижена до предупреждения (недостаточно источников по теме за период — задокументировано как ограничение).'
-                  : '▼ — gate downgraded to a warning (not enough in-scope sources for the period — recorded as a documented limitation).'}
-              </p>
-            )}
+          <Panel title={L ? 'Проверка исследования' : 'Research checks'}>
+            <p className="text-sm text-zinc-300">{run.gates.some(g => g.failing && !g.downgraded)
+              ? (L ? 'Есть незакрытые проверки. Смотрите ограничения ниже.' : 'Some checks need attention. See the limitations below.')
+              : downgraded.length > 0 ? (L ? 'Проверки завершены с ограничениями.' : 'Checks finished with limitations.')
+              : (L ? 'Автоматические проверки пройдены.' : 'Automated checks passed.')}</p>
+            <p className="mt-2 text-xs text-zinc-500">{L ? 'Проверяется полнота материалов и ссылок. Содержательные выводы и ограничения остаются в отчёте.' : 'Checks cover materials and references. Findings and limitations remain in the report.'}</p>
+            {run.gates.filter(g => g.failing || g.downgraded).map(g => <p key={g.gate} className="mt-2 text-xs text-amber-200">{g.downgraded ? '△' : '○'} {researchCheckLabel(g.gate, appLanguage)} · {g.downgraded ? (L ? 'учтено как ограничение' : 'recorded as a limitation') : (L ? 'требует внимания' : 'needs attention')}</p>)}
+            <details className="mt-4 border-t border-zinc-800 pt-3">
+              <summary className="cursor-pointer text-xs text-zinc-400">{L ? 'Все проверки и технические оценки' : 'All checks and technical scores'}</summary>
+              <ul className="mt-3 space-y-2">{run.gates.map(g => <li key={g.gate} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className={g.downgraded || g.failing ? 'text-amber-200' : 'text-emerald-300'}>{g.downgraded ? '△' : g.failing ? '○' : '✓'} {researchCheckLabel(g.gate, appLanguage)}</span>
+                <span className="text-zinc-500">{L ? 'Оценка' : 'Score'} {Math.round(g.score)} / 100 <code className="ml-2">{g.gate}</code></span>
+              </li>)}</ul>
+            </details>
           </Panel>
         )}
 

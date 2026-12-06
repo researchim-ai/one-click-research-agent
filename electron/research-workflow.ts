@@ -25,6 +25,10 @@ export interface ResearchRunSpec {
   state: ResearchWorkflowState
   topic?: string
   thresholds?: Record<string, number | boolean | string>
+  /** User-selected minima/policy captured from the managed kickoff, independent of model tool arguments. */
+  requestedThresholds?: Record<string, number | boolean | string>
+  /** Immutable kickoff constraints, independent of omitted/changed model arguments. */
+  requestedScreenParams?: Pick<NonNullable<ResearchRunSpec['screenParams']>, 'fromDate' | 'toDate' | 'strictDateRange' | 'maxSelected'>
   /**
    * The screening contract captured from the latest screen_corpus call. Once set,
    * build_corpus re-applies it automatically to any freshly gathered raw items so the
@@ -83,6 +87,15 @@ export interface ResearchRunSpec {
   createdAt: number
   updatedAt: number
   transitions: Array<{ at: number; from: ResearchWorkflowState; to: ResearchWorkflowState; event: string; tool?: string }>
+}
+
+/** Use the same effective dates for discovery execution and its duplicate ledger. */
+export function researchSearchArguments(name: string, args: Record<string,any>, policy?: ResearchRunSpec['requestedScreenParams']): Record<string,any> {
+  if (!policy?.strictDateRange || !['search_arxiv','search_openalex'].includes(name)) return args
+  return { ...args,
+    ...(policy.fromDate ? { from_date:policy.fromDate, year_from:undefined } : {}),
+    ...(policy.toDate ? { to_date:policy.toDate, year_to:undefined } : {}),
+  }
 }
 
 const WORKFLOW_ID: ResearchRunSpec['workflowId'] = 'managed-deep-v1'
@@ -245,14 +258,14 @@ export function repairToolsForGate(gate: string): string[] {
     case 'full_text_coverage':
     case 'unread_top_sources':
     case 'high_priority_availability':
-      return ['full_text_status', 'read_full_text_batch', 'read_corpus_item', 'run_quality_gates']
+      return ['full_text_status', 'read_full_text_batch', 'read_corpus_item', 'reject_corpus_items', 'build_corpus', 'search_openalex', 'search_arxiv', 'run_quality_gates']
     case 'selected_corpus_minimum':
     case 'review_source_coverage':
       // screen_corpus first when there is still an unscreened backlog (cheap, local); but
       // keep the full search/gather toolset available so that once screening is exhausted the
       // agent can go find MORE with different queries and a shifted date window. The
       // context-aware blocker message decides which of these to lead with.
-      return ['screen_corpus', 'build_corpus', 'search_openalex', 'search_arxiv', 'search_web', 'read_full_text_batch', 'run_quality_gates']
+      return ['read_corpus_item', 'screen_corpus', 'build_corpus', 'search_openalex', 'search_arxiv', 'search_web', 'read_full_text_batch', 'run_quality_gates']
     case 'topical_precision':
       // The blocker lists the exact off-topic IDs. Reject them (sticky) or re-screen to
       // demote them — both now permanently clear the gate.
@@ -264,15 +277,14 @@ export function repairToolsForGate(gate: string): string[] {
     case 'evidence_coverage':
     case 'evidence_base_integrity':
     case 'evidence_to_corpus_linkage':
-      return ['list_evidence', 'extract_evidence_batch', 'record_evidence', 'verify_claims', 'run_quality_gates']
+      return ['list_evidence', 'extract_evidence_from_corpus_item', 'extract_evidence_batch', 'record_evidence', 'verify_claims', 'run_quality_gates']
     case 'claim_support':
       return ['list_evidence', 'repair_evidence_quotes', 'read_corpus_item', 'record_evidence', 'verify_claims', 'run_quality_gates']
     case 'full_text_artifact_integrity':
       return ['read_corpus_item', 'read_full_text_batch', 'full_text_status', 'run_quality_gates']
     case 'plan_section_coverage':
-      return ['list_selected_corpus', 'assign_corpus_to_plan', 'extract_evidence_batch', 'record_evidence', 'verify_claims', 'run_quality_gates']
     case 'plan_progress':
-      return ['update_plan_status', 'run_quality_gates']
+      return ['list_selected_corpus', 'assign_corpus_to_plan', 'extract_evidence_from_corpus_item', 'extract_evidence_batch', 'record_evidence', 'verify_claims', 'run_quality_gates']
     case 'final_report_structure':
       return ['generate_evidence_report']
     default:
@@ -364,6 +376,15 @@ export function refreshResearchRunSpec(workspace: string, outputDir: string): Re
       { at: Date.now(), from: previous.state, to: state, event: 'artifacts_refreshed' }] : previous?.transitions })
 }
 
+export function enforceRequestedThresholds(thresholds: Record<string, number | boolean | string> = {}, requested: Record<string, number | boolean | string> = {}): Record<string, number | boolean | string> {
+  const effective = { ...thresholds }
+  for (const [key,value] of Object.entries(requested)) {
+    if (typeof value === 'number') effective[key] = Math.max(value, typeof effective[key] === 'number' && Number.isFinite(effective[key]) ? effective[key] as number : value)
+    else effective[key] = value
+  }
+  return effective
+}
+
 export function ensureResearchRunSpec(workspace: string, outputDir: string, patch: Partial<ResearchRunSpec> = {}): ResearchRunSpec {
   const prev = readResearchRunSpec(workspace, outputDir)
   const inferredState = patch.state ?? (prev?.state === 'REPORT_READY' || prev?.state === 'GATES_PASSED'
@@ -379,8 +400,13 @@ export function ensureResearchRunSpec(workspace: string, outputDir: string, patc
     outputDir: patch.outputDir ?? prev?.outputDir ?? outputDir,
     state: inferredState,
     topic: patch.topic ?? prev?.topic,
-    thresholds: patch.thresholds ?? prev?.thresholds,
-    screenParams: patch.screenParams ?? prev?.screenParams,
+    thresholds: enforceRequestedThresholds(patch.thresholds ?? prev?.thresholds, patch.requestedThresholds ?? prev?.requestedThresholds),
+    requestedThresholds: patch.requestedThresholds ?? prev?.requestedThresholds,
+    requestedScreenParams: patch.requestedScreenParams ?? prev?.requestedScreenParams,
+    screenParams: (patch.screenParams ?? prev?.screenParams) ? {
+      ...(patch.screenParams ?? prev?.screenParams)!,
+      ...(patch.requestedScreenParams ?? prev?.requestedScreenParams),
+    } : undefined,
     allowedSearchTools: patch.allowedSearchTools ?? prev?.allowedSearchTools,
     lastTool: patch.lastTool ?? prev?.lastTool,
     lastGateFailures,

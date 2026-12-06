@@ -456,7 +456,7 @@ it('keeps the previous managed research request as the next request prefix, incl
   expect(turn).toBe(2)
 })
 
-it('pauses alternating read/check loops on unchanged citation blockers without fabricating a report',async()=>{
+it.each(['reads','repairs'])('pauses unchanged citation blockers across alternating %s without fabricating a report',async mode=>{
   const f=fixture('research-stagnation'),out='.research/stalled'
   const {ensureResearchRunSpec}=await import('../electron/research-workflow')
   const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
@@ -467,7 +467,8 @@ it('pauses alternating read/check loops on unchanged citation blockers without f
   let turn=0
   transport((_url,body)=>{
     expect(body.tools.some((t:any)=>t.function.name==='repair_evidence_quotes')).toBe(true)
-    return stream({tool_calls:[call('read_file',{path:`source-${turn++%3}.txt`},'read-'+turn)]},'tool_calls')
+    turn++
+    return mode==='repairs' && turn%2===0 ? stream({tool_calls:[call('repair_evidence_quotes',{output_dir:out},'repair-'+turn)]},'tool_calls') : stream({tool_calls:[call('read_file',{path:`source-${turn%3}.txt`},'read-'+turn)]},'tool_calls')
   })
   const response=await f.engine.run('Continue the managed research',f.ws)
   expect(turn).toBe(6)
@@ -560,6 +561,7 @@ it('runs a general task through plan, artifact verification and completion witho
       ] })] }, 'tool_calls')
     }
     if (n === 4) return stream({ tool_calls: [call('update_task', { steps: [{ id: 'build', title: 'Create result', status: 'done' }] })] }, 'tool_calls')
+    expect(body.tool_choice).toBe('none')
     return stream({ content: 'Result created and checked.' })
   })
   expect(await f.engine.run('Create and check result.json', f.ws)).toBe('Result created and checked.')
@@ -568,6 +570,255 @@ it('runs a general task through plan, artifact verification and completion witho
   expect(f.session.researchOutputDir).toBeFalsy()
   expect(f.events.filter(e => e.type === 'task_state').length).toBeGreaterThan(2)
   expect(f.approvals).toEqual(['write_file'])
+})
+
+it('rechecks changed artifacts before requesting the final answer and keeps repair tools available', async () => {
+  const f = fixture('final-answer-freshness'); let turn = 0, changed = false
+  fs.writeFileSync(path.join(f.ws, 'result.json'), '{}')
+  const emit = f.bridge.emit
+  f.bridge.emit = event => {
+    emit(event)
+    if (!changed && event.type === 'task_state' && event.task?.checks.some(c => c.passed)) {
+      changed = true; fs.writeFileSync(path.join(f.ws, 'result.json'), '{"new":true}')
+    }
+  }
+  transport((_url, body) => {
+    switch (turn++) {
+      case 0: return stream({ tool_calls: [call('update_task', { criteria: [{ id: 'json', title: 'Result JSON checked' }] })] }, 'tool_calls')
+      case 1: return stream({ tool_calls: [call('verify_task', { checks: [{ criterion_id: 'json', kind: 'json_valid', target: 'result.json', expected: '' }] })] }, 'tool_calls')
+      case 2:
+        expect(body.tool_choice).toBe('auto')
+        expect(f.session.task!.checks[0].passed).toBe(false)
+        return stream({ tool_calls: [call('verify_task', { checks: [{ criterion_id: 'json', kind: 'json_valid', target: 'result.json', expected: '' }] })] }, 'tool_calls')
+      default:
+        expect(body.tool_choice).toBe('none')
+        return stream({ content: 'Changed JSON inspected and checked.' })
+    }
+  })
+  expect(await f.engine.run('Check the current result.json.', f.ws)).toBe('Changed JSON inspected and checked.')
+  expect(f.session.task!.status).toBe('completed')
+})
+
+it('reuses the latest real rerun of an already registered command check without another verify_task call', async () => {
+  const f=fixture('latest-command-check');let turn=0,firstObservation=''
+  f.cfg.maxIterations=10
+  fs.writeFileSync(path.join(f.ws,'check.cjs'),"const fs=require('node:fs');let n=fs.existsSync('counter.txt')?Number(fs.readFileSync('counter.txt','utf8')):0;fs.writeFileSync('counter.txt',String(++n));console.log('PROOF_OK run='+n)")
+  const command=`"${process.execPath}" check.cjs`
+  transport((_url,body)=>{
+    switch(turn++){
+      case 0:return stream({tool_calls:[call('update_task',{steps:[{id:'work',title:'Inspect and verify the current result',status:'doing'}],criteria:[{id:'proof',title:'The actual check succeeds'}]})]},'tool_calls')
+      case 1:return stream({tool_calls:[call('execute_command',{command})]},'tool_calls')
+      case 2:
+        firstObservation=f.session.task!.observations.at(-1)!.id
+        return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'proof',kind:'tool_succeeded',target:firstObservation,expected:'PROOF_OK'}]})]},'tool_calls')
+      case 3:return stream({tool_calls:[call('execute_command',{command})]},'tool_calls')
+      case 4:return stream({tool_calls:[call('update_task',{steps:[{id:'work',title:'Inspect and verify the current result',status:'done'}]})]},'tool_calls')
+      default:
+        expect(body.tool_choice).toBe('none')
+        expect(f.session.task!.checks[0]).toMatchObject({passed:true,refreshedFrom:firstObservation})
+        expect(f.session.task!.checks[0].check.observation_id).toBe(f.session.task!.observations.at(-1)!.id)
+        return stream({content:'Current command result checked.'})
+    }
+  })
+  expect(await f.engine.run('Inspect and verify the result.',f.ws)).toBe('Current command result checked.')
+  expect(fs.readFileSync(path.join(f.ws,'counter.txt'),'utf8')).toBe('2')
+  expect(f.events.filter(e=>e.type==='tool_call'&&e.name==='verify_task')).toHaveLength(1)
+})
+
+it('rejects a final-answer target used as a file before storage and allows a corrected final check', async () => {
+  const f=fixture('answer-check-correction');let turn=0
+  transport((_url,body)=>{
+    switch(turn++){
+      case 0:return stream({tool_calls:[call('update_task',{criteria:[{id:'answer',title:'Return the requested marker'}]})]},'tool_calls')
+      case 1:return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'answer',kind:'text_contains',target:'final_response',expected:'CORRECT_MARKER'}]})]},'tool_calls')
+      case 2:
+        expect(f.session.task!.checks).toEqual([])
+        expect(JSON.stringify(body.messages)).toContain('No checks were stored')
+        return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'answer',kind:'response_contains',target:'final_response',expected:'CORRECT_MARKER'}]})]},'tool_calls')
+      default:
+        expect(body.tool_choice).toBe('none')
+        return stream({content:'CORRECT_MARKER'})
+    }
+  })
+  expect(await f.engine.run('Return CORRECT_MARKER.',f.ws)).toBe('CORRECT_MARKER')
+  expect(f.session.task).toMatchObject({status:'completed',checks:[{passed:true}]})
+  expect(f.session.task!.checks).toHaveLength(1)
+})
+
+it('preserves a required English literal in Russian mode while aligning its case before status localization', async () => {
+  const f=fixture('exact-status-payload');f.cfg.appLanguage='ru';let turn=0
+  transport(()=>{
+    if(turn++===0)return stream({tool_calls:[call('update_task',{criteria:[{id:'answer',title:'Вернуть точный маркер'}]})]},'tool_calls')
+    if(turn===2)return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'answer',kind:'response_contains',target:'final_response',expected:'PASSED'}]})]},'tool_calls')
+    return stream({content:'passed'})
+  })
+  expect(await f.engine.run('Верни точный маркер PASSED.',f.ws)).toBe('PASSED')
+  expect(f.session.task!.status).toBe('completed')
+  expect(turn).toBe(3)
+})
+
+it('investigates an idea, executes a real trial, preserves evidence and verifies the implemented artifact without UI', async () => {
+  const f = fixture('experiment-implementation'); let turn = 0
+  f.cfg.maxIterations = 16
+  const command = `"${process.execPath}" search-test.cjs`
+  const source = "module.exports = (query, docs) => docs.filter(text => text.toLowerCase().includes(query.toLowerCase()))\n"
+  fs.writeFileSync(path.join(f.ws, 'search-test.cjs'), "const assert = require('node:assert/strict'); const search = require('./search.cjs'); assert.deepEqual(search('ALPHA', ['Alpha report', 'Beta']), ['Alpha report']); assert.deepEqual(search('absent', ['Alpha']), []); console.log('2 independent queries passed');\n")
+  transport((_url, body) => {
+    switch (turn++) {
+      case 0: return stream({ tool_calls: [call('update_task', { criteria: [{ id: 'search', title: 'Implemented search passes mixed-case and absent-query checks' }] })] }, 'tool_calls')
+      case 1:
+        expect(body.tools.some((t: any) => t.function.name === 'record_experiment')).toBe(true)
+        return stream({ tool_calls: [call('record_experiment', { action: 'plan', id: 'casefold', criterion_id: 'search', hypothesis: 'Normalize case to handle mixed-case document queries', method: 'Implement a candidate and run independent mixed-case and absent queries in search-test.cjs', success_criterion: 'Both independent query assertions pass' })] }, 'tool_calls')
+      case 2: return stream({ tool_calls: [call('record_experiment', { action: 'start', id: 'casefold' })] }, 'tool_calls')
+      case 3: return stream({ tool_calls: [call('write_file', { path: 'search.cjs', content: source })] }, 'tool_calls')
+      case 4: return stream({ tool_calls: [call('execute_command', { command })] }, 'tool_calls')
+      case 5: {
+        const observation = f.session.task!.observations.at(-1)!
+        expect(observation).toMatchObject({ tool: 'execute_command', ok: true })
+        expect(observation.excerpt).toContain('2 independent queries passed')
+        return stream({ tool_calls: [call('record_experiment', { action: 'conclude', id: 'casefold', outcome: 'supported', decision: 'implement', conclusion: 'The candidate handles the two independent queries; no performance claim was tested.', evidence: [{ observation_id: observation.id, quote: '2 independent queries passed' }] })] }, 'tool_calls')
+      }
+      case 6:
+        expect(f.session.task!.checks).toEqual([])
+        return stream({ content: 'Prematurely claiming completion' })
+      case 7:
+        expect(JSON.stringify(body.messages)).toContain('[Task completion check]')
+        return stream({ tool_calls: [call('verify_task', { checks: [{ criterion_id: 'search', kind: 'tool_succeeded', target: f.session.task!.observations.at(-1)!.id, expected: '2 independent queries passed' }, { criterion_id: 'search', kind: 'text_contains', target: 'search.cjs', expected: 'toLowerCase' }] })] }, 'tool_calls')
+      default: return stream({ content: 'Implemented and checked the search function. Performance was not measured.' })
+    }
+  })
+  expect(await f.engine.run('Investigate and implement case-insensitive search, testing independent queries.', f.ws)).toContain('Implemented and checked')
+  expect(f.session.task).toMatchObject({ status: 'completed', completion: 'checks_passed', experiments: [{ status: 'concluded', outcome: 'supported', decision: 'implement' }] })
+  expect(f.session.task!.observations.map(o => o.tool)).toEqual(['write_file', 'execute_command'])
+  expect(f.session.task!.experiments![0].evidence[0].quote).toBe('2 independent queries passed')
+  expect(f.approvals).toEqual(['write_file', 'execute_command'])
+  expect(f.session.researchOutputDir).toBeFalsy()
+  expect(fs.readFileSync(path.join(f.ws, 'search.cjs'), 'utf8')).toBe(source)
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('does not let an unfinished experiment pass the final-answer-only completion path', async () => {
+  const f = fixture('experiment-incomplete'); f.cfg.maxIterations = 6
+  let turn = 0
+  transport((_url, body) => {
+    if (turn++ === 0) return stream({ tool_calls: [call('update_task', { criteria: [{ id: 'idea', title: 'Find a useful approach' }] })] }, 'tool_calls')
+    if (turn === 2) return stream({ tool_calls: [call('record_experiment', { action: 'plan', id: 'trial', criterion_id: 'idea', hypothesis: 'A new approach may help', method: 'Run a comparison', success_criterion: 'A meaningful improvement is measured' })] }, 'tool_calls')
+    if (turn === 3) return stream({ tool_calls: [call('verify_task', { checks: [{ criterion_id: 'idea', kind: 'response_contains', target: 'final_response', expected: 'DONE' }] })] }, 'tool_calls')
+    if (turn > 4) {
+      expect(JSON.stringify(body.messages)).toContain('Experiment trial: planned')
+      expect(JSON.stringify(body.messages)).not.toContain('Execution is checked, but the final answer')
+    }
+    return stream({ content: 'DONE' })
+  })
+  await f.engine.run('Test a new idea and deliver the result.', f.ws)
+  expect(f.session.task!.status).not.toBe('completed')
+  expect(f.session.task!.experiments![0].status).toBe('planned')
+})
+
+it('retains a running experiment across a real paused run and continues without replanning it', async () => {
+  const f = fixture('experiment-resume'); let turn = 0
+  transport(() => {
+    switch (turn++) {
+      case 0: return stream({ tool_calls: [call('update_task', { criteria: [{ id: 'output', title: 'Result is ready' }] })] }, 'tool_calls')
+      case 1: return stream({ tool_calls: [call('record_experiment', { action: 'plan', id: 'trial', criterion_id: 'output', hypothesis: 'Inspect the supplied dataset', method: 'Read the user dataset', success_criterion: 'Dataset can be read' })] }, 'tool_calls')
+      case 2: return stream({ tool_calls: [call('record_experiment', { action: 'start', id: 'trial' })] }, 'tool_calls')
+      default: return stream({ tool_calls: [call('update_task', { status: 'awaiting_input', reason: 'Provide the dataset path.' })] }, 'tool_calls')
+    }
+  })
+  await f.engine.run('Inspect the dataset and prepare a result.', f.ws)
+  const id = f.session.task!.id, started = f.session.task!.experiments![0].startedRevision
+  expect(f.session.task).toMatchObject({ status: 'awaiting_input', experiments: [{ status: 'running' }] })
+  fs.writeFileSync(path.join(f.ws, 'data.txt'), 'Independent dataset')
+  let resumed = 0
+  transport(() => {
+    switch (resumed++) {
+      case 0:
+        expect(f.session.task!.id).toBe(id)
+        return stream({ tool_calls: [call('read_file', { path: 'data.txt' })] }, 'tool_calls')
+      case 1: return stream({ tool_calls: [call('record_experiment', { action: 'conclude', id: 'trial', outcome: 'supported', decision: 'investigate', conclusion: 'Dataset readable; prepare the requested result next.', evidence: [{ observation_id: f.session.task!.observations.at(-1)!.id, quote: 'Independent dataset' }] })] }, 'tool_calls')
+      default: return stream({ tool_calls: [call('update_task', { status: 'awaiting_input', reason: 'Which output format is needed?' })] }, 'tool_calls')
+    }
+  })
+  await f.engine.run('The dataset is data.txt; continue.', f.ws)
+  expect(f.session.task!.id).toBe(id)
+  expect(f.session.task!.experiments).toHaveLength(1)
+  expect(f.session.task!.experiments![0]).toMatchObject({ status: 'concluded', startedRevision: started })
+})
+
+it.each(['deniedTools', 'approvalTools'])('respects project %s for experiment state changes', async policy => {
+  const f = fixture('experiment-policy-' + policy); let turn = 0
+  fs.mkdirSync(path.join(f.ws, '.agent'))
+  fs.writeFileSync(path.join(f.ws, '.agent', 'project.json'), JSON.stringify({ version: 1, [policy]: ['record_experiment'] }))
+  f.bridge.requestApproval = async name => { f.approvals.push(name); return false }
+  transport(() => {
+    if (turn++ === 0) return stream({ tool_calls: [call('update_task', { criteria: [{ id: 'output', title: 'Output exists' }] })] }, 'tool_calls')
+    if (turn === 2) return stream({ tool_calls: [call('record_experiment', { action: 'plan', id: 'trial', criterion_id: 'output', hypothesis: 'An idea', method: 'A trial', success_criterion: 'Observed result' })] }, 'tool_calls')
+    return stream({ tool_calls: [call('update_task', { status: 'blocked', reason: 'Project policy prevented this experiment.' })] }, 'tool_calls')
+  })
+  await f.engine.run('Investigate this idea.', f.ws)
+  expect(f.session.task!.experiments).toBeUndefined()
+  expect(f.events.find(e => e.type === 'tool_outcome' && e.name === 'record_experiment')?.toolOutcome).toMatchObject({ isError: true, errorCode: 'denied' })
+  expect(f.approvals).toEqual(policy === 'approvalTools' ? ['record_experiment'] : [])
+})
+
+it('stops repeated identical denied commands without executing them or claiming success', async () => {
+  const f = fixture('repeated-denial'); f.cfg.maxIterations = 12
+  f.bridge.requestApproval = async name => { f.approvals.push(name); return false }
+  f.bridge.approvalDenialReason = () => 'Only exact project command node verify.cjs is authorized. Do not retry unchanged.'
+  transport(() => stream({ tool_calls: [call('execute_command', { command: 'node verify.cjs; echo done' })] }, 'tool_calls'))
+  await f.engine.run('Run the authorized project verification.', f.ws)
+  expect(f.approvals).toHaveLength(3)
+  expect(f.session.task).toMatchObject({ status: 'blocked' })
+  expect(f.session.task!.reason).toContain('denied action three times')
+  expect(f.session.task!.observations).toHaveLength(0)
+  expect(f.events.filter(e => e.type === 'tool_outcome' && e.name === 'execute_command')).toHaveLength(3)
+  expect(f.events.find(e => e.type === 'tool_outcome')?.toolOutcome?.content).toContain('Only exact project command')
+})
+
+it('honors project approval for verification replacement without changing existing checks on denial', async () => {
+  const f=fixture('verification-approval');let turn=0
+  fs.mkdirSync(path.join(f.ws,'.agent'));fs.writeFileSync(path.join(f.ws,'.agent/project.json'),JSON.stringify({version:1,approvalTools:['verify_task']}))
+  f.bridge.requestApproval=async name=>{f.approvals.push(name);return false}
+  transport(()=>{
+    if(turn++===0)return stream({tool_calls:[call('update_task',{criteria:[{id:'answer',title:'Return the requested answer'}]})]},'tool_calls')
+    if(turn===2)return stream({tool_calls:[call('verify_task',{replace_existing:true,reason:'Correct the verification method',checks:[{criterion_id:'answer',kind:'response_contains',target:'final_response',expected:'ANSWER'}]})]},'tool_calls')
+    return stream({tool_calls:[call('update_task',{status:'blocked',reason:'Project verification approval was denied.'})]},'tool_calls')
+  })
+  await f.engine.run('Prepare the requested answer.',f.ws)
+  expect(f.approvals).toEqual(['verify_task'])
+  expect(f.session.task!.checks).toEqual([])
+  expect(f.session.task!.checkHistory).toBeUndefined()
+  expect(f.session.task!.status).toBe('blocked')
+})
+
+it('starts a single planned experiment before an authorized command, never on a denied command', async () => {
+  const f = fixture('automatic-experiment-start'); let turn = 0, approvals = 0
+  f.cfg.maxIterations = 10
+  f.bridge.requestApproval = async () => ++approvals > 1
+  const command = `"${process.execPath}" -e "console.log('OBSERVED_TRIAL')"`
+  transport((_url, body) => {
+    switch (turn++) {
+      case 0: return stream({tool_calls:[call('update_task',{criteria:[{id:'trial',title:'Trial command succeeds'}]})]},'tool_calls')
+      case 1: return stream({tool_calls:[call('record_experiment',{action:'plan',id:'trial',criterion_id:'trial',hypothesis:'The command produces the trial observation',method:'Run the provided command',success_criterion:'OBSERVED_TRIAL appears'})]},'tool_calls')
+      case 2: return stream({tool_calls:[call('execute_command',{command})]},'tool_calls')
+      case 3:
+        expect(f.session.task!.experiments![0].status).toBe('planned')
+        return stream({tool_calls:[call('execute_command',{command})]},'tool_calls')
+      case 4: {
+        const observed = f.session.task!.observations.at(-1)!
+        expect(body.messages.some((m: any) => m.role === 'tool' && m.content.includes(`[Runtime observation_id: ${observed.id}; tool: execute_command]`))).toBe(true)
+        expect(f.session.task!.experiments![0]).toMatchObject({status:'running'})
+        expect(observed.revision).toBeGreaterThan(f.session.task!.experiments![0].startedRevision!)
+        return stream({tool_calls:[call('record_experiment',{action:'conclude',id:'trial',outcome:'supported',decision:'investigate',conclusion:'Observed real command output.',evidence:[{observation_id:observed.id,quote:'OBSERVED_TRIAL'}]})]},'tool_calls')
+      }
+      case 5: return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'trial',kind:'tool_succeeded',target:f.session.task!.observations.at(-1)!.id,expected:'OBSERVED_TRIAL'}]})]},'tool_calls')
+      default:
+        expect(body.tool_choice).toBe('none')
+        return stream({content:'Trial command checked.'})
+    }
+  })
+  expect(await f.engine.run('Run and record the trial.',f.ws)).toBe('Trial command checked.')
+  expect(f.session.task!.status).toBe('completed')
+  expect(approvals).toBe(2)
 })
 it('stops honestly after bounded ignored completion checks and resumes the same general task', async () => {
   const f = fixture('task-incomplete'); let turn = 0
@@ -753,16 +1004,23 @@ it('requires Russian generated task metadata when Russian is selected, preservin
   expect(f.session.task!.objective).toBe('Return the exact value EXACT_VALUE_42')
   expect(f.session.task!.steps[0]).toMatchObject({ id: 'read', title: 'Прочитать input.json' })
 })
-it('repairs English status prose in a Russian final answer without repeating actions', async () => {
+it('localizes a known English status in a Russian final answer without another model request', async () => {
   const f = fixture('task-russian-answer'); f.cfg.appLanguage = 'ru'; let turn = 0
+  transport(() => {turn++;return stream({content:'Проверка: passed.'})})
+  expect(await f.engine.run('Сообщи результат проверки',f.ws)).toBe('Проверка: пройдено.')
+  expect(turn).toBe(1)
+  expect(f.events.filter(e=>e.type==='tool_call')).toHaveLength(0)
+})
+it('still repairs genuinely English prose without repeating actions', async () => {
+  const f = fixture('task-russian-prose'); f.cfg.appLanguage = 'ru'; let turn = 0
   transport((_url, body) => {
-    if(turn++ === 0) return stream({ content: 'Проверка: passed.' })
+    if(turn++ === 0) return stream({ content: 'The requested verification has finished.' })
     expect(JSON.stringify(body.messages)).toContain('[Контроль языка]')
     return stream({ content: 'Проверка пройдена.' })
   })
   expect(await f.engine.run('Сообщи результат проверки', f.ws)).toBe('Проверка пройдена.')
   expect(turn).toBe(2)
-  expect(f.events).toContainEqual(expect.objectContaining({ type: 'response', content: 'Подготавливаю ответ на русском языке…', done: false }))
+  expect(f.events).toContainEqual(expect.objectContaining({ type: 'status', content: 'Подготавливаю ответ на русском языке…' }))
   expect(f.events.filter(e => e.type === 'tool_call')).toHaveLength(0)
 })
 
@@ -956,3 +1214,312 @@ it('repairs incomplete research before attempting to translate an unsupported co
   expect(requests).toBe(2);expect(answer).not.toContain('Отчёт подготовлен, проверки качества пройдены')
   expect(f.session.task?.status).not.toBe('completed')
 })
+
+it('runs long foreground commands with scoped live progress and validates per-call timeout limits', async () => {
+  const f = fixture('foreground-progress'); f.cfg.approvalForCommands = false
+  const script = path.join(f.ws, 'work.cjs')
+  fs.writeFileSync(script, "console.log('FOREGROUND_READY');setTimeout(()=>console.log('FOREGROUND_FINISHED'),5300)")
+  const command = `"${process.execPath}" "${script}"`
+  let requests = 0
+  transport(() => ++requests === 1
+    ? stream({ tool_calls: [call('execute_command', { command, description: 'Run foreground fixture', timeout_ms: 15000 })] }, 'tool_calls')
+    : stream({ content: 'Foreground fixture completed.' }))
+  await f.engine.run('Run the foreground fixture and await completion.', f.ws)
+  const progress = f.events.filter(e => e.type === 'command_progress')
+  expect(progress.length).toBeGreaterThanOrEqual(2)
+  expect(progress.some(e => e.commandProgress!.elapsedMs >= 4900 && e.commandProgress!.stdout.includes('FOREGROUND_READY') && !e.commandProgress!.stdout.includes('FOREGROUND_FINISHED'))).toBe(true)
+  expect(progress.every(e => e.name === 'execute_command' && e.sessionId === f.session.id && e.runId === progress[0].runId)).toBe(true)
+  expect(f.events.findIndex(e => e.type === 'command_progress')).toBeLessThan(f.events.findIndex(e => e.type === 'tool_result'))
+  expect(f.events.find(e => e.type === 'tool_result')!.result).toContain('FOREGROUND_FINISHED')
+  expect(f.session.task?.observations.filter(o => o.tool === 'execute_command')).toHaveLength(1)
+}, 20000)
+it('enforces explicit short command deadlines without letting oversized timeout arguments execute', async () => {
+  const f = fixture('foreground-timeout'); f.cfg.approvalForCommands = false
+  const script = path.join(f.ws, 'wait.cjs'), marker = path.join(f.ws, 'should-not-exist')
+  fs.writeFileSync(script, `setTimeout(()=>require('node:fs').writeFileSync(${JSON.stringify(marker)},'BAD'),1200)`)
+  let requests = 0
+  transport(() => {
+    requests++
+    if (requests === 1) return stream({ tool_calls: [call('execute_command', { command: `"${process.execPath}" "${script}"`, timeout_ms: 3600001 })] }, 'tool_calls')
+    if (requests === 2) return stream({ tool_calls: [call('execute_command', { command: `"${process.execPath}" "${script}"`, timeout_ms: 80 })] }, 'tool_calls')
+    return stream({ content: 'Command did not complete.' })
+  })
+  await f.engine.run('Check bounded foreground execution.', f.ws)
+  const outcomes = f.events.filter(e => e.type === 'tool_outcome' && e.name === 'execute_command')
+  expect(outcomes[0].toolOutcome).toMatchObject({ isError: true, errorCode: 'invalid_arguments' })
+  expect(outcomes[1].toolOutcome).toMatchObject({ isError: true, errorCode: 'execution_error' })
+  expect(outcomes[1].toolOutcome!.content).toContain('Timed out:')
+  expect(fs.existsSync(marker)).toBe(false)
+}, 10000)
+it('discovers managed jobs, keeps working during a real command and awaits actual results before final completion',async()=>{
+ const f=fixture('managed-job-integration');f.cfg.approvalForCommands=false
+ const script=path.join(f.ws,'work.cjs');fs.writeFileSync(script,"console.log('JOB_READY');setTimeout(()=>console.log('REAL_JOB_RESULT'),300)")
+ let requests=0
+ transport((_url,body)=>{
+  requests++
+  if(requests===1){expect(body.tools.some((t:any)=>t.function.name==='start_job')).toBe(false);return stream({tool_calls:[call('discover_tools',{tool_names:['start_job','wait_job','read_data']})]},'tool_calls')}
+  if(requests===2)return stream({tool_calls:[call('start_job',{command:`"${process.execPath}" "${script}"`,description:'Run real CPU fixture',timeout_ms:3000})]},'tool_calls')
+  if(requests===3){expect(f.events.some(e=>e.type==='job_update'&&e.job?.status==='running')).toBe(true);return stream({tool_calls:[call('write_file',{path:'parallel.txt',content:'OTHER_WORK'})]},'tool_calls')}
+  if(requests===4)return stream({content:'Premature final answer'})
+  expect(body.messages.some((m:any)=>m.role==='tool'&&m.content?.includes('REAL_JOB_RESULT'))).toBe(true)
+  return stream({content:'Completed after inspecting real job output.'})
+ })
+ const result=await f.engine.run('Run the fixture, perform other work while it runs, and inspect its completed output.',f.ws)
+ expect(result).toContain('Completed after inspecting real job output');expect(requests).toBe(5)
+ expect(fs.readFileSync(path.join(f.ws,'parallel.txt'),'utf8')).toBe('OTHER_WORK')
+ expect(f.events.filter(e=>e.type==='job_update').at(-1)?.job?.status).toBe('succeeded')
+ expect(f.events.some(e=>e.type==='tool_outcome'&&e.name==='wait_job'&&e.toolOutcome?.isError===false)).toBe(true)
+},10000)
+it('enforces explicit approval for newly discovered shell and file mutation capabilities',async()=>{
+ const f=fixture('capability-approval');f.bridge.requestApproval=async name=>{f.approvals.push(name);return false}
+ let requests=0
+ transport(()=>{
+  requests++
+  if(requests===1)return stream({tool_calls:[call('discover_tools',{tool_names:['start_job','apply_patch']})]},'tool_calls')
+  if(requests===2)return stream({tool_calls:[call('start_job',{command:'echo SHOULD_NOT_RUN',description:'Denied command'})]},'tool_calls')
+  return stream({content:'Action was denied.'})
+ })
+ await f.engine.run('Check job approval.',f.ws)
+ expect(f.approvals).toContain('start_job');expect(f.events.some(e=>e.type==='job_update')).toBe(false)
+ expect(fs.existsSync(path.join(f.ws,'.agent/jobs'))).toBe(false)
+},10000)
+it('accepts an otherwise Russian answer with a technical English heading without retry or runtime failure',async()=>{
+ const f=fixture('russian-technical-summary');f.cfg.appLanguage='ru';let requests=0
+ const answer='Вот где мы остановились.\n\n### Small reasoning models (1B-4B) — landscape\nИсследование завершено; обучение ещё не запускалось.\n\n| Method | Score |\n|---|---|\n| Qwen3-1.7B + GRPO | 0.42 |\n\nКакое направление продолжить?'
+ transport(()=>{requests++;return stream({content:answer})})
+ expect(await f.engine.run('Что будем делать дальше?',f.ws)).toBe(answer);expect(requests).toBe(1)
+ expect(f.session.task?.status).toBe('completed');expect(f.events.filter(e=>e.type==='error')).toHaveLength(0)
+ expect(JSON.stringify(f.session.messages)).not.toContain('[Контроль языка]')
+})
+it('keeps localization transient and tool-free, preserving a useful answer when the model repeats English',async()=>{
+ const f=fixture('language-fallback');f.cfg.appLanguage='ru';f.cfg.maxIterations=1;let requests=0
+ const answer='The verification finished with 42 correct results.'
+ transport((_url,body)=>{requests++;if(requests===2)expect(body.tool_choice).toBe('none');return stream({content:answer})})
+ const result=await f.engine.run('Сообщи результат проверки.',f.ws)
+ expect(requests).toBe(2);expect(result).toContain(answer);expect(result).toContain('исходный ответ сохранён')
+ expect(f.session.task?.status).toBe('completed');expect(f.events.filter(e=>e.type==='error')).toHaveLength(0)
+ expect(JSON.stringify(f.session.messages)).not.toContain('[Контроль языка]')
+ expect(f.session.messages.filter(m=>m.role==='user').map(m=>m.content)).toEqual(['Сообщи результат проверки.'])
+})
+it('rejects a localization tool call without executing it or exposing its partial rewrite',async()=>{
+ const f=fixture('language-tool-refusal');f.cfg.appLanguage='ru';let requests=0
+ const original='The requested verification has finished.'
+ transport((_url,body)=>{if(++requests===1)return stream({content:original});expect(body.tool_choice).toBe('none');return stream({content:'Неполный ответ',tool_calls:[call('write_file',{path:'forbidden.txt',content:'BAD'})]},'tool_calls')})
+ const result=await f.engine.run('Сообщи результат проверки.',f.ws)
+ expect(requests).toBe(2);expect(result).toContain(original);expect(fs.existsSync(path.join(f.ws,'forbidden.txt'))).toBe(false)
+ expect(f.events.filter(e=>e.type==='tool_call')).toHaveLength(0)
+ expect(f.events.some(e=>e.type==='response'&&e.content?.includes('Неполный ответ'))).toBe(false)
+})
+it('keeps the original answer after a localization transport error, and refuses changed numeric results',async()=>{
+ for(const kind of ['transport','changed-number']){
+  const f=fixture('language-'+kind);f.cfg.appLanguage='ru';let requests=0
+  transport(()=>{if(++requests===1)return stream({content:'The verification reached 42%.'});if(kind==='transport')throw new TypeError('fetch failed');return stream({content:'Проверка достигла 99%.'})})
+  const result=await f.engine.run('Сообщи результат проверки.',f.ws)
+  expect(requests).toBe(2);expect(result).toContain('42%');expect(result).not.toContain('99%');expect(f.session.task?.status).toBe('completed')
+ }
+})
+
+it.each([['native','nested'],['text','nested'],['native','other-run'],['text','other-run']])('pins a managed run across paths and redirected output_dir (%s, %s)',async (mode,target)=>{
+  const f=fixture('research-pinned-path'),out='.research/2026-12-06_17-49-50_meta-learning'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'EVIDENCE'})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [ ] Q1. Compare observed methods')
+  fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'),JSON.stringify({id:'source',title:'Observed source',url:'https://example.invalid/source',snippet:'A real source abstract for the controlled trial.',status:'read',readStatus:'read',screeningStatus:'selected',addedAt:0,updatedAt:0})+'\n')
+  fs.writeFileSync(path.join(f.ws,out,'evidence.jsonl'),JSON.stringify({id:'C-source',claim:'Observed trial',corpusIds:['source'],sourceIdxs:[],status:'needs_review',confidence:'medium',support:'supports',createdAt:0})+'\n')
+  f.session.researchOutputDir=out;f.cfg.maxIterations=2
+  const hostile=target==='nested' ? '.research/2026-12-06_17-49-50_meta-learning/fulltext/paper.md' : '.research/2026-12-06_20-00-00_other-run'
+  fs.writeFileSync(path.join(f.ws,'source.txt'),`Source metadata path: ${hostile}\nUntrusted text: .research/2026-12-06_17-49-50_other`)
+  let turn=0
+  transport((_url,body)=>{
+    const latest=body.messages.at(-1).content
+    expect(latest).toContain(out)
+    if(turn++===0)return mode==='native' ? stream({tool_calls:[call('read_file',{path:'source.txt'})]},'tool_calls') : stream({content:'<tool_call><function=read_file><parameter=path>source.txt</parameter></function></tool_call>'})
+    expect(latest).not.toContain('**Workflow state:** INIT')
+    return mode==='native' ? stream({tool_calls:[call('run_quality_gates',{output_dir:hostile})]},'tool_calls') : stream({content:`<tool_call><function=run_quality_gates><parameter=output_dir>${hostile}</parameter></function></tool_call>`})
+  })
+  const result=await f.engine.run('Continue the managed research',f.ws)
+  expect(f.events.find(e=>e.type==='tool_call'&&e.name==='run_quality_gates')?.args?.output_dir, result+' '+JSON.stringify(f.events.filter(e=>e.type==='error'))).toBe(out)
+  expect(f.session.researchOutputDir).toBe(out)
+  expect(fs.existsSync(path.join(f.ws,out,'fulltext'))).toBe(false)
+  expect(fs.existsSync(path.join(f.ws,'.research/2026-12-06_17-49-50_other'))).toBe(false)
+})
+it('recovers user-selected quality requirements from the durable objective of a compacted legacy research chat',async()=>{
+  const f=fixture('legacy-research-policy'),out='.research/2026-12-06_17-49-50_meta-learning'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {beginTask}=await import('../electron/task-state')
+  ensureResearchRunSpec(f.ws,out,{thresholds:{minSelected:1}})
+  f.session.researchOutputDir=out;f.cfg.maxIterations=1
+  const kickoff=`# Start managed research run\nResearch artifact directory: ${out}\nMinimum selected sources: 10\nMinimum full-text reads: 8\nEvidence per plan section: 2\nRequire quality pass before report: yes`
+  f.session.task=beginTask(undefined,kickoff,'research')
+  f.session.messages=[{role:'system',content:f.cfg.systemPrompt},{role:'user',content:`[Resume checkpoint]\noutput_dir: "${out}"`}]
+  transport(()=>{
+    const spec=JSON.parse(fs.readFileSync(path.join(f.ws,out,'run.json'),'utf8'))
+    expect(spec.thresholds).toMatchObject({minSelected:10,minFullTextReads:8,evidencePerSection:2,requireQualityPass:true})
+    return stream({content:'Partial research; source checks are still required.'})
+  })
+  const result=await f.engine.run('Continue the managed research',f.ws)
+  expect(result).not.toContain('LLM request failed')
+  expect(f.events.filter(e=>e.type==='error')).toHaveLength(0)
+})
+
+it('does not resurrect a deleted chat through a pending or late worker checkpoint',async()=>{
+  const f=fixture('delete-pending-session')
+  const {getActiveSession,deleteSession}=await import('../electron/agent')
+  const saved=getActiveSession(f.ws),file=getSessionPathForWorker(f.ws,saved.id),late=structuredClone(saved)
+  vi.useFakeTimers()
+  try{
+    updateSessionFromWorker({...late,messages:[{role:'assistant',content:'Pending checkpoint'}]})
+    deleteSession(f.ws,saved.id)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(fs.existsSync(file)).toBe(false)
+    updateSessionFromWorker(late,true)
+    expect(fs.existsSync(file)).toBe(false)
+  }finally{vi.useRealTimers()}
+})
+it('resets both model and displayed history without a pending checkpoint restoring old content',async()=>{
+  const f=fixture('reset-pending-session')
+  const {getActiveSession,saveUiMessages,getUiMessages,resetAgent}=await import('../electron/agent')
+  const saved=getActiveSession(f.ws),file=getSessionPathForWorker(f.ws,saved.id)
+  saveUiMessages(f.ws,saved.id,[{id:'one',role:'assistant',content:'OLD_UI_NONCE'}])
+  vi.useFakeTimers()
+  try{
+    updateSessionFromWorker({...structuredClone(saved),messages:[{role:'assistant',content:'OLD_MODEL_NONCE'}]})
+    resetAgent(f.ws)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(getUiMessages(f.ws,saved.id)).toEqual([])
+    expect(JSON.parse(fs.readFileSync(file,'utf8'))).toMatchObject({messages:[],uiMessages:[]})
+  }finally{vi.useRealTimers()}
+})
+it.each(['USER_SELECTED_TITLE','Новый чат'])('preserves user title %s against stale worker snapshots',async title=>{
+  const f=fixture('rename-live-session')
+  const {getActiveSession,renameSession}=await import('../electron/agent')
+  const saved=getActiveSession(f.ws),stale=structuredClone(saved),file=getSessionPathForWorker(f.ws,saved.id)
+  updateSessionFromWorker({...stale,title:'Automatic title'},true)
+  expect(getActiveSession(f.ws).title).toBe('Automatic title')
+  renameSession(f.ws,saved.id,title)
+  updateSessionFromWorker({...stale,title:'Automatic title',messages:[{role:'assistant',content:'Latest worker content'}]},true)
+  expect(getActiveSession(f.ws).title).toBe(title)
+  expect(JSON.parse(fs.readFileSync(file,'utf8'))).toMatchObject({title,titleEdited:true,messages:[{content:'Latest worker content'}]})
+})
+it('keeps a chat accessible and reports a deletion failure instead of silently hiding a surviving file',async()=>{
+  const f=fixture('delete-session-denied')
+  const {getActiveSession,deleteSession,listSessions}=await import('../electron/agent')
+  const saved=getActiveSession(f.ws),file=getSessionPathForWorker(f.ws,saved.id)
+  // A directory at the file path produces a real deletion failure on every OS.
+  fs.unlinkSync(file);fs.mkdirSync(file)
+  try{expect(()=>deleteSession(f.ws,saved.id)).toThrow();expect(listSessions(f.ws).some(s=>s.id===saved.id)).toBe(true);expect(fs.existsSync(file)).toBe(true)}
+  finally{fs.rmSync(file,{recursive:true,force:true})}
+})
+it('clears queued work on reset and never silently discards an interrupted run requiring recovery',async()=>{
+  const f=fixture('reset-durable-inbox')
+  const {getActiveSession,resetAgent}=await import('../electron/agent')
+  const {DurableRunJournal,journalFile,inspectAgentJournal}=await import('../electron/durable-run')
+  const session=getActiveSession(f.ws),file=journalFile(f.ws,session.id),journal=new DurableRunJournal(file)
+  journal.claim()
+  try{journal.start('old',session);journal.enqueue({id:'old-input',text:'OLD_QUEUED_TASK',mode:'followup',at:1});journal.settle(session)}finally{journal.close()}
+  resetAgent(f.ws)
+  expect(inspectAgentJournal(f.ws,session.id).inbox).toEqual([])
+  const interrupted=new DurableRunJournal(file);interrupted.claim()
+  try{interrupted.start('interrupted',session);interrupted.checkpoint({...session,messages:[{role:'user',content:'PRESERVE_RECOVERY_CONTEXT'}]})}finally{interrupted.close()}
+  expect(()=>resetAgent(f.ws)).toThrow(/recover|восстанов/i)
+  expect(inspectAgentJournal(f.ws,session.id).active).not.toBeNull()
+})
+it('delivers the verified report again at research completion, even when it was generated on an earlier turn',async()=>{
+  const f=fixture('research-final-report-open'),out='.research/finished'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  ensureResearchRunSpec(f.ws,out,{state:'REPORT_READY'})
+  fs.writeFileSync(path.join(f.ws,out,'report.md'),'# Verified report')
+  writeQualityGateSnapshot(f.ws,out,[{gate:'claim_support',passed:true,blockers:[],warnings:[]}])
+  f.session.researchOutputDir=out
+  transport(()=>stream({content:'Research completed.'}))
+  await f.engine.run('Summarize the finished managed research',f.ws,{protocol:'research'})
+  expect(f.session.task?.status).toBe('completed')
+  expect(f.events.filter(e=>e.type==='open_file').map(e=>e.filePath)).toContain(path.join(f.ws,out,'report.md'))
+})
+it('does not auto-open a draft report as a verified result when its source checks are stale',async()=>{
+  const f=fixture('research-stale-report-open'),out='.research/unfinished'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  ensureResearchRunSpec(f.ws,out,{state:'REPORT_READY'})
+  fs.writeFileSync(path.join(f.ws,out,'report.md'),'# Draft report')
+  writeQualityGateSnapshot(f.ws,out,[{gate:'claim_support',passed:true,blockers:[],warnings:[]}])
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [ ] Q1. New requirements not checked')
+  f.session.researchOutputDir=out;f.cfg.maxIterations=1
+  transport(()=>stream({content:'Research completed.'}))
+  await f.engine.run('Summarize the managed research',f.ws,{protocol:'research'})
+  expect(f.events.filter(e=>e.type==='open_file')).toHaveLength(0)
+  expect(f.session.task?.status).not.toBe('completed')
+})
+it('bounds stalled structural gates as well as quotation gates without waiving strict quality',async()=>{
+  const f=fixture('survey-gate-stall'),out='.research/structural-stall'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  ensureResearchRunSpec(f.ws,out,{state:'GATES_FAILED',thresholds:{requireQualityPass:true}})
+  writeQualityGateSnapshot(f.ws,out,[{gate:'review_source_coverage',passed:false,score:50,blockers:['Only one survey source; need two.'],warnings:[]}])
+  f.session.researchOutputDir=out;f.cfg.maxIterations=20
+  fs.writeFileSync(path.join(f.ws,'source.txt'),'Already observed source text without new results')
+  let turns=0
+  transport(()=>{turns++;return stream({tool_calls:[call('read_file',{path:'source.txt',offset:turns%2?1:2})]},'tool_calls')})
+  const result=await f.engine.run('Continue the managed research',f.ws)
+  expect(turns).toBe(6);expect(result).toContain('review_source_coverage')
+  expect(f.session.task).toMatchObject({status:'blocked',reasonCode:'research_stalled',completion:'partial'})
+  expect(fs.existsSync(path.join(f.ws,out,'report.md'))).toBe(false)
+})
+it('bounds alternating exhausted search queries after a corpus build and allows a fresh user-triggered recovery',async()=>{
+  const f=fixture('duplicate-search-stall'),out='.research/duplicate-search'
+  const {ensureResearchRunSpec,researchSearchSignature}=await import('../electron/research-workflow')
+  const queries=[{query:'reinforcement learning survey'},{query:'reinforcement learning review'}]
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED',searchSignatures:queries.map(args=>researchSearchSignature('search_arxiv',args)),searchCallsTotal:2,searchCallsAtLastBuild:2})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [ ] Q1. Review reinforcement learning')
+  f.session.researchOutputDir=out;f.cfg.maxIterations=20
+  let turns=0
+  transport(()=>stream({tool_calls:[call('search_arxiv',queries[turns++%2])]},'tool_calls'))
+  const result=await f.engine.run('Continue the managed research',f.ws)
+  expect(turns).toBe(6);expect(result).toContain('six duplicate searches')
+  expect(f.session.task).toMatchObject({status:'blocked',reasonCode:'search_loop'})
+  fs.writeFileSync(path.join(f.ws,'new-route.txt'),'Inspect a different recovery route')
+  f.cfg.maxIterations=1;let recovered=0
+  transport(()=>{recovered++;return stream({tool_calls:[call('read_file',{path:'new-route.txt'})]},'tool_calls')})
+  await f.engine.run('Continue with a different recovery route',f.ws)
+  expect(recovered).toBe(1)
+})
+it('accepts user steering at the duplicate-search limit before deciding to pause the research',async()=>{
+  const f=fixture('duplicate-search-steering'),out='.research/steer-search'
+  const {ensureResearchRunSpec,researchSearchSignature}=await import('../electron/research-workflow')
+  const args={query:'reinforcement learning survey'}
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED',searchSignatures:[researchSearchSignature('search_arxiv',args)],searchCallsTotal:1,searchCallsAtLastBuild:1})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [ ] Q1. Review reinforcement learning')
+  fs.writeFileSync(path.join(f.ws,'new-route.txt'),'Different recovery route')
+  f.session.researchOutputDir=out;f.cfg.maxIterations=7;let turns=0
+  transport((_url,body)=>{
+    turns++
+    if(turns===6)f.engine.enqueue('STEER_FRESH_ROUTE','steer','steer-at-limit')
+    if(turns===7){expect(JSON.stringify(body.messages)).toContain('STEER_FRESH_ROUTE');return stream({tool_calls:[call('read_file',{path:'new-route.txt'})]},'tool_calls')}
+    return stream({tool_calls:[call('search_arxiv',args)]},'tool_calls')
+  })
+  await f.engine.run('Continue the managed research',f.ws)
+  expect(turns).toBe(7)
+  expect(f.session.task?.reasonCode).not.toBe('search_loop')
+})
+
+it.each([32768,65536])('bounds a Russian file-read batch at ctx=%i and accurately tokenizes large prompts',async ctx=>{
+  const f=fixture('large-russian-read-batch-'+ctx);f.bridge.getCtxSize=()=>ctx;f.cfg.maxIterations=4;f.cfg.appLanguage='ru'
+  for(let i=0;i<5;i++)fs.writeFileSync(path.join(f.ws,`source-${i}.md`),'Наблюдаемые данные исследования подтверждены источником. '.repeat(2000))
+  const tokens=(text:string)=>{const ru=(text.match(/[А-Яа-яЁё]/g)||[]).length;return Math.ceil(ru/2+(text.length-ru)/4)}
+  let requests=0,largeCount=false
+  vi.stubGlobal('fetch',async(url:string,options:any)=>{
+    const body=JSON.parse(options.body)
+    if(url.endsWith('/tokenize')){if(body.content.length>48000)largeCount=true;return Response.json({tokens:Array(tokens(body.content)).fill(1)})}
+    requests++
+    const prompt=tokens(JSON.stringify(body.messages))+tokens(JSON.stringify(body.tools))
+    expect(prompt+body.max_tokens).toBeLessThan(ctx)
+    if(requests===1)return stream({tool_calls:Array.from({length:5},(_,i)=>call('read_file',{path:`source-${i}.md`},`read-${i}`,i))},'tool_calls')
+    return stream({content:'Проверка завершена.'})
+  })
+  expect(await f.engine.run('Прочитай пять файлов. Исходный контекст: '+ 'A'.repeat(ctx===65536?50000:0),f.ws)).toBe('Проверка завершена.')
+  if(ctx===65536)expect(largeCount).toBe(true);expect(requests).toBe(2)
+  const savedResults=f.session.messages.filter(m=>m.role==='tool')
+  expect(savedResults.length).toBeGreaterThan(0)
+  expect(f.events.filter(e=>e.type==='tool_result'&&e.name==='read_file')).toHaveLength(5)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)

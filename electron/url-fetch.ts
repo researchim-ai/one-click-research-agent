@@ -67,7 +67,10 @@ const url = process.argv[1]
     }
     let html = await res.text()
     // Cap so JSON.stringify stays under the parent's maxBuffer; full articles fit comfortably.
-    if (html.length > 8000000) html = html.slice(0, 8000000)
+    if (html.length > 8000000) {
+      process.stdout.write(JSON.stringify({ error: 'HTML exceeds the 8 MB extraction limit; use a downloadable document instead of treating a truncated page as full text.', finalUrl, contentType }))
+      return
+    }
     process.stdout.write(JSON.stringify({ finalUrl, contentType, html }))
   } catch (e) {
     process.stdout.write(JSON.stringify({ error: String(e && e.message || e) }))
@@ -76,9 +79,22 @@ const url = process.argv[1]
 `
 
 // Parse fetched HTML into a readable page in-process using the bundled Readability/jsdom/turndown.
-function htmlToPage(html: string, finalUrl: string, contentType: string, format: 'markdown' | 'text' | 'html', originalUrl: string): FetchedPage {
+export function htmlToPage(html: string, finalUrl: string, contentType: string, format: 'markdown' | 'text' | 'html', originalUrl: string): FetchedPage {
   const dom = new JSDOM(html, { url: finalUrl })
   const doc = dom.window.document
+  if (format !== 'html') for (const math of doc.querySelectorAll('math')) {
+    const tex = math.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim()
+    const presentation = math.cloneNode(true)
+    for (const annotation of presentation.querySelectorAll('annotation, annotation-xml')) annotation.remove()
+    // MathML includes both rendered numbers and a TeX annotation. Turndown otherwise
+    // concatenates them ("64" becomes "6464", "2.1×" becomes "2.1×2.1\\times").
+    if (presentation.querySelector('msup, msub, msubsup, mfrac, msqrt, mroot, mover, munder, munderover, mtable')) {
+      // Flattening a fraction or exponent changes its meaning (a/b -> ab, x² -> x2).
+      // Keep exactly one lossless TeX representation, or the MathML if none exists.
+      const code = doc.createElement('code'); code.textContent = tex || presentation.outerHTML
+      math.replaceWith(code)
+    } else math.replaceWith(doc.createTextNode(String(presentation.textContent || '').replace(/\s+/g,' ').trim()))
+  }
   const readable = isProbablyReaderable(doc)
   let article: any = null
   try { article = new Readability(doc).parse() } catch {}

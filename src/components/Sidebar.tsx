@@ -42,9 +42,12 @@ interface Props {
   onFileClick: (filePath: string) => void
   serverOnline: boolean
   onReset: () => void
+  initialSection?: 'files' | 'changes'
+  onCollapse?: () => void
+  onProjectSettings?: () => void
   onOpenTerminalAt?: (dir: string) => void
   onAttachToChat?: (filePath: string) => void
-  onOpenDiff?: (filePath: string) => void
+  onOpenDiff?: (filePath: string, previousPath?: string) => void
   expandToPath?: string | null
   activeFilePath?: string | null
   appLanguage?: 'ru' | 'en'
@@ -321,7 +324,7 @@ function TreeNode({
   )
 }
 
-export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onFileClick, serverOnline, onReset, onOpenTerminalAt, onAttachToChat, onOpenDiff, expandToPath, activeFilePath, appLanguage = 'ru' }: Props) {
+export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onFileClick, serverOnline, onReset, initialSection = 'files', onCollapse, onProjectSettings, onOpenTerminalAt, onAttachToChat, onOpenDiff, expandToPath, activeFilePath, appLanguage = 'ru' }: Props) {
   const L = appLanguage === 'ru'
   const [tree, setTree] = useState<FileTreeEntry[]>([])
   const [loading, setLoading] = useState(false)
@@ -332,12 +335,18 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
   const [ctxCreateAt, setCtxCreateAt] = useState<{ dirPath: string; type: 'file' | 'dir' } | null>(null)
   const [gitStatus, setGitStatus] = useState<import('../../electron/git').GitStatus | null>(null)
   const [gitNumstat, setGitNumstat] = useState<import('../../electron/git').GitNumstatEntry[]>([])
-  const [sourceControlOpen, setSourceControlOpen] = useState(true)
+  const [section, setSection] = useState<'files' | 'changes'>(initialSection)
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set())
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set())
   const [focusedPath, setFocusedPath] = useState<string | null>(null)
   const [selectionAnchorPath, setSelectionAnchorPath] = useState<string | null>(null)
   const treeContainerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => { setSection(initialSection) }, [initialSection])
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
+  const treeRequest = useRef(0), gitRequest = useRef(0)
+  useEffect(() => { setTree([]); setGitStatus(null); setGitNumstat([]); setSelectedPaths(new Set()); setExpandedPaths(new Set()); setFocusedPath(null); setSection(initialSection) }, [workspace])
 
   const visibleEntries = useMemo(() => flattenVisibleEntries(tree, expandedPaths), [tree, expandedPaths])
   const entryByPath = useMemo(() => new Map(visibleEntries.map((entry) => [entry.path, entry])), [visibleEntries])
@@ -355,14 +364,15 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
 
   const loadTree = useCallback(async () => {
     if (!workspace) { setTree([]); return }
+    const request = ++treeRequest.current
     setLoading(true)
     try {
       const files = await window.api.listFiles(workspace)
-      setTree(files)
+      if (workspaceRef.current === workspace && request === treeRequest.current) setTree(files)
     } catch {
-      setTree([])
+      if (workspaceRef.current === workspace && request === treeRequest.current) setTree([])
     }
-    setLoading(false)
+    if (workspaceRef.current === workspace && request === treeRequest.current) setLoading(false)
   }, [workspace])
 
   useEffect(() => { loadTree() }, [loadTree])
@@ -402,14 +412,17 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
 
   const loadGitStatus = useCallback(async () => {
     if (!workspace || !window.api?.getGitStatus) return
+    const request = ++gitRequest.current
     try {
       const [status, numstat] = await Promise.all([
         window.api.getGitStatus(workspace),
         window.api.getGitNumstat?.(workspace) ?? Promise.resolve([]),
       ])
+      if (workspaceRef.current !== workspace || request !== gitRequest.current) return
       setGitStatus(status)
       setGitNumstat(Array.isArray(numstat) ? numstat : [])
     } catch {
+      if (workspaceRef.current !== workspace || request !== gitRequest.current) return
       setGitStatus(null)
       setGitNumstat([])
     }
@@ -877,15 +890,21 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
         </div>
       </div>
 
+      <nav aria-label={L ? 'Содержимое проекта' : 'Project contents'} className="flex shrink-0 gap-1 border-b border-zinc-800 px-2 py-2 text-xs">
+        <button type="button" aria-pressed={section === 'files'} onClick={() => setSection('files')} className={`flex-1 rounded px-2 py-1.5 ${section === 'files' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900'}`}>{L ? 'Файлы' : 'Files'}</button>
+        <button type="button" aria-pressed={section === 'changes'} onClick={() => setSection('changes')} className={`flex-1 rounded px-2 py-1.5 ${section === 'changes' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900'}`}>{L ? 'Изменения' : 'Changes'}{gitStatus?.isRepo && gitStatus.files.length > 0 ? ` · ${gitStatus.files.length}` : ''}</button>
+        {onCollapse && <button type="button" onClick={onCollapse} aria-label={L ? 'Свернуть файлы' : 'Collapse files'} className="rounded px-2 text-zinc-500 hover:bg-zinc-800">‹</button>}
+      </nav>
       {/* File tree */}
       <div
+        hidden={section !== 'files'}
         ref={treeContainerRef}
         tabIndex={0}
         role="tree"
         aria-label={L ? 'Файлы проекта' : 'Project files'}
         onKeyDown={handleTreeKeyDown}
         onClick={() => treeContainerRef.current?.focus()}
-        className="flex-1 overflow-y-auto py-1 outline-none focus-visible:ring-1 focus-visible:ring-blue-500/40"
+        className={`${section === 'files' ? 'flex-1' : 'hidden'} overflow-y-auto py-1 outline-none focus-visible:ring-1 focus-visible:ring-blue-500/40`}
       >
         {!workspace && (
           <div className="px-4 py-8 text-center">
@@ -932,24 +951,13 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
         ))}
       </div>
 
-      {/* Source Control */}
-      {workspace && (
-        <div className="border-t border-zinc-800/60 shrink-0">
-          <button
-            onClick={() => setSourceControlOpen((o) => !o)}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[11px] text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200 transition-colors"
-          >
-            <span className="text-zinc-500">{sourceControlOpen ? '▼' : '▶'}</span>
-            <span className="font-medium">{L ? 'Контроль версий' : 'Source Control'}</span>
-            {gitStatus?.isRepo && gitStatus.files.length > 0 && (
-              <span className="ml-auto text-zinc-500 tabular-nums">{gitStatus.files.length}</span>
-            )}
-          </button>
-          {sourceControlOpen && (
-            <div className="px-2 pb-2 max-h-40 overflow-y-auto">
+      {/* Changes belong to this workspace, not necessarily to the agent. */}
+      {section === 'changes' && (
+        <section aria-label={L ? 'Изменения проекта' : 'Project changes'} className="flex-1 overflow-y-auto px-3 py-3">
+          <p className="mb-3 text-xs leading-relaxed text-zinc-500">{L ? 'Все несохранённые в коммите изменения проекта. Нажмите ⇔ для сравнения с последним коммитом.' : 'All uncommitted project changes. Use ⇔ to compare with the latest commit.'}</p>
               {!gitStatus && <div className="text-[10px] text-zinc-600 py-1">{L ? 'Проверка git…' : 'Checking git…'}</div>}
               {gitStatus && !gitStatus.isRepo && (
-                <div className="text-[10px] text-zinc-600 py-1">{L ? 'Не репозиторий git' : 'Not a git repository'}</div>
+                <div className="text-[10px] text-zinc-600 py-1">{L ? 'В этой папке нет Git. Файлы доступны во вкладке «Файлы»; история изменений появится после инициализации репозитория.' : 'This folder has no Git repository. Files remain available in Files; change history needs a repository.'}</div>
               )}
               {gitStatus?.isRepo && (
                 <>
@@ -963,11 +971,11 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
                   )}
                   {gitStatus.files.length > 0 && (
                     <div className="space-y-0.5">
-                      {gitStatus.files.slice(0, 50).map((f) => {
+                      {gitStatus.files.map((f) => {
                         const badge = gitStatusLabel(f.status)
                         const stats = numstatByPath.get(f.path)
                         const sep = workspace.includes('\\') ? '\\' : '/'
-                        const fullPath = (workspace + sep + f.path).replace(/[/\\]+/g, sep)
+                        const fullPath = workspace.replace(/[/\\]+$/, '') + sep + f.path.replace(/[/\\]/g, sep)
                         return (
                           <div
                             key={f.path}
@@ -994,9 +1002,9 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
                             {onOpenDiff && (
                               <button
                                 type="button"
-                                className="shrink-0 opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-zinc-700 text-zinc-400 hover:text-blue-400 cursor-pointer"
+                                className="shrink-0 px-1.5 py-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-blue-400 cursor-pointer"
                                 title={L ? 'Показать diff' : 'Show diff'}
-                                onClick={(e) => { e.stopPropagation(); onOpenDiff(fullPath) }}
+                                onClick={(e) => { e.stopPropagation(); onOpenDiff(fullPath, f.previousPath) }}
                               >
                                 ⇔
                               </button>
@@ -1004,18 +1012,15 @@ export const Sidebar = memo(function Sidebar({ workspace, onWorkspaceChange, onF
                           </div>
                         )
                       })}
-                      {gitStatus.files.length > 50 && (
-                        <div className="text-[10px] text-zinc-600 py-0.5">+{gitStatus.files.length - 50} {L ? 'ещё' : 'more'}</div>
-                      )}
+
                     </div>
                   )}
                 </>
               )}
-            </div>
-          )}
-        </div>
+        </section>
       )}
 
+      {workspace && onProjectSettings && <button type="button" onClick={onProjectSettings} className="shrink-0 border-t border-zinc-800 px-3 py-3 text-left text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200">{L ? 'Правила и проверки проекта' : 'Project rules and checks'} <span aria-hidden>↗</span></button>}
       {/* Status */}
       <div className="px-3 py-1.5 border-t border-zinc-800/60 flex items-center gap-2">
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${serverOnline ? 'bg-emerald-500' : 'bg-red-500'}`} />

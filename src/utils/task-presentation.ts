@@ -17,8 +17,9 @@ export function taskCheckLabel(result: TaskCheckResult, language: 'ru' | 'en'): 
       case 'json_valid': return 'Корректный JSON' + path
       case 'text_contains': return 'Нужный текст найден в файле' + path
       case 'sha256': return 'Контрольная сумма SHA-256 совпадает' + path
-      case 'tool_succeeded': return 'Успех инструмента и ожидаемый результат подтверждены'
+      case 'tool_succeeded': return result.refreshedFrom ? 'Подтверждено последним запуском той же команды' : 'Успех инструмента и ожидаемый результат подтверждены'
       case 'response_contains': return 'Финальный ответ содержит обязательный текст'
+      case 'experiment_concluded': return 'Эксперимент завершён с указанным исходом: ' + result.check.experiment_id
     }
   }
   const detail = result.detail
@@ -37,12 +38,15 @@ export function taskCheckLabel(result: TaskCheckResult, language: 'ru' | 'en'): 
     case 'sha256': return 'Контрольная сумма не подтверждена' + path
     case 'tool_succeeded': return 'Успех инструмента или ожидаемый результат не подтверждён'
     case 'response_contains': return 'В финальном ответе отсутствует обязательный текст'
+    case 'experiment_concluded': return 'Эксперимент ещё не завершён с указанным исходом: ' + result.check.experiment_id
   }
 }
 export function taskReasonLabel(task: AgentTask, language: 'ru' | 'en'): string {
   if (language === 'en') return task.reason
   switch (task.reasonCode) {
-    case 'criteria_incomplete': return 'Остались незавершённые шаги или неподтверждённые критерии. Подробности — в плане и проверках ниже.'
+    case 'criteria_incomplete': return 'Остались незавершённые шаги, эксперименты или неподтверждённые критерии. Подробности — в плане и проверках ниже.'
+    case 'search_loop': return 'Исследование приостановлено: повторные поиски не дают новых результатов. Материалы сохранены; нужен другой запрос или источник.'
+    case 'research_stalled': return 'Исследование приостановлено: проверки остаются невыполненными без нового прогресса. Материалы сохранены; нужен другой способ устранить блокер.'
     case 'research_incomplete': return 'Исследование не завершено: отчёт или актуальные проверки качества ещё не готовы.'
     case 'plan_review': return 'Проверьте и утвердите план исследования.'
     case 'runtime_error': return 'Выполнение остановлено из-за ошибки. Подробности доступны в ходе выполнения.'

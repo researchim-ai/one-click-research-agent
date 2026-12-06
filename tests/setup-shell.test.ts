@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createElement, act } from "react";
 import { createRoot } from "react-dom/client";
-const state = vi.hoisted(() => ({ online: false, collapsed: false }));
+const state = vi.hoisted(() => ({ online: false, collapsed: false, busy: false, fileOpen: false, cancels: 0, task: null as any, autoOpenFile: null as any, openedPaths: [] as string[], filePath: '/kept/project/file.ts' }));
 vi.mock("../src/hooks/useAgent", () => {
   const noop = vi.fn(),
     snapshot = {
@@ -37,6 +37,9 @@ vi.mock("../src/hooks/useAgent", () => {
   return {
     useAgent: () => ({
       ...snapshot,
+      busy: state.busy,
+      autoOpenFile: state.autoOpenFile,
+      cancel: () => { state.cancels++ },
       status: {
         serverRunning: state.online,
         serverHealth: { status: state.online ? "ok" : "offline" },
@@ -46,10 +49,10 @@ vi.mock("../src/hooks/useAgent", () => {
 });
 vi.mock("../src/hooks/useEditor", () => ({
   useEditor: () => ({
-    openFiles: [],
-    activeFile: null,
-    activeFilePath: null,
-    openFile: vi.fn(),
+    openFiles: state.fileOpen ? [{path:'/kept/project/file.ts',name:'file.ts',content:'ORIGINAL',language:'typescript',kind:'text',lines:1,size:8}] : [],
+    activeFile: state.fileOpen ? {path:state.filePath,name:state.filePath.split('/').pop(),content:'REPORT_VIEW_NONCE',language:state.filePath.endsWith('.md')?'markdown':'typescript',kind:'text',lines:1,size:8} : null,
+    activeFilePath: state.fileOpen ? '/kept/project/file.ts' : null,
+    openFile: vi.fn((file:string)=>{state.openedPaths.push(file);state.filePath=file;state.fileOpen=true}),
     closeFile: vi.fn(),
     closeAll: vi.fn(),
     closeOthers: vi.fn(),
@@ -66,7 +69,7 @@ vi.mock("../src/hooks/useResizable", () => ({
   }),
 }));
 vi.mock("../src/hooks/useAgentTask", () => ({
-  useAgentTask: () => ({ task: null, error: null }),
+  useAgentTask: () => ({ task: state.task, error: null }),
 }));
 vi.mock("../src/hooks/useRunActivity", () => ({
   useRunActivity: () => ({
@@ -102,17 +105,18 @@ vi.mock("../src/components/StatusBar", () => ({
 vi.mock("../src/components/TitleBar", () => ({
   TitleBar: (p: any) => createElement("header", null, p.children),
 }));
-vi.mock("../src/components/CodeEditor", () => ({ CodeEditor: () => null }));
+vi.mock("../src/components/CodeEditor", () => ({ CodeEditor: () => createElement('textarea', { 'aria-label':'test-editor-draft', defaultValue:'ORIGINAL' }) }));
 vi.mock("../src/components/Terminal", () => ({ Terminal: () => null }));
-vi.mock("../src/components/Chat", () => ({ Chat: () => null }));
+vi.mock("../src/components/Chat", () => ({ Chat: (p: any) => createElement('div', { 'data-testid':'chat-body' }, createElement('textarea', { 'aria-label':'test-chat-draft', defaultValue:'', 'data-busy':String(p.busy) }), p.resultSummary) }));
 vi.mock("../src/components/SettingsPanel", () => ({
   SettingsPanel: () => null,
 }));
 vi.mock("../src/components/MarkdownViewer", () => ({
-  MarkdownViewer: () => null,
+  MarkdownViewer: (p:any) => createElement('article',{'data-testid':'report-preview'},p.file.content),
 }));
 vi.mock("../src/components/MediaViewer", () => ({ MediaViewer: () => null }));
-vi.mock("../src/components/TaskStrip", () => ({ TaskStrip: () => null }));
+vi.mock("../src/components/TaskStrip", () => ({ TaskStrip: (p: any) => createElement('div', null, createElement('button', { 'data-testid': 'task-details', onClick: p.onDetails }, 'Task details'), createElement('button', { 'data-testid': 'task-result', onClick: p.onResult }, 'Result')) }));
+vi.mock('../src/components/TaskResults', () => ({ TaskResults: () => createElement('section', { 'data-testid':'task-results' }, 'Результаты и проверка') }));
 vi.mock("../src/components/TaskDashboard", () => ({
   TaskDashboard: () => null,
 }));
@@ -140,6 +144,7 @@ vi.mock("../src/components/EditorTabs", () => ({ EditorTabs: () => null }));
 vi.mock("../src/components/DiffViewer", () => ({ DiffViewer: () => null }));
 import { App } from "../src/App";
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
+beforeEach(() => { localStorage.removeItem('oca.workspace-layout'); state.busy=false; state.fileOpen=false; state.cancels=0; state.task=null; state.autoOpenFile=null; state.openedPaths=[]; state.filePath='/kept/project/file.ts' })
 const flush = async (fn: () => unknown) => {
   await act(async () => {
     fn();
@@ -161,6 +166,7 @@ afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
   delete (window as any).api;
+  localStorage.removeItem('oca.workspace-layout');
 });
 it.each([false, true])(
   "isolates setup from the file rail, divider and offline status when collapsed=%s",
@@ -176,17 +182,9 @@ it.each([false, true])(
     state.online = true;
     await flush(() => root.render(createElement(App)));
     expect(container.querySelector("[data-testid=setup]")).toBeNull();
-    if (collapsed)
-      expect(
-        container.querySelector('[title="Развернуть панель"]'),
-      ).not.toBeNull();
-    else
-      expect(
-        container
-          .querySelector("[data-testid=files]")
-          ?.getAttribute("data-workspace"),
-      ).toBe("/kept/project");
-    expect(container.querySelector(".resize-handle")).not.toBeNull();
+    expect(container.querySelector('[aria-label="Проекты и задачи"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid=files]')).toBeNull()
+    expect(container.querySelector('.resize-handle')).toBeNull()
     expect(container.querySelector("[data-testid=statusbar]")).not.toBeNull();
     state.online = false;
     await flush(() => root.render(createElement(App)));
@@ -204,9 +202,90 @@ it("restores the same workspace after the user explicitly opens it without start
     ).click(),
   );
   expect(container.querySelector("[data-testid=setup]")).toBeNull();
-  expect(
-    container
-      .querySelector("[data-testid=files]")
-      ?.getAttribute("data-workspace"),
-  ).toBe("/kept/project");
+  expect(container.querySelector<HTMLSelectElement>('[aria-label="Текущий проект"]')?.value).toBe('/kept/project')
+  expect(container.querySelector('[data-testid=files]')).toBeNull()
+  await flush(() => [...container.querySelectorAll('button')].find(button => button.textContent?.includes('Файлы проекта'))!.click())
+  expect(container.querySelector('[data-testid=files]')?.getAttribute('data-workspace')).toBe('/kept/project')
+
 });
+
+it('opens task details explicitly and can return to the full conversation', async () => {
+  state.online = true; state.collapsed = false
+  await mount()
+  expect(container.querySelector('[aria-label="Результат задачи"]')?.getAttribute('aria-hidden') === 'true').toBe(true)
+  await flush(() => container.querySelector<HTMLButtonElement>('[data-testid="task-details"]')!.click())
+  expect(container.querySelector('[aria-label="Результат задачи"]')?.getAttribute('aria-hidden') === 'true').toBe(false)
+  await flush(() => container.querySelector<HTMLButtonElement>('[aria-label="Скрыть рабочую область"]')!.click())
+  expect(container.querySelector('[aria-label="Результат задачи"]')?.getAttribute('aria-hidden') === 'true').toBe(true)
+  await flush(() => container.querySelector<HTMLButtonElement>('[data-testid="task-details"]')!.click())
+  expect(container.querySelector('[aria-label="Результат задачи"]')?.getAttribute('aria-hidden') === 'true').toBe(false)
+})
+
+it('switches editor-first and agent-first without remounting drafts, stopping work or changing the task', async () => {
+  state.online=true; state.collapsed=false; state.busy=true; state.fileOpen=true
+  localStorage.setItem('oca.workspace-layout','editor')
+  await mount()
+  const chat=container.querySelector<HTMLTextAreaElement>('[aria-label="test-chat-draft"]')!
+  const editor=container.querySelector<HTMLTextAreaElement>('[aria-label="test-editor-draft"]')!
+  chat.value='MESSAGE DRAFT'; editor.value='UNSAVED CODE'
+  expect(container.querySelector('[data-testid=files]')).not.toBeNull()
+  await flush(()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='Агент')!.click())
+  expect(container.querySelector('[data-testid=files]')).toBeNull()
+  expect(container.querySelector('[aria-label="test-chat-draft"]')).toBe(chat)
+  expect(container.querySelector('[aria-label="test-editor-draft"]')).toBe(editor)
+  expect(editor.value).toBe('UNSAVED CODE'); expect(chat.value).toBe('MESSAGE DRAFT')
+  expect(chat.dataset.busy).toBe('true'); expect(state.cancels).toBe(0)
+  expect(localStorage.getItem('oca.workspace-layout')).toBe('agent')
+  await flush(()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='Редактор')!.click())
+  expect(container.querySelector('[data-testid=files]')).not.toBeNull()
+  expect(container.querySelector('[aria-label="test-chat-draft"]')).toBe(chat)
+  expect(container.querySelector('[aria-label="test-editor-draft"]')).toBe(editor)
+  expect(localStorage.getItem('oca.workspace-layout')).toBe('editor')
+  await act(async()=>root.unmount());container.remove()
+  await mount()
+  expect(container.querySelector('[data-layout="editor"]')).not.toBeNull()
+})
+
+it('falls back to agent view for an invalid preference and can switch if preference storage is unavailable', async () => {
+  state.online=true;state.collapsed=false
+  localStorage.setItem('oca.workspace-layout','invalid')
+  await mount()
+  expect(container.querySelector('[data-layout="agent"]')).not.toBeNull()
+  const save=vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw Error('Storage unavailable')})
+  try { await flush(()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='Редактор')!.click()) }
+  finally { save.mockRestore() }
+  expect(container.querySelector('[data-layout="editor"]')).not.toBeNull()
+})
+
+// The result card belongs to the explicit work area, never to the message list.
+it.each([false,true])('keeps task results out of the conversation when busy=%s', async busy => {
+  state.online=true;state.collapsed=false;state.busy=busy;state.fileOpen=false
+  state.task={id:'task',title:'Проверить проект',objective:'Проверить проект',protocol:'general',status:'running',phase:'executing',steps:[],criteria:[],checks:[],projectGates:[]}
+  localStorage.setItem('oca.workspace-layout','agent')
+  await mount()
+  expect(container.querySelector('[data-testid="task-results"]')).toBeNull()
+  await flush(()=>container.querySelector<HTMLButtonElement>('[data-testid="task-details"]')!.click())
+  await flush(()=>Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Рабочая область"] button')).find(button=>button.textContent==='Результат')!.click())
+  const card=container.querySelector('[data-testid="task-results"]')
+  expect(card).not.toBeNull()
+  expect(card!.closest('[aria-label="Результат задачи"]')).not.toBeNull()
+  expect(container.querySelector('[data-testid="chat-body"]')!.textContent).not.toContain('Результаты и проверка')
+  await flush(()=>container.querySelector<HTMLButtonElement>('[aria-label="Скрыть рабочую область"]')!.click())
+  expect(container.querySelector('[data-testid="task-results"]')).toBeNull()
+})
+it.each([['agent','hidden'],['editor','hidden'],['agent','overview'],['editor','overview']])('reveals the generated report in %s view from %s state',async(layout,panel)=>{
+  state.online=true;state.collapsed=false;localStorage.setItem('oca.workspace-layout',layout)
+  await mount()
+  await flush(()=>container.querySelector<HTMLButtonElement>('[data-testid="task-details"]')!.click())
+  if(panel==='hidden')await flush(()=>container.querySelector<HTMLButtonElement>('[aria-label="Скрыть рабочую область"]')!.click())
+  await flush(()=>{state.autoOpenFile={path:'/kept/project/.research/run/report.md',workspace:'/kept/project',sessionId:'s',token:1};root.render(createElement(App))})
+  await flush(()=>root.render(createElement(App)))
+  expect(state.openedPaths).toContain('/kept/project/.research/run/report.md')
+  expect(container.querySelector('[aria-label="Результат задачи"]')?.getAttribute('aria-hidden')).not.toBe('true')
+  expect(container.querySelector('[data-testid="report-preview"]')?.textContent).toBe('REPORT_VIEW_NONCE')
+})
+it('does not open a late report event in a different visible conversation',async()=>{
+  state.online=true;state.collapsed=false;await mount()
+  await flush(()=>{state.autoOpenFile={path:'/other/.research/run/report.md',workspace:'/other',sessionId:'other-session',token:2};root.render(createElement(App))})
+  expect(state.openedPaths).toEqual([])
+})

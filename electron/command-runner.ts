@@ -1,14 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, execFile } from 'node:child_process'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 
 export class CommandCleanupError extends Error {}
 export interface CommandProcessEvent { pid: number; state: 'started' | 'stopped' }
-interface CommandRuntime { signal: AbortSignal; onProcess?: (event: CommandProcessEvent) => void }
+export interface CommandProgress { pid?: number; elapsedMs: number; stdout: string; stderr: string }
+interface CommandRuntime { signal: AbortSignal; onProcess?: (event: CommandProcessEvent) => void; onProgress?: (progress: CommandProgress) => void; onOutput?: (stream: 'stdout' | 'stderr', chunk: Buffer) => void }
 const runtime = new AsyncLocalStorage<CommandRuntime>()
 export const withCommandRuntime = <T>(value: CommandRuntime, action: () => T): T => runtime.run(value, action)
-export interface CommandOptions { cwd: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs?: number; maxBytes?: number }
-export interface CommandResult { code: number; stdout: string; stderr: string; canceled: boolean; timedOut: boolean; outputLimited: boolean }
+export interface CommandOptions { cwd: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs?: number; maxBytes?: number; progressIntervalMs?: number }
+export interface CommandResult { code: number; stdout: string; stderr: string; canceled: boolean; timedOut: boolean; outputLimited: boolean; backgroundTerminated?: boolean }
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function groupAlive(pid: number): boolean { try { process.kill(-pid, 0); return true } catch (error: any) { if (error.code === 'ESRCH') return false; throw error } }
 
@@ -47,6 +49,8 @@ export async function runShellCommand(command: string, options: CommandOptions):
     ? spawn(command, { shell: process.env.ComSpec || 'cmd.exe', cwd: options.cwd, env: options.env, windowsHide: true, stdio: ['ignore','pipe','pipe'] })
     : spawn('/bin/sh', ['-c', command], { cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore','pipe','pipe'] })
   const stdout: Buffer[] = [], stderr: Buffer[] = []
+  const started = Date.now(), outDecoder = new StringDecoder('utf8'), errDecoder = new StringDecoder('utf8')
+  let outTail = '', errTail = '', backgroundTerminated = false, observerFailed: Error | null = null
   let bytes = 0, canceled = false, timedOut = false, outputLimited = false, stopping: Promise<void> | null = null, stopError: Error | null = null
   const pid = child.pid
   let releaseStop!: () => void
@@ -60,13 +64,13 @@ export async function runShellCommand(command: string, options: CommandOptions):
       if (process.platform !== 'win32') { await delay(250); await terminateCommandTree(pid, true) }
     })().catch(error => { stopError = new CommandCleanupError(String(error.message ?? error)) }).finally(releaseStop)
   }
-  const collect = (target: Buffer[], chunk: Buffer) => {
+  const collect = (target: Buffer[], chunk: Buffer, stream: 'stdout' | 'stderr') => {
     const left = Math.max(0, maxBytes - bytes)
-    if (left) { const part = chunk.subarray(0, left); target.push(part); bytes += part.length }
+    if (left) { const part = chunk.subarray(0, left); target.push(part); bytes += part.length; try { scoped?.onOutput?.(stream, part) } catch (error: any) { observerFailed = error; stop() } }
     if (chunk.length > left) { outputLimited = true; stop() }
   }
-  child.stdout.on('data', chunk => collect(stdout, chunk))
-  child.stderr.on('data', chunk => collect(stderr, chunk))
+  child.stdout.on('data', chunk => { collect(stdout, chunk, 'stdout'); outTail = (outTail + outDecoder.write(chunk)).slice(-4000) })
+  child.stderr.on('data', chunk => { collect(stderr, chunk, 'stderr'); errTail = (errTail + errDecoder.write(chunk)).slice(-4000) })
   const onAbort = () => { canceled = true; stop() }
   signal?.addEventListener('abort', onAbort, { once: true })
   const timer = setTimeout(() => { timedOut = true; stop() }, timeoutMs)
@@ -75,7 +79,12 @@ export async function runShellCommand(command: string, options: CommandOptions):
     child.once('error', error => { launchError = error })
     child.once('close', code => resolve({ code, error: launchError }))
   })
-  let observerFailed: Error | null = null
+  const reportProgress = () => {
+    if (!scoped?.onProgress || observerFailed) return
+    try { scoped.onProgress({ pid, elapsedMs: Date.now() - started, stdout: outTail, stderr: errTail }) }
+    catch (error: any) { observerFailed = error; stop() }
+  }
+  const progressTimer = scoped?.onProgress ? setInterval(reportProgress, Math.max(10, options.progressIntervalMs ?? 5000)) : undefined
   try {
     if (pid) { try { scoped?.onProcess?.({ pid, state: 'started' }) } catch (error: any) { observerFailed = error; stop() } }
     if (signal?.aborted) onAbort()
@@ -91,13 +100,14 @@ export async function runShellCommand(command: string, options: CommandOptions):
     const result = await Promise.race([closed, stoppedClose])
     // Close can precede descendants exiting (e.g. inherited handles are closed).
     // Always finish group cleanup before returning the command result.
+    reportProgress()
     if (stopping) await stopping
-    else if (pid && process.platform !== 'win32' && groupAlive(pid)) { stop(); if (stopping) await stopping }
+    else if (pid && process.platform !== 'win32' && groupAlive(pid)) { backgroundTerminated = true; stop(); if (stopping) await stopping }
     if (stopError) throw stopError
     if (observerFailed) throw observerFailed
     if (result.error) throw result.error
-    return { code: canceled || timedOut || outputLimited ? -1 : result.code ?? -1,
-      stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8'), canceled, timedOut, outputLimited }
+    return { code: canceled || timedOut || outputLimited || backgroundTerminated ? -1 : result.code ?? -1,
+      stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8'), canceled, timedOut, outputLimited, backgroundTerminated }
   } catch (error) {
     if (error instanceof CommandCleanupError) {
       stopError = error
@@ -105,6 +115,7 @@ export async function runShellCommand(command: string, options: CommandOptions):
     }
     throw error
   } finally {
+    if (progressTimer) clearInterval(progressTimer)
     clearTimeout(timer); signal?.removeEventListener('abort', onAbort)
     if (pid && !stopError) scoped?.onProcess?.({ pid, state: 'stopped' })
   }
@@ -112,7 +123,8 @@ export async function runShellCommand(command: string, options: CommandOptions):
 export function formatCommandResult(result: CommandResult): string {
   const note = result.canceled ? '[Canceled: command stopped; earlier partial effects may remain.]'
     : result.timedOut ? '[Timed out: command process tree stopped.]'
-    : result.outputLimited ? '[Output limit exceeded: command process tree stopped.]' : ''
+    : result.outputLimited ? '[Output limit exceeded: command process tree stopped.]'
+    : result.backgroundTerminated ? '[Incomplete: shell exited with background processes still running; owned process group stopped. Run long work in the foreground with timeout_ms up to 3600000; do not detach it to bypass cancellation.]' : ''
   let text = result.stdout + (result.stderr ? (result.stdout.endsWith('\n') || !result.stdout ? '' : '\n') + result.stderr : '')
   if (text.length > 80000) text = text.slice(0, 40000) + '\n… [middle truncated] …\n' + text.slice(-40000)
   return `Exit code: ${result.code}\n${note ? note + '\n' : ''}${text}`

@@ -41,3 +41,23 @@ it('ignores a late completion from an older run of the same chat', () => {
   const next = applyChatEvent(state, { type: 'run_finished', runId: 'old-run' })
   expect(next.busy).toBe(true)
 })
+it('streams bounded command snapshots without duplicating output, preserves failures, and ignores late progress', () => {
+  let state = applyChatEvent(emptyChat(), { type: 'tool_call', name: 'execute_command' })
+  const old = state
+  state = applyChatEvent(state, { type: 'command_progress', name: 'execute_command', commandProgress: { elapsedMs: 5000, stdout: 'x'.repeat(9000), stderr: 'warning' } })
+  expect(old.messages[0].toolCalls![0].progress).toBeUndefined()
+  expect(state.messages[0].toolCalls![0].progress!.stdout).toHaveLength(4000)
+  state = applyChatEvent(state, { type: 'command_progress', name: 'execute_command', commandProgress: { elapsedMs: 10000, stdout: 'latest only', stderr: '' } })
+  expect(state.messages[0].toolCalls![0].progress!.stdout).toBe('latest only')
+  state = applyChatEvent(state, { type: 'tool_outcome', name: 'execute_command', toolOutcome: { content: 'Exit code: 1', isError: true } })
+  state = applyChatEvent(state, { type: 'tool_result', name: 'execute_command', result: 'Exit code: 1' })
+  expect(state.messages[0].toolCalls![0]).toMatchObject({ failed: true, result: 'Exit code: 1', durationMs: 10000, progress: undefined })
+  expect(applyChatEvent(state, { type: 'command_progress', name: 'execute_command', commandProgress: { elapsedMs: 11000, stdout: 'late', stderr: '' } })).toBe(state)
+  state = applyChatEvent(state, { type: 'run_finished' })
+  expect(applyChatEvent(state, { type: 'command_progress', name: 'execute_command' })).toBe(state)
+})
+it('marks unfinished tool calls as incomplete on run termination instead of spinning forever', () => {
+  let state = applyChatEvent(emptyChat(), { type: 'tool_call', name: 'execute_command' })
+  state = applyChatEvent(state, { type: 'run_finished' })
+  expect(state.messages[0].toolCalls![0]).toMatchObject({ interrupted: true, progress: undefined })
+})

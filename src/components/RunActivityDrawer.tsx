@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { toolTitle } from '../utils/tool-presentation'
+import { usePanelFocus } from '../hooks/usePanelFocus'
+import { useCallback, useEffect, useState, useRef } from 'react'
 import type { RunStep, ToolStat } from '../hooks/useRunActivity'
 import type { AgentActivityPhase } from '../../electron/types'
 
@@ -30,9 +32,9 @@ const STATE_LABELS: Record<string, { ru: string; en: string }> = {
   CORPUS_READY: { ru: 'Корпус', en: 'Corpus' },
   READING: { ru: 'Чтение', en: 'Reading' },
   EVIDENCE: { ru: 'Доказательства', en: 'Evidence' },
-  GATES_PENDING: { ru: 'Гейты', en: 'Gates' },
-  GATES_FAILED: { ru: 'Гейты ✗', en: 'Gates ✗' },
-  GATES_PASSED: { ru: 'Гейты ✓', en: 'Gates ✓' },
+  GATES_PENDING: { ru: 'Проверки', en: 'Gates' },
+  GATES_FAILED: { ru: 'Проверки ✗', en: 'Gates ✗' },
+  GATES_PASSED: { ru: 'Проверки ✓', en: 'Gates ✓' },
   REPORT_READY: { ru: 'Отчёт', en: 'Report' },
   BLOCKED: { ru: 'Блокировано', en: 'Blocked' },
 }
@@ -49,11 +51,13 @@ const PHASE_LABELS: Record<AgentActivityPhase, { ru: string; en: string }> = {
   done: { ru: 'Готово', en: 'Done' },
 }
 
-function fmtDuration(step: RunStep): string {
-  if (step.endedAt == null) return ''
-  const ms = Math.max(0, step.endedAt - step.startedAt)
-  if (ms < 1000) return `${ms}ms`
-  return `${(ms / 1000).toFixed(1)}s`
+function fmtDuration(step: RunStep, language: 'ru' | 'en'): string {
+  const duration = step.durationMs ?? (step.startedAt > 0 && step.endedAt != null ? step.endedAt - step.startedAt : undefined)
+  if (duration === undefined) return ''
+  const ms = Math.max(0, duration)
+  if (ms < 1000) return `${Math.round(ms)} ${language === 'ru' ? 'мс' : 'ms'}`
+  if (ms >= 60000) return `${Math.floor(ms/60000)} ${language === 'ru' ? 'мин' : 'min'} ${Math.floor(ms/1000)%60} ${language === 'ru' ? 'с' : 's'}`
+  return `${(ms / 1000).toFixed(1)} ${language === 'ru' ? 'с' : 's'}`
 }
 
 const STATUS_DOT: Record<RunStep['status'], string> = {
@@ -62,10 +66,13 @@ const STATUS_DOT: Record<RunStep['status'], string> = {
   failed: 'bg-red-500',
   degraded: 'bg-amber-500',
   info: 'bg-zinc-500',
+  interrupted: 'bg-amber-500',
 }
 
 export function RunActivityDrawer({ open, onClose, workspace, appLanguage = 'ru', researchOutputDir, steps, currentPhase, activityLabel, running, failedCount, toolStats }: Props) {
   const L = appLanguage === 'ru'
+  const panelRef = useRef<HTMLDivElement>(null)
+  usePanelFocus(open, panelRef, onClose)
   const isResearch = !!researchOutputDir
   const [graph, setGraph] = useState<RunGraphData | null>(null)
 
@@ -100,10 +107,12 @@ export function RunActivityDrawer({ open, onClose, workspace, appLanguage = 'ru'
   const isBlocked = graph?.state === 'BLOCKED'
   const failingGates = (graph?.gates ?? []).filter((g) => g.failing || g.downgraded)
 
+  if (!open) return null
   return (
     <>
       {open && <div className="fixed inset-0 z-[190] bg-black/40" onClick={onClose} />}
       <div
+        ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={L ? 'Ход выполнения' : 'Run activity'}
         className={`fixed top-0 right-0 z-[200] h-full w-[380px] max-w-[92vw] bg-[#0b0f15] border-l border-zinc-800 shadow-2xl flex flex-col transition-transform duration-200 ${open ? 'translate-x-0' : 'translate-x-full'}`}
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800 shrink-0">
@@ -131,7 +140,7 @@ export function RunActivityDrawer({ open, onClose, workspace, appLanguage = 'ru'
                 : (L ? 'Ожидание / простой' : 'Idle')}
             </div>
             {lastTool && (
-              <div className="text-[11px] text-zinc-500 mt-0.5 font-mono">{L ? 'Последний инструмент' : 'Last tool'}: {lastTool}</div>
+              <div className="text-[11px] text-zinc-500 mt-0.5 font-mono">{L ? 'Последнее действие' : 'Last action'}: {toolTitle(lastTool, {}, appLanguage)}</div>
             )}
           </div>
 
@@ -193,12 +202,12 @@ export function RunActivityDrawer({ open, onClose, workspace, appLanguage = 'ru'
           {toolStats.some((t) => t.failed > 0) && (
             <div>
               <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-2">
-                {L ? 'Упавшие инструменты' : 'Failed tools'} <span className="text-red-400">({failedCount})</span>
+                {L ? 'Ошибки инструментов' : 'Failed tools'} <span className="text-red-400">({failedCount})</span>
               </div>
               <div className="space-y-1">
                 {toolStats.filter((t) => t.failed > 0).map((t) => (
                   <div key={t.name} className="flex items-center justify-between gap-2 text-[11px] rounded bg-zinc-900/60 border border-zinc-800 px-2 py-1">
-                    <span className="font-mono text-zinc-300 truncate">{t.name}</span>
+                    <span className="font-mono text-zinc-300 truncate">{toolTitle(t.name, {}, appLanguage)}</span>
                     <span className="shrink-0 text-zinc-500">
                       <span className="text-red-400">{t.failed}</span> / {t.total}
                     </span>
@@ -212,7 +221,7 @@ export function RunActivityDrawer({ open, onClose, workspace, appLanguage = 'ru'
           <div>
             <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-2">{L ? 'Таймлайн' : 'Timeline'}</div>
             {steps.length === 0 ? (
-              <div className="text-[12px] text-zinc-600">{L ? 'Пока нет действий. Запусти агента или исследование.' : 'No activity yet. Run the agent or a research.'}</div>
+              <div className="text-[12px] text-zinc-600">{running ? (L ? 'Агент готовит следующий шаг. Действия появятся здесь по мере выполнения.' : 'The agent is preparing the next step. Actions will appear here as they happen.') : (L ? 'В этом диалоге пока нет записанных действий.' : 'No recorded activity in this conversation yet.')}</div>
             ) : (
               <div className="space-y-0.5">
                 {[...steps].reverse().slice(0, 120).map((s) => (
@@ -220,12 +229,15 @@ export function RunActivityDrawer({ open, onClose, workspace, appLanguage = 'ru'
                     <span className={`mt-1 inline-block w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT[s.status]}`} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className={`truncate ${s.kind === 'note' ? 'text-zinc-400' : 'font-mono text-zinc-200'}`}>{s.name}</span>
-                        {s.kind === 'tool' && <span className="text-zinc-600 shrink-0">{fmtDuration(s)}</span>}
+                        <span className={`truncate ${s.kind === 'note' ? 'text-zinc-400' : 'font-mono text-zinc-200'}`}>{s.kind === 'tool' ? toolTitle(s.name, s.args ?? {}, appLanguage) : s.noteKind === 'agent' ? (L ? 'Сообщение агента' : 'Agent message') : s.name}</span>
+                        {s.kind === 'tool' && <span className="text-zinc-600 shrink-0">{fmtDuration(s, appLanguage)}</span>}
                       </div>
-                      {s.detail && s.status !== 'ok' && (
-                        <div className={`truncate ${s.status === 'failed' ? 'text-red-400/80' : 'text-amber-400/70'}`}>{s.detail}</div>
-                      )}
+                      {s.noteKind === 'agent' && <p className="text-zinc-400 whitespace-pre-wrap break-words leading-relaxed mt-1">{s.detail}</p>}
+                      {s.status === 'interrupted' && <p className="text-amber-400/70">{L ? 'Результат действия не получен' : 'No result received'}</p>}
+                      {s.kind === 'tool' && <details className="mt-1 text-zinc-500">
+                        <summary className="cursor-pointer text-[10px]">{L ? 'Подробности' : 'Details'}{s.status === 'failed' ? (L ? ' · ошибка' : ' · failed') : ''}</summary>
+                        <pre className="font-mono text-[10px] whitespace-pre-wrap break-all max-h-60 overflow-auto">{s.name}{'\n'}{JSON.stringify(s.args, null, 2)}{'\n'}{s.result}</pre>
+                      </details>}
                     </div>
                   </div>
                 ))}

@@ -588,7 +588,7 @@ export const CodeEditor = memo(function CodeEditor({ file, workspace, onAttachCo
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 px-4 py-1 bg-[#0d1117] border-t border-zinc-800/60 text-[11px] text-zinc-500 font-mono shrink-0">
         <span>{file.language}</span>
-        <span>{file.lines} lines</span>
+        <span>{file.lines} {L ? 'строк' : 'lines'}</span>
         <span>{formatSize(file.size)}</span>
         {onOpenFile && <span className="text-zinc-600 text-[10px]">{L ? 'Ctrl+Click по импорту — открыть файл' : 'Ctrl+Click on import — open file'}</span>}
         {TS_JS_LANGS.includes(file.language) && <span className="text-zinc-600 text-[10px]">{L ? 'Ctrl+Click — подсказка' : 'Ctrl+Click — hint'}</span>}

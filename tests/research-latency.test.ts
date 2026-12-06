@@ -49,3 +49,74 @@ it('pauses repeated unchanged integrity failures but resets after an actual evid
     expect(guard.observe(root,'.','')).toBe(false)
   }finally{fs.rmSync(root,{recursive:true,force:true})}
 })
+
+it('bounds stale research snapshots under pressure without losing user steering or tool pairs', async()=>{
+  const {compactRequestObservations}=await import('../electron/request-observations')
+  const task={role:'user',content:'ORIGINAL OBJECTIVE'}
+  const steering={role:'user',content:'Use only primary sources'}
+  const call={role:'assistant',tool_calls:[{id:'one',type:'function',function:{name:'read_file',arguments:'{}'}}]}
+  const reply={role:'tool',tool_call_id:'one',content:'OBSERVED'}
+  const old=Array.from({length:30},(_,i)=>({role:'user',content:OBSERVATION_MARKER+' snapshot '+i}))
+  const compact=compactRequestObservations([task,...old.slice(0,20),call,reply,steering,...old.slice(20)])
+  expect(compact.filter(m=>m.content?.startsWith(OBSERVATION_MARKER))).toHaveLength(2)
+  expect(compact).toEqual(expect.arrayContaining([task,steering,call,reply]))
+  expect(compact.indexOf(reply)).toBe(compact.indexOf(call)+1)
+})
+it('directs needs-review claims to explicit source-backed updates rather than another automatic repair',()=>{
+  const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,blockers:'C-123: needs_review; Quotation not found',selectedRead:14,unreadSelected:0,failedSelected:0,evidenceSupported:6,stalled:true,researchKind:'academic',corpusTotal:41,gatheredSources:41})
+  expect(action).toContain('record_evidence')
+  expect(action).toContain('same claim')
+  expect(action).not.toContain('with repair_evidence_quotes')
+})
+it('does not count timestamp churn or reordered corpus entries as new research progress',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'research-clock-churn-')),guard=new ResearchStagnationGuard(2)
+  const write=(time:number,quote:string)=>{
+    fs.writeFileSync(path.join(root,'evidence.jsonl'),JSON.stringify({id:'claim',quote,status:'needs_review',createdAt:time})+'\n')
+    const rows=[{id:'a',status:'read',updatedAt:time},{id:'b',status:'read',updatedAt:time}];if(time%2)rows.reverse()
+    fs.writeFileSync(path.join(root,'corpus.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n'))
+  }
+  try{write(0,'missing');expect(guard.observe(root,'.','claim needs_review')).toBe(false);write(1,'missing');expect(guard.observe(root,'.','claim needs_review')).toBe(false);write(2,'missing');expect(guard.observe(root,'.','claim needs_review')).toBe(true);write(3,'genuine supporting passage');expect(guard.observe(root,'.','claim needs_review')).toBe(false)}finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+it('counts newly discovered source URLs as progress before the next corpus build',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'research-new-source-')),guard=new ResearchStagnationGuard(2)
+  try{expect(guard.observe(root,'.','review_source_coverage','source-A')).toBe(false);expect(guard.observe(root,'.','review_source_coverage','source-A')).toBe(false);expect(guard.observe(root,'.','review_source_coverage','source-A,source-B')).toBe(false);expect(guard.observe(root,'.','review_source_coverage','source-A,source-B')).toBe(false);expect(guard.observe(root,'.','review_source_coverage','source-A,source-B')).toBe(true)}finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+
+it('observes real evidence changes behind a canonical research run alias',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'research-alias-progress-')),guard=new ResearchStagnationGuard(2)
+  const run=path.join(root,'.research/legacy-run');fs.mkdirSync(run,{recursive:true})
+  const write=(quote:string)=>fs.writeFileSync(path.join(run,'evidence.jsonl'),JSON.stringify({id:'claim',quote})+'\n')
+  try {
+    write('old');expect(guard.observe(root,'.research/legacy_run','claim_support')).toBe(false)
+    expect(guard.observe(root,'.research/legacy_run','claim_support')).toBe(false)
+    write('new real passage');expect(guard.observe(root,'.research/legacy_run','claim_support')).toBe(false)
+    expect(guard.observe(root,'.research/legacy_run','claim_support')).toBe(false)
+    expect(guard.observe(root,'.research/legacy_run','claim_support')).toBe(true)
+  }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+
+it('merges newly discovered review candidates before repeating searches against an unchanged corpus',()=>{
+  const state={state:'GATES_FAILED',reportExists:false,blockers:'review_source_coverage: Only 0 selected review/survey sources.',selectedRead:17,unreadSelected:0,failedSelected:0,evidenceSupported:14,stalled:false,researchKind:'academic',corpusTotal:33,gatheredSources:60,unbuiltSearches:true}
+  expect(primaryNextAction(state)).toContain('Call build_corpus once NOW')
+  expect(primaryNextAction({...state,unbuiltSearches:false})).not.toContain('Call build_corpus once NOW')
+  expect(primaryNextAction({...state,blockers:'claim_support: C-1 needs_review; missing quote'})).toContain('claim_id')
+})
+
+it('counts new full-text inspection once but never counts repeated reads or corpus checklists as progress',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'research-reading-progress-')),guard=new ResearchStagnationGuard(2)
+  const run='.research/run';fs.mkdirSync(path.join(root,run),{recursive:true})
+  fs.writeFileSync(path.join(root,run,'run.json'),'{}')
+  const read=(text:string)=>`[${run}/fulltext/source.md] (2 lines) SHA256: FILE_HASH\n1|${text}\n[Runtime observation_id: unique]`
+  try{
+    expect(guard.observe(root,run,'claim_support')).toBe(false)
+    expect(guard.observe(root,run,'claim_support')).toBe(false)
+    guard.noteInspection(root,run,read('First observed passage'))
+    expect(guard.observe(root,run,'claim_support')).toBe(false)
+    guard.noteInspection(root,run,read('First observed passage').replace('unique','another-id'))
+    expect(guard.observe(root,run,'claim_support')).toBe(false)
+    guard.noteInspection(root,run,`[${run}/corpus.jsonl]\n1|A different checklist`)
+    expect(guard.observe(root,run,'claim_support')).toBe(true)
+    guard.noteInspection(root,run,read('A newly inspected second passage'))
+    expect(guard.observe(root,run,'claim_support')).toBe(false)
+  }finally{fs.rmSync(root,{recursive:true,force:true})}
+})

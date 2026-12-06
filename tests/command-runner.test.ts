@@ -65,3 +65,37 @@ it.skipIf(process.platform === 'win32')('reports an unconfirmed cleanup as an er
     expect(stopped).toBe(false);expect(pid).toBeGreaterThan(1)
   }finally{vi.restoreAllMocks();if(pid)await terminateCommandTree(pid);controller.abort();fs.rmSync(ws,{recursive:true,force:true})}
 },10000)
+it('streams bounded UTF-8 output and silent heartbeats, then stops emitting after completion', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'command-progress-')), snapshots: import('../electron/command-runner').CommandProgress[] = []
+  try {
+    const file = path.join(ws, 'progress.cjs')
+    fs.writeFileSync(file, "process.stdout.write('я'.repeat(6000));process.stderr.write('WARNING');setTimeout(()=>console.log('FINAL'),180)")
+    const result = await withCommandRuntime({ signal: new AbortController().signal, onProgress: p => snapshots.push(p) }, () => runShellCommand(cmd(file), { cwd: ws, progressIntervalMs: 20 }))
+    expect(result.code).toBe(0)
+    expect(snapshots.filter(p => p.stderr === 'WARNING').length).toBeGreaterThan(1)
+    expect(snapshots.every(p => p.stdout.length <= 4000 && p.stderr.length <= 4000)).toBe(true)
+    expect(snapshots.at(-1)!.stdout).toContain('FINAL')
+    expect(snapshots.at(-1)!.stdout).not.toContain('�')
+    const count = snapshots.length; await new Promise(r => setTimeout(r, 60)); expect(snapshots).toHaveLength(count)
+  } finally { fs.rmSync(ws, { recursive: true, force: true }) }
+})
+it('cancels from a progress observer and preserves partial output without claiming success', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'command-progress-cancel-')), controller = new AbortController()
+  try {
+    const file = path.join(ws, 'wait.cjs')
+    fs.writeFileSync(file, "console.log('READY');setInterval(()=>{},1000)")
+    const result = await withCommandRuntime({ signal: controller.signal, onProgress: p => { if (p.stdout.includes('READY')) controller.abort() } }, () => runShellCommand(cmd(file), { cwd: ws, progressIntervalMs: 20, timeoutMs: 3000 }))
+    expect(result.canceled).toBe(true); expect(result.code).toBe(-1); expect(result.stdout).toContain('READY')
+  } finally { controller.abort(); fs.rmSync(ws, { recursive: true, force: true }) }
+})
+it.skipIf(process.platform === 'win32')('does not silently report successful background work that cleanup had to terminate', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'command-background-'))
+  try {
+    const file = path.join(ws, 'background.cjs'), marker = path.join(ws, 'late')
+    fs.writeFileSync(file, `setTimeout(()=>require('node:fs').writeFileSync(${JSON.stringify(marker)},'BAD'),900);setInterval(()=>{},1000)`)
+    const result = await runShellCommand(`${cmd(file)} > /dev/null 2>&1 &`, { cwd: ws, timeoutMs: 3000 })
+    expect(result.code).toBe(-1); expect(result.backgroundTerminated).toBe(true)
+    expect(formatCommandResult(result)).toContain('Incomplete:')
+    await new Promise(r => setTimeout(r, 1100)); expect(fs.existsSync(marker)).toBe(false)
+  } finally { fs.rmSync(ws, { recursive: true, force: true }) }
+})

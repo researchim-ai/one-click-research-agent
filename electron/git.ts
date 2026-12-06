@@ -4,6 +4,7 @@ import path from 'path'
 export interface GitFileStatus {
   /** Path relative to repo root (forward slashes) */
   path: string
+  previousPath?: string
   /** X Y from porcelain: M=modified, A=added, D=deleted, U=unmerged, ?=untracked, etc. */
   status: string
 }
@@ -33,7 +34,7 @@ export function getStatus(workspace: string): GitStatus {
     return { branch: null, files: [], isRepo: false }
   }
 
-  const result = spawnSync('git', ['status', '--porcelain', '-b'], {
+  const result = spawnSync('git', ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all'], {
     cwd: workspace,
     encoding: 'utf8',
     timeout: 10000,
@@ -43,28 +44,21 @@ export function getStatus(workspace: string): GitStatus {
     return { branch: null, files: [], isRepo: false }
   }
 
-  const out = (result.stdout || '').trim()
-  const lines = out ? out.split('\n') : []
+  // NUL records preserve Unicode, spaces and literal " -> " in file names.
+  // In -z mode a rename records the destination first, then the original path.
+  const records = (result.stdout || '').split('\0')
   let branch: string | null = null
   const files: GitFileStatus[] = []
-
-  for (const line of lines) {
+  for (let i = 0; i < records.length; i++) {
+    const line = records[i]
     if (line.startsWith('## ')) {
-      const match = line.slice(3).match(/^([^\s.]+)/)
-      if (match) branch = match[1]
+      branch = line.slice(3).replace(/^(?:No commits yet on |Initial commit on )/, '').split('...')[0]
       continue
     }
-    if (line.length >= 4) {
-      const xy = line.slice(0, 2)
-      let filePath = line.slice(3).replace(/^"[^"]*"|^'[^']*'/, (m) => m.slice(1, -1)).trim()
-      if (filePath.includes(' -> ')) filePath = filePath.split(' -> ')[1]?.trim() || filePath
-      if (filePath) {
-        files.push({
-          path: normalizeRelPath(filePath),
-          status: xy,
-        })
-      }
-    }
+    if (line.length < 4) continue
+    const status = line.slice(0, 2), filePath = line.slice(3)
+    const previousPath = /[RC]/.test(status) ? records[++i] : undefined
+    files.push({path: normalizeRelPath(filePath), status, ...(previousPath ? { previousPath: normalizeRelPath(previousPath) } : {})})
   }
 
   return {

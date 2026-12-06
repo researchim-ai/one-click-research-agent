@@ -1,3 +1,4 @@
+import { CAPABILITY_NAMES } from './capability-names'
 import type { ToolDefinition } from './tool-registry'
 import type { ResearchWorkflowState } from './research-workflow'
 import { filterToolNamesByPolicy, isSearchSourceTool, ROUTER_SEARCH_TOOL } from '../search-sources'
@@ -15,7 +16,7 @@ export const DISCOVER_TOOLS: ToolDefinition = {
 }
 const common = ['update_task', 'verify_task', 'discover_tools', 'read_file', 'run_quality_gates']
 const inspection = ['list_selected_corpus', 'list_evidence', 'evidence_coverage_by_plan']
-const recovery = ['read_corpus_item', 'read_full_text_batch', 'assign_corpus_to_plan', 'record_evidence', 'reject_corpus_items']
+const recovery = ['read_corpus_item', 'read_full_text_batch', 'assign_corpus_to_plan', 'extract_evidence_from_corpus_item', 'record_evidence', 'reject_corpus_items']
 export interface LoadoutOptions {
   phase?: ResearchWorkflowState | 'CHAT'
   actions?: readonly string[]
@@ -28,7 +29,11 @@ export function scopedTools(definitions: readonly ToolDefinition[], policy?: rea
 }
 export function selectToolLoadout(definitions: readonly ToolDefinition[], options: LoadoutOptions): { active: ToolDefinition[]; deferred: ToolDefinition[] } {
   const scoped = scopedTools(definitions, options.allowedSearchTools)
-  if (!options.phase) return { active: scoped.filter(t => t.function.name !== 'discover_tools'), deferred: [] }
+  if (!options.phase) {
+    const active = scoped.filter(t => !CAPABILITY_NAMES.has(t.function.name) || options.activated?.has(t.function.name))
+    const deferred = scoped.filter(t => CAPABILITY_NAMES.has(t.function.name) && !options.activated?.has(t.function.name))
+    return { active: deferred.length ? active : active.filter(t => t.function.name !== 'discover_tools'), deferred }
+  }
   const names = new Set([...(options.phase === 'CHAT' ? ['update_task', 'verify_task', 'discover_tools'] : common), ...(options.actions ?? []), ...(options.activated ?? [])])
   if (options.phase !== 'INIT' && options.phase !== 'CHAT') for (const name of inspection) names.add(name)
   if (['READING', 'EVIDENCE', 'GATES_FAILED', 'BLOCKED'].includes(options.phase)) for (const name of recovery) names.add(name)

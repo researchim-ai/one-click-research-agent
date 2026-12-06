@@ -83,6 +83,7 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('download-progress', listener)
     return () => { ipcRenderer.removeListener('download-progress', listener) }
   },
+  onWebSearchProgress: (cb: (status: import('./types').WebSearchStatus) => void) => { const listener = (_: any, status: import('./types').WebSearchStatus) => cb(status); ipcRenderer.on('web-search-progress', listener); return () => { ipcRenderer.removeListener('web-search-progress', listener) } },
   onBuildStatus: (cb: (status: string) => void) => {
     const listener = (_: any, data: string) => cb(data)
     ipcRenderer.on('build-status', listener)
@@ -135,7 +136,7 @@ contextBridge.exposeInMainWorld('api', {
   getAgentRecovery: (workspace: string, sessionId: string) => ipcRenderer.invoke('get-agent-recovery', workspace, sessionId),
   resolveAgentAction: (workspace: string, sessionId: string, id: string, status: 'completed' | 'not_executed', explanation: string): Promise<void> => ipcRenderer.invoke('resolve-agent-action', workspace, sessionId, id, status, explanation),
   removeAgentInput: (workspace: string, sessionId: string, id: string): Promise<void> => ipcRenderer.invoke('remove-agent-input', workspace, sessionId, id),
-  getResearchPlan: (workspace: string): Promise<any> => ipcRenderer.invoke('get-research-plan', workspace),
+  getResearchPlan: (workspace: string, outputDir?: string): Promise<any> => ipcRenderer.invoke('get-research-plan', workspace, outputDir),
   getResearchProfiles: (): Promise<any[]> => ipcRenderer.invoke('get-research-profiles'),
   getResearchDashboard: (workspace: string, outputDir?: string): Promise<any> => ipcRenderer.invoke('get-research-dashboard', workspace, outputDir),
   getRunGraph: (workspace: string, outputDir?: string): Promise<any> => ipcRenderer.invoke('get-run-graph', workspace, outputDir),
@@ -148,8 +149,8 @@ contextBridge.exposeInMainWorld('api', {
     workspace: string, outputDir: string,
   ): Promise<import('./types').CorpusSelectionItem[]> =>
     ipcRenderer.invoke('research-get-source-selection', workspace, outputDir),
-  listResearchArtifacts: (workspace: string): Promise<Array<{ relPath: string; size: number; mtime: number; kind: string }>> =>
-    ipcRenderer.invoke('list-research-artifacts', workspace),
+  listResearchArtifacts: (workspace: string, outputDir?: string): Promise<Array<{ relPath: string; size: number; mtime: number; kind: string }>> =>
+    ipcRenderer.invoke('list-research-artifacts', workspace, outputDir),
   listResearchRuns: (workspace: string): Promise<Array<{
     outputDir: string; dirName: string; topic: string; createdAt: number; mtime: number;
     hasReport: boolean; reportPath: string; reportSize: number; reportMtime: number;

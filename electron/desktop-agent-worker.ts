@@ -6,7 +6,7 @@ import type { RunTarget } from './project-runs'
 import type { AgentEvent } from './types'
 import type { Session } from './agent'
 const AGENT_INACTIVITY_TIMEOUT_MS = 8 * 60 * 1000
-export interface DesktopRun { commandPids?: Set<number>; stop?: () => Promise<void>; runId?: string; startedAt?: number; pendingApprovalEvents?: Map<string, AgentEvent>; worker: Worker | null; resolve: (value: string) => void; timer?: NodeJS.Timeout; approvals: Set<(...args: any[]) => void>; cancelRequested: boolean }
+export interface DesktopRun { activity?: AgentEvent['activity']; commandPids?: Set<number>; stop?: () => Promise<void>; runId?: string; startedAt?: number; pendingApprovalEvents?: Map<string, AgentEvent>; worker: Worker | null; resolve: (value: string) => void; timer?: NodeJS.Timeout; approvals: Set<(...args: any[]) => void>; cancelRequested: boolean }
 export const pendingQueueRequests = new Map<string, { worker: Worker; resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
 export interface DesktopWorkerHooks {
   workerPath: string
@@ -15,6 +15,8 @@ export interface DesktopWorkerHooks {
   removeApproval(handler: (...args: any[]) => void): void
   saveSession(session: Session, immediate?: boolean): void
   notifyWorkspaceChanged(): void
+  ensureWebSearch?(progress: (label: string) => void): Promise<import('./types').WebSearchStatus>
+  browserAction?(args: Record<string, any>): Promise<string>
   queryCtxSize(): Promise<number>
   release(): void
 }
@@ -33,7 +35,7 @@ export function startDesktopAgentWorker(target: RunTarget, run: DesktopRun, payl
     if (!exited) { worker.postMessage({ type: 'cancel' }); await worker.terminate() }
     await exitDone
   }
-  const emit = (event: AgentEvent) => hooks.emit({ ...event, ...target, runId: run.runId })
+  const emit = (event: AgentEvent) => { if (event.type === 'agent_activity') run.activity = event.activity; hooks.emit({ ...event, ...target, runId: run.runId }) }
   const cleanup = () => {
     if (run.timer) clearTimeout(run.timer)
     for (const handler of run.approvals) hooks.removeApproval(handler)
@@ -74,6 +76,10 @@ export function startDesktopAgentWorker(target: RunTarget, run: DesktopRun, payl
         clearTimeout(request.timer); pendingQueueRequests.delete(msg.requestId)
         if (msg.error) request.reject(new Error(msg.error)); else request.resolve()
       }
+    } else if (msg.type === 'search-request') {
+      void (hooks.ensureWebSearch ? hooks.ensureWebSearch(label => { if (!settled) worker.postMessage({ type: 'search-progress', label }) }) : Promise.reject(new Error('Search backend adapter unavailable'))).then(status => { if (!settled) worker.postMessage({ type: 'search-result', id: msg.id, status }) }).catch(error => { if (!settled) worker.postMessage({ type: 'search-result', id: msg.id, error: String(error.message ?? error) }) })
+    } else if (msg.type === 'browser-request') {
+      void (hooks.browserAction ? hooks.browserAction(msg.args) : Promise.reject(new Error('Browser adapter unavailable'))).then(result => { if (!settled) worker.postMessage({ type: 'browser-result', id: msg.id, result }) }).catch(error => { if (!settled) worker.postMessage({ type: 'browser-result', id: msg.id, error: String(error.message ?? error) }) })
     } else if (msg.type === 'emit') emit(msg.event)
     else if (msg.type === 'approval') {
       const handler = (_: any, id: string, approved: boolean) => {
@@ -122,6 +128,6 @@ export function startDesktopAgentWorker(target: RunTarget, run: DesktopRun, payl
 
 /** Live approvals can be rendered again after a UI reload; no new approval is granted. */
 export function desktopRunSnapshot(target: RunTarget, run: DesktopRun) {
-  return { ...target, runId: run.runId, startedAt: run.startedAt,
+  return { ...target, runId: run.runId, startedAt: run.startedAt, activity: run.activity ? structuredClone(run.activity) : undefined,
     pendingApprovals: structuredClone([...(run.pendingApprovalEvents?.values() ?? [])]) }
 }

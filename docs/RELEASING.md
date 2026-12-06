@@ -1,4 +1,4 @@
-# Публикация версии 0.1.12
+# Публикация версии 0.1.13
 
 Источник версии — `package.json`; корневые версии `package-lock.json` должны совпадать. Electron-builder берёт версию из пакета, имена артефактов содержат `${version}`. История изменений — `CHANGELOG.md`. Проверка: `npm run release:check`.
 
@@ -32,16 +32,14 @@ Upstream node-pty: [двойной .unpacked в пути macOS helper](https://g
 npm run release:check
 git status --short
 git add -A
-git commit -m "Rebuild v0.1.12"
-git push origin --delete refs/tags/v0.1.12
-git tag -d v0.1.12
-git tag -a v0.1.12 -m "v0.1.12"
-git push --atomic origin main v0.1.12
+git commit -m "Release v0.1.13"
+git tag -a v0.1.13 -m "v0.1.13"
+git push --atomic origin main v0.1.13
 ```
 
-Команды рассчитаны на текущую ветку `main`. Для этого повторного выпуска пользователь явно выбрал пересоздать неудачный тег v0.1.12. Удаляется только этот тег, после создания исправленного коммита. Старые коммиты и другие теги сохраняются. Если коммит уже создан, не создавайте пустой коммит повторно.
+Команды рассчитаны на ветку `main`. Выпускается новый тег `v0.1.13`; предыдущие теги не удаляются и не переписываются. Коммит, тег и push выполняет только пользователь.
 
-Push ветки запускает Engine compatibility; тег не дублирует этот прогон. Новое обновление той же ветки отменяет устаревшие compatibility-задания. Push тега `v0.1.12` запускает Release desktop apps:
+Push ветки запускает Engine compatibility; тег не дублирует этот прогон. Новое обновление той же ветки отменяет устаревшие compatibility-задания. Push тега `v0.1.13` запускает Release desktop apps:
 
 - Linux x64 и ARM64: AppImage, deb, tar.gz, каждая архитектура на своём Linux-раннере.
 - Windows: отдельные NSIS setup x64/ARM64 и portable x64; ARM64 собирается кросс-компиляцией на Windows x64, тесты выполняются на x64.
@@ -55,7 +53,7 @@ Push ветки запускает Engine compatibility; тег не дубли�
 
 Статус: https://github.com/researchim-ai/one-click-research-agent/actions
 
-Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.12
+Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.13
 
 Источники конфигурации: [GitHub runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [electron-builder NSIS](https://www.electron.build/docs/nsis/), [portable options](https://www.electron.build/docs/api/electron-builder.interface.portableoptions/).
 

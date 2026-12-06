@@ -10,6 +10,8 @@ interface Props {
   open: boolean
   onClose: () => void
   initialTab?: string
+  workspace?: string
+  language?: AppLanguage
 }
 
 type Tab = 'model' | 'agent' | 'tools' | 'research' | 'prompts'
@@ -102,7 +104,7 @@ function SettingsSection({
   )
 }
 
-export function SettingsPanel({ open, onClose, initialTab }: Props) {
+export function SettingsPanel({ open, onClose, initialTab, workspace = '', language = 'ru' }: Props) {
   const [tab, setTab] = useState<Tab>('model')
   const [cfg, setCfg] = useState<AppConfig | null>(null)
   const [variants, setVariants] = useState<ModelVariantInfo[]>([])
@@ -116,6 +118,8 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
   const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [saveError, setSaveError] = useState('')
   const [editingTool, setEditingTool] = useState<CustomTool | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -132,7 +136,7 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
   const [webSearchProvider, setWebSearchProvider] = useState<WebSearchProvider>('disabled')
   const [searxngBaseUrl, setSearxngBaseUrl] = useState('')
   const [webSearchStatus, setWebSearchStatus] = useState<WebSearchStatus | null>(null)
-  const [appLanguage, setAppLanguage] = useState<AppLanguage>('ru')
+  const [appLanguage, setAppLanguage] = useState<AppLanguage>(language)
   const [agentDirty, setAgentDirty] = useState(false)
 
   // Prompts state — the full file-backed prompt registry plus per-prompt drafts.
@@ -154,6 +158,7 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
 
   useEffect(() => {
     if (!open) return
+    setLoadError('')
     Promise.all([
       window.api.getConfig(),
       window.api.detectResources(),
@@ -204,27 +209,54 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
       setPrompts(p)
       setPromptDrafts(Object.fromEntries(p.map((x) => [x.id, x.text])))
       setPromptsDirty(false)
-    }).catch(() => {})
+    }).catch(error => setLoadError(error.message ?? String(error)))
   }, [open])
+
+  const requestClose = () => {
+    if (saving) return
+    if ((dirty || agentDirty || promptsDirty) && !window.confirm(appLanguage === 'ru' ? 'Есть несохранённые изменения. Закрыть настройки и отменить их?' : 'You have unsaved changes. Close settings and discard them?')) return
+    onClose()
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const previous = document.activeElement as HTMLElement | null
+    panelRef.current?.focus()
+    return () => previous?.focus()
+  }, [open, !!cfg])
 
   useEffect(() => {
     if (!open) return
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') { e.preventDefault(); requestClose() }
+      if (e.key === 'Tab' && panelRef.current) {
+        const controls = [...panelRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')].filter(el => el.getClientRects().length > 0)
+        const first = controls[0], last = controls[controls.length - 1]
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) { e.preventDefault(); last?.focus() }
+        else if (!e.shiftKey && (document.activeElement === last || document.activeElement === panelRef.current)) { e.preventDefault(); first?.focus() }
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [open, onClose, dirty, agentDirty, promptsDirty, saving, appLanguage])
 
   useEffect(() => {
     if (!open) return
+    let stale = false
+    setWebSearchStatus(null)
     window.api.getWebSearchStatus({
       webSearchProvider,
       searxngBaseUrl: searxngBaseUrl.trim() || null,
-    }).then(setWebSearchStatus).catch(() => {})
+    }).then(status => { if (!stale) setWebSearchStatus(status) }).catch(() => {})
+    return () => { stale = true }
   }, [open, webSearchProvider, searxngBaseUrl])
+  useEffect(() => {
+    if (!open || webSearchProvider !== 'native-searxng') return
+    return window.api.onWebSearchProgress?.(status => { if (status.provider === 'native-searxng') setWebSearchStatus(status) })
+  }, [open, webSearchProvider])
 
-  if (!open || !cfg) return null
+  if (!open) return null
+  if (!cfg) return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-6" role="dialog" aria-modal="true" aria-label={appLanguage === 'ru' ? 'Настройки' : 'Settings'}><div className="rounded-xl border border-zinc-800 bg-zinc-950 p-6 text-sm text-zinc-300"><p role={loadError ? 'alert' : 'status'}>{loadError || (appLanguage === 'ru' ? 'Загрузка настроек…' : 'Loading settings…')}</p><button className="mt-4 rounded border border-zinc-700 px-3 py-2" onClick={onClose}>{appLanguage === 'ru' ? 'Закрыть' : 'Close'}</button></div></div>
 
   const currentVariant = variants.find((v) => v.quant === selectedQuant)
   const maxCtx = currentVariant?.maxCtx ?? 262144
@@ -401,7 +433,7 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
   const tabs: { key: Tab; label: string }[] = appLanguage === 'ru' ? [
     { key: 'model', label: 'Модель' },
     { key: 'agent', label: 'Агент' },
-    { key: 'research', label: 'Research' },
+    { key: 'research', label: 'Исследования' },
     { key: 'tools', label: 'Инструменты' },
     { key: 'prompts', label: 'Промпты' },
   ] : [
@@ -414,42 +446,49 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
 
   return (
     <div className="fixed inset-0 z-[200] flex">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={requestClose} />
       <div
         ref={panelRef}
-        className="relative ml-auto w-full max-w-xl h-full bg-zinc-950 border-l border-zinc-800 flex flex-col shadow-2xl animate-in slide-in-from-right"
+        role="dialog" aria-modal="true" aria-label={appLanguage === 'ru' ? 'Настройки приложения' : 'Application settings'} tabIndex={-1}
+        className="relative ml-auto w-full max-w-4xl h-full outline-none bg-zinc-950 border-l border-zinc-800 flex flex-col shadow-2xl animate-in slide-in-from-right"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 shrink-0">
           <h2 className="text-base font-semibold text-zinc-100">{appLanguage === 'ru' ? 'Настройки' : 'Settings'}</h2>
           <button
-            onClick={onClose}
+            onClick={requestClose}
+            aria-label={appLanguage === 'ru' ? 'Закрыть настройки' : 'Close settings'}
             className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer transition-colors"
           >
             ✕
           </button>
         </div>
 
-        {/* Tabs */}
-        <div className="flex gap-0 border-b border-zinc-800 shrink-0">
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+        <nav aria-label={appLanguage === 'ru' ? 'Разделы настроек' : 'Settings sections'} className="flex shrink-0 overflow-x-auto border-b border-zinc-800 p-2 sm:w-48 sm:flex-col sm:border-b-0 sm:border-r sm:p-3">
           {tabs.map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
-              className={`px-4 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+              aria-pressed={tab === t.key}
+              className={`rounded-lg px-3 py-3 text-left text-sm font-medium transition-colors cursor-pointer shrink-0 ${
                 tab === t.key
-                  ? 'text-blue-400 border-b-2 border-blue-400'
+                  ? 'text-blue-300 bg-blue-500/10'
                   : 'text-zinc-500 hover:text-zinc-300'
               }`}
             >
-              {t.label}
+              {t.label}{((t.key === 'model' && dirty) || (t.key === 'agent' && agentDirty) || (t.key === 'prompts' && promptsDirty)) && <span className="ml-2 text-amber-300" aria-label={appLanguage === 'ru' ? 'Не сохранено' : 'Unsaved'}>●</span>}
+              <span className="mt-1 hidden text-[11px] font-normal leading-relaxed text-zinc-500 sm:block">{(appLanguage === 'ru' ? { model: 'Модель, память и движок', agent: 'Поведение, поиск и разрешения', research: 'Источники и локальные знания', tools: 'Доступные действия агента', prompts: 'Инструкции для модели' } : { model: 'Model, memory and runtime', agent: 'Behavior, search and permissions', research: 'Sources and local knowledge', tools: 'Available agent actions', prompts: 'Model instructions' })[t.key]}</span>
             </button>
           ))}
-        </div>
+          <p className="mt-auto hidden px-3 pt-6 text-[11px] leading-relaxed text-zinc-500 sm:block">{appLanguage === 'ru' ? 'Настройки приложения общие. Правила конкретного проекта находятся в левой панели проекта.' : 'App settings are shared. Project-specific rules are in the project sidebar.'}</p>
+        </nav>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="min-w-0 flex-1 overflow-y-auto p-5">
+          <p className="mb-4 text-xs leading-relaxed text-zinc-500">{tab === 'research' || tab === 'tools' ? (appLanguage === 'ru' ? 'Изменения в этом разделе сохраняются сразу.' : 'Changes in this section are saved immediately.') : (appLanguage === 'ru' ? 'Измените нужные параметры и сохраните их кнопкой внизу.' : 'Adjust parameters, then save them below.')}</p>
           {tab === 'model' && (
+            <>
             <ModelTab
               appLanguage={appLanguage}
               variants={variants}
@@ -496,6 +535,8 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
                 setDirty(true)
               }}
             />
+            <InferenceSettings cfg={cfg} appLanguage={appLanguage} onCfgChange={patch => setCfg(current => current ? { ...current, ...patch } : current)} />
+            </>
           )}
           {tab === 'agent' && (
             <AgentTab
@@ -541,7 +582,7 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
             />
           )}
           {tab === 'research' && (
-            <ResearchTab appLanguage={appLanguage} cfg={cfg} onCfgChange={(patch) => setCfg({ ...cfg, ...patch } as AppConfig)} />
+            <ResearchTab workspace={workspace} appLanguage={appLanguage} cfg={cfg} onCfgChange={patch => setCfg(current => current ? { ...current, ...patch } : current)} />
           )}
           {tab === 'prompts' && (
             <PromptsTab
@@ -559,8 +600,10 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
           )}
         </div>
 
-        {/* Footer */}
-        {tab === 'model' && dirty && (
+        </div>
+        {saveError && <p role="alert" className="border-t border-red-900 px-5 py-3 text-xs text-red-300">{saveError}</p>}
+        {/* Drafts remain visible when switching sections. */}
+        {dirty && (
           <div className="border-t border-zinc-800 px-5 py-3 flex items-center gap-3 shrink-0">
             <span className="text-xs text-zinc-500 flex-1">
               {appLanguage === 'ru' ? 'Сервер будет перезапущен с новыми настройками' : 'Server will restart with new settings'}
@@ -575,13 +618,16 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
           </div>
         )}
 
-        {tab === 'agent' && agentDirty && (
+        {agentDirty && (
           <div className="border-t border-zinc-800 px-5 py-3 flex items-center gap-3 shrink-0">
             <span className="text-xs text-zinc-500 flex-1">
-              {appLanguage === 'ru' ? 'Изменения применяются сразу к следующему сообщению' : 'Changes apply to the next message'}
+              {appLanguage === 'ru' ? 'Агент · изменения для следующего сообщения' : 'Agent · changes for the next message'}
             </span>
             <button
+              disabled={saving}
               onClick={async () => {
+                setSaving(true); setSaveError('')
+                try {
                 await window.api.saveConfig({
                   maxIterations,
                   temperature,
@@ -602,15 +648,17 @@ export function SettingsPanel({ open, onClose, initialTab }: Props) {
                   searxngBaseUrl: searxngBaseUrl.trim() || null,
                 }))
                 setAgentDirty(false)
+                } catch (error: any) { setSaveError(error.message ?? String(error)) }
+                finally { setSaving(false) }
               }}
               className="px-4 py-2 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-500 cursor-pointer transition-colors"
             >
-              {appLanguage === 'ru' ? 'Сохранить' : 'Save'}
+              {appLanguage === 'ru' ? 'Сохранить настройки агента' : 'Save agent settings'}
             </button>
           </div>
         )}
 
-        {tab === 'prompts' && promptsDirty && (
+        {promptsDirty && (
           <div className="border-t border-zinc-800 px-5 py-3 flex items-center gap-3 shrink-0">
             <span className="text-xs text-zinc-500 flex-1">
               {appLanguage === 'ru' ? 'Промпты применяются к новым сообщениям' : 'Prompts apply to new messages'}
@@ -1011,8 +1059,8 @@ function AgentTab({
     agentModeHint: 'По умолчанию работает универсальный research-agent. Пресеты усиливают его под конкретные сценарии.',
     active: 'активен',
     examplesTitle: 'Примеры для текущего режима',
-    webSearchTitle: 'Web Search',
-    webSearchDesc: 'Настройки общего web search через `SearXNG`: локальный managed backend, внешний instance и текущий статус доступности.',
+    webSearchTitle: 'Поиск в интернете',
+    webSearchDesc: 'Локальный поиск SearXNG без Docker, контейнер Docker или подключение своего сервера.',
     uiTitle: 'Поведение интерфейса',
     uiDesc: 'Локальные UI-опции, влияющие на удобство и безопасность взаимодействия с результатами агента.',
     extLinks: 'Кликабельные внешние ссылки',
@@ -1041,7 +1089,7 @@ function AgentTab({
     approvalFilesHint: 'Спрашивать разрешение на write_file, edit_file, append_file, delete_file, create_directory',
     approvalCmds: 'Подтверждение выполнения команд',
     approvalCmdsHint: 'Спрашивать разрешение на execute_command (терминал, сборка, тесты и т.д.)',
-    backendStatus: 'Статус backend',
+    backendStatus: 'Состояние поиска',
     available: 'доступен',
     unavailable: 'недоступен',
     selected: 'выбрано',
@@ -1187,20 +1235,22 @@ function AgentTab({
         title={t.webSearchTitle}
         description={t.webSearchDesc}
       >
-        <div className="text-sm font-medium text-zinc-200">{appLanguage === 'ru' ? 'Web search через SearXNG' : 'Web search via SearXNG'}</div>
+        <div className="text-sm font-medium text-zinc-200">{appLanguage === 'ru' ? 'Поиск через SearXNG' : 'Web search via SearXNG'}</div>
         <p className="text-xs text-zinc-500 mt-1 mb-3">
           {appLanguage === 'ru'
-            ? 'Можно полностью отключить web search, автоматически поднимать локальный SearXNG через Docker или использовать уже существующий instance.'
-            : 'You can disable web search entirely, auto-deploy local SearXNG via Docker, or use an existing instance.'}
+            ? 'Локальный поиск может работать без Docker: приложение подготовит собственный Python и SearXNG. Также можно выбрать Docker или подключить свой сервер.'
+            : 'Local search can run without Docker: the app prepares its own Python and SearXNG. Docker and an existing server are also supported.'}
         </p>
         <div className="space-y-2">
           {(appLanguage === 'ru' ? [
             { id: 'disabled', label: 'Выключено', desc: 'Tool search_web скрыт и агент не использует общий web search.' },
-            { id: 'managed-searxng', label: 'Managed local SearXNG', desc: 'Приложение само поднимет локальный контейнер через Docker при первом поиске.' },
-            { id: 'custom-searxng', label: 'Existing SearXNG URL', desc: 'Использовать уже существующий совместимый backend.' },
+            { id: 'native-searxng', label: 'Локальный поиск без Docker', desc: 'Python и SearXNG установятся автоматически в отдельное окружение приложения. Системный Python не меняется.' },
+            { id: 'managed-searxng', label: 'Локальный поиск через Docker', desc: 'Приложение поднимет локальный контейнер при первом поиске.' },
+            { id: 'custom-searxng', label: 'Свой сервер SearXNG', desc: 'Подключить уже установленный поиск по URL.' },
           ] : [
             { id: 'disabled', label: 'Disabled', desc: 'The search_web tool is hidden and the agent does not use general web search.' },
-            { id: 'managed-searxng', label: 'Managed local SearXNG', desc: 'The app will auto-deploy a local Docker container on first search.' },
+            { id: 'native-searxng', label: 'Local search without Docker', desc: 'Python and SearXNG are installed automatically in a private app environment. System Python is unchanged.' },
+            { id: 'managed-searxng', label: 'Local search via Docker', desc: 'The app will auto-deploy a local Docker container on first search.' },
             { id: 'custom-searxng', label: 'Existing SearXNG URL', desc: 'Use an already existing compatible backend.' },
           ]).map((option) => {
             const selected = webSearchProvider === option.id
@@ -1251,7 +1301,7 @@ function AgentTab({
             {webSearchStatus?.detail ?? (appLanguage === 'ru' ? 'Проверка статуса...' : 'Checking status...')}
           </div>
           <div className="text-[11px] text-zinc-600 mt-2">
-            Docker: {webSearchStatus?.dockerAvailable ? (appLanguage === 'ru' ? 'доступен' : 'available') : (appLanguage === 'ru' ? 'не найден' : 'not found')}{webSearchStatus?.effectiveBaseUrl ? ` · URL: ${webSearchStatus.effectiveBaseUrl}` : ''}
+            {webSearchProvider === 'native-searxng' ? `Python: ${webSearchStatus?.pythonVersion ?? (appLanguage === 'ru' ? 'подготовится автоматически' : 'prepared automatically')}` : webSearchProvider === 'managed-searxng' ? `Docker: ${webSearchStatus?.dockerAvailable ? (appLanguage === 'ru' ? 'доступен' : 'available') : (appLanguage === 'ru' ? 'не найден' : 'not found')}` : ''}{webSearchStatus?.effectiveBaseUrl ? ` · URL: ${webSearchStatus.effectiveBaseUrl}` : ''}
           </div>
         </div>
       </SettingsSection>
@@ -1749,144 +1799,22 @@ function PromptsTab({
 // Research tab — advanced research-agent knobs + embed server + index + workflow
 // ---------------------------------------------------------------------------
 
-function ResearchTab({
-  appLanguage, cfg, onCfgChange,
-}: {
-  appLanguage: AppLanguage
-  cfg: AppConfig
-  onCfgChange: (patch: Partial<AppConfig>) => void
-}) {
+function InferenceSettings({ cfg, appLanguage, onCfgChange }: { cfg: AppConfig; appLanguage: AppLanguage; onCfgChange: (patch: Partial<AppConfig>) => void }) {
   const L = appLanguage === 'ru'
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false), [error, setError] = useState('')
   const [draftPath, setDraftPath] = useState(cfg.speculativeDraftModelPath ?? '')
   useEffect(() => { setDraftPath(cfg.speculativeDraftModelPath ?? '') }, [cfg.speculativeDraftModelPath])
-  const [embedState, setEmbedState] = useState<{ isRunning: boolean; modelDownloaded: boolean; modelPath: string | null; defaultModelPath: string; apiUrl: string } | null>(null)
-  const [embedBusy, setEmbedBusy] = useState<'download' | 'start' | 'stop' | null>(null)
-  const [embedPct, setEmbedPct] = useState<number | null>(null)
-  const [embedError, setEmbedError] = useState<string | null>(null)
-  const [indexStats, setIndexStats] = useState<{ chunks: number; docs: number; hasVectors: boolean } | null>(null)
-  const [indexBusy, setIndexBusy] = useState(false)
-  const [indexProgress, setIndexProgress] = useState<{ done: number; total: number } | null>(null)
-  const [workspaceForIndex, setWorkspaceForIndex] = useState<string>('')
-
-  const refreshEmbed = async () => {
-    try { setEmbedState(await window.api.embedStatus()) } catch {}
-  }
-  const refreshIndex = async (ws: string) => {
-    if (!ws) { setIndexStats(null); return }
-    try { setIndexStats(await window.api.knowledgeIndexStats(ws)) } catch {}
-  }
-
-  useEffect(() => {
-    refreshEmbed()
-    const offDl = window.api.onEmbedDownloadProgress((pct) => setEmbedPct(pct))
-    const offIdx = window.api.onKnowledgeIndexProgress((p) => setIndexProgress(p))
-    // Best-effort get current workspace from the URL hash or cfg — but cfg has no workspace field,
-    // so we rely on the status bar: the user will see "Index not available" until they pick a workspace.
-    // Use the active session's workspace via a simple probe:
-    ;(async () => {
-      try {
-        const recents = await window.api.getRecentWorkspaces()
-        if (recents && recents[0]) {
-          setWorkspaceForIndex(recents[0])
-          refreshIndex(recents[0])
-        }
-      } catch {}
-    })()
-    return () => { offDl(); offIdx() }
-  }, [])
-
   const saveCfg = async (patch: Partial<AppConfig>) => {
-    setSaving(true)
-    setSaveError(null)
-    try {
-      await window.api.saveConfig(patch)
-      onCfgChange(patch)
-    } catch (error: any) {
-      setSaveError(String(error?.message ?? error))
-    } finally { setSaving(false) }
+    setSaving(true); setError('')
+    try { await window.api.saveConfig(patch); onCfgChange(patch) }
+    catch (e: any) { setError(e.message ?? String(e)) }
+    finally { setSaving(false) }
   }
-
-  return (
-    <div className="space-y-6">
-      {saveError && <p role="alert" className="text-sm text-red-400">{saveError}</p>}
-      {/* Workflow */}
-      <SettingsSection
-        title={L ? 'Рабочий процесс агента' : 'Agent workflow'}
-        description={L ? 'Управление паузами на саморефлексию, автоверификацией источников и human-in-the-loop одобрением планов.' : 'Controls self-reflection pauses, automatic source verification, and human-in-the-loop plan approvals.'}
-      >
-        <div className="space-y-3">
-          <label className="flex items-start gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={!!cfg.approvalForPlans}
-              onChange={(e) => saveCfg({ approvalForPlans: e.target.checked })}
-              className="mt-0.5 accent-blue-500"
-            />
-            <div>
-              <div className="text-sm text-zinc-200">{L ? 'Запрашивать подтверждение плана' : 'Require plan approval'}</div>
-              <div className="text-[11px] text-zinc-500">{L ? 'Перед тем как агент запустит план исследования, он покажет его пользователю.' : 'Before the agent starts a research plan, it will show it to you for approval.'}</div>
-            </div>
-          </label>
-          <label className="flex items-start gap-2.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={!!cfg.autoVerifyBeforeReport}
-              onChange={(e) => saveCfg({ autoVerifyBeforeReport: e.target.checked })}
-              className="mt-0.5 accent-blue-500"
-            />
-            <div>
-              <div className="text-sm text-zinc-200">{L ? 'Проверять ссылки перед отчётом' : 'Verify sources before report'}</div>
-              <div className="text-[11px] text-zinc-500">{L ? 'Автоматически вызывает verify_sources перед generate_report и помечает мёртвые ссылки.' : 'Automatically runs verify_sources before generate_report and flags dead links.'}</div>
-            </div>
-          </label>
-          <div>
-            <div className="text-sm text-zinc-200 mb-1">{L ? 'Саморефлексия supervisor' : 'Supervisor auto-reflection'}</div>
-            <div className="text-[11px] text-zinc-500 mb-2">{L ? 'Каждые N итераций агент сам делает паузу и вызывает reflect. 0 = выключено (deep-research всё равно активирует).' : 'Every N iterations the agent pauses and calls reflect. 0 = off (deep-research enables it anyway).'}</div>
-            <input
-              type="number"
-              min={0}
-              max={50}
-              value={cfg.supervisorAutoReflectEvery ?? 0}
-              onChange={(e) => saveCfg({ supervisorAutoReflectEvery: Math.max(0, Math.min(50, Number(e.target.value) || 0)) })}
-              className="w-28 px-3 py-1.5 bg-zinc-900 border border-zinc-700 rounded-lg text-sm text-zinc-200 focus:border-blue-500 outline-none"
-            />
-          </div>
-        </div>
-      </SettingsSection>
-
-      {/* Academic API hints */}
-      <SettingsSection
-        title={L ? 'Академические API' : 'Academic APIs'}
-        description={L ? 'Опциональные контактные email и ключи для вежливого использования API Crossref и Semantic Scholar.' : 'Optional contact emails / API keys for polite use of Crossref and Semantic Scholar.'}
-      >
-        <div className="space-y-3">
-          <div>
-            <label className="text-sm text-zinc-200">Crossref <span className="text-zinc-500 text-[11px]">mailto</span></label>
-            <input
-              type="email"
-              placeholder="you@example.com"
-              value={cfg.crossrefMailto ?? ''}
-              onChange={(e) => saveCfg({ crossrefMailto: e.target.value })}
-              className="mt-1 w-full px-3 py-1.5 bg-zinc-900 border border-zinc-700 rounded-lg text-sm text-zinc-200 focus:border-blue-500 outline-none"
-            />
-            <p className="text-[11px] text-zinc-500 mt-1">{L ? 'Вежливый пул Crossref даёт более стабильные ответы.' : 'Crossref polite pool gives more stable responses.'}</p>
-          </div>
-          <div>
-            <label className="text-sm text-zinc-200">Semantic Scholar <span className="text-zinc-500 text-[11px]">API key</span></label>
-            <input
-              type="password"
-              placeholder={L ? '(не обязательно)' : '(optional)'}
-              value={cfg.semanticScholarApiKey ?? ''}
-              onChange={(e) => saveCfg({ semanticScholarApiKey: e.target.value })}
-              className="mt-1 w-full px-3 py-1.5 bg-zinc-900 border border-zinc-700 rounded-lg text-sm text-zinc-200 focus:border-blue-500 outline-none"
-            />
-            <p className="text-[11px] text-zinc-500 mt-1">{L ? 'Без ключа работает публичный rate-limit.' : 'Without a key, the public rate limit applies.'}</p>
-          </div>
-        </div>
-      </SettingsSection>
-
+  return <details className="mt-5 rounded-2xl border border-zinc-800 p-4">
+    <summary className="cursor-pointer text-sm text-zinc-300">{L ? 'Дополнительно: ускорение модели' : 'Advanced: inference acceleration'}</summary>
+    <p className="my-3 text-xs text-zinc-500">{L ? 'Эти параметры сохраняются сразу. Для тонкой настройки конкретного оборудования.' : 'These parameters save immediately. Tune for your hardware.'}</p>
+    {error && <p role="alert" className="mb-3 text-xs text-red-300">{error}</p>}
+    <fieldset disabled={saving}>
       <SettingsSection
         title={L ? 'Ускорение локальной модели' : 'Local inference acceleration'}
         description={L ? 'В простое сервер перезапускается автоматически. Если исследование активно, перезапустите сервер после его завершения. Методы ускорения проверяются на совместимость со сборкой. DFlash 2 требует отдельный draft GGUF; скорость зависит от оборудования.' : 'The server restarts automatically when idle; during a run, restart it after completion. Methods require a compatible build. DFlash 2 needs a separate draft GGUF; speed depends on hardware.'}
@@ -1896,9 +1824,9 @@ function ResearchTab({
             {L ? 'Глубина рассуждений' : 'Reasoning effort'}
             <select value={cfg.reasoningEffort ?? 'default'} onChange={(e) => saveCfg({ reasoningEffort: e.target.value as AppConfig['reasoningEffort'] })} className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
               <option value="default">{L ? 'Как в модели' : 'Model default'}</option>
-              <option value="low">{L ? 'Low — быстрее' : 'Low — faster'}</option>
-              <option value="medium">Medium</option>
-              <option value="xhigh">{L ? 'XHigh — глубокий анализ' : 'XHigh — deep analysis'}</option>
+              <option value="low">{L ? 'Низкая — быстрее' : 'Low — faster'}</option>
+              <option value="medium">{L ? 'Средняя' : 'Medium'}</option>
+              <option value="xhigh">{L ? 'Максимальная — глубокий анализ' : 'XHigh — deep analysis'}</option>
             </select>
           </label>
           <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
@@ -1964,6 +1892,142 @@ function ResearchTab({
         </div>
       </SettingsSection>
 
+    </fieldset>
+  </details>
+}
+
+function ResearchTab({
+  appLanguage, cfg, onCfgChange, workspace,
+}: {
+  appLanguage: AppLanguage
+  cfg: AppConfig
+  workspace: string
+  onCfgChange: (patch: Partial<AppConfig>) => void
+}) {
+  const L = appLanguage === 'ru'
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [embedState, setEmbedState] = useState<{ isRunning: boolean; modelDownloaded: boolean; modelPath: string | null; defaultModelPath: string; apiUrl: string } | null>(null)
+  const [embedBusy, setEmbedBusy] = useState<'download' | 'start' | 'stop' | null>(null)
+  const [embedPct, setEmbedPct] = useState<number | null>(null)
+  const [embedError, setEmbedError] = useState<string | null>(null)
+  const [indexStats, setIndexStats] = useState<{ chunks: number; docs: number; hasVectors: boolean } | null>(null)
+  const [indexBusy, setIndexBusy] = useState(false)
+  const [indexProgress, setIndexProgress] = useState<{ done: number; total: number } | null>(null)
+  const [workspaceForIndex, setWorkspaceForIndex] = useState<string>('')
+
+  const refreshEmbed = async () => {
+    try { setEmbedState(await window.api.embedStatus()) } catch {}
+  }
+  const refreshIndex = async (ws: string) => {
+    if (!ws) { setIndexStats(null); return }
+    try { setIndexStats(await window.api.knowledgeIndexStats(ws)) } catch {}
+  }
+
+  useEffect(() => {
+    refreshEmbed()
+    const offDl = window.api.onEmbedDownloadProgress((pct) => setEmbedPct(pct))
+    const offIdx = window.api.onKnowledgeIndexProgress((p) => setIndexProgress(p))
+    setWorkspaceForIndex(workspace)
+    setIndexStats(null)
+    void refreshIndex(workspace)
+    return () => { offDl(); offIdx() }
+  }, [workspace])
+
+  const saveCfg = async (patch: Partial<AppConfig>) => {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await window.api.saveConfig(patch)
+      onCfgChange(patch)
+    } catch (error: any) {
+      setSaveError(String(error?.message ?? error))
+    } finally { setSaving(false) }
+  }
+
+  return (
+    <div className="space-y-6">
+      {saveError && <p role="alert" className="text-sm text-red-400">{saveError}</p>}
+      {/* Workflow */}
+      <SettingsSection
+        title={L ? 'Порядок исследования' : 'Research workflow'}
+        description={L ? 'Подтверждение плана, проверка источников и периодический пересмотр хода исследования.' : 'Controls self-reflection pauses, automatic source verification, and human-in-the-loop plan approvals.'}
+      >
+        <div className="space-y-3">
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!cfg.approvalForPlans}
+              onChange={(e) => saveCfg({ approvalForPlans: e.target.checked })}
+              className="mt-0.5 accent-blue-500"
+            />
+            <div>
+              <div className="text-sm text-zinc-200">{L ? 'Запрашивать подтверждение плана' : 'Require plan approval'}</div>
+              <div className="text-[11px] text-zinc-500">{L ? 'Перед тем как агент запустит план исследования, он покажет его пользователю.' : 'Before the agent starts a research plan, it will show it to you for approval.'}</div>
+            </div>
+          </label>
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!!cfg.autoVerifyBeforeReport}
+              onChange={(e) => saveCfg({ autoVerifyBeforeReport: e.target.checked })}
+              className="mt-0.5 accent-blue-500"
+            />
+            <div>
+              <div className="text-sm text-zinc-200">{L ? 'Проверять ссылки перед отчётом' : 'Verify sources before report'}</div>
+              <div className="text-[11px] text-zinc-500">{L ? 'Проверяет доступность ссылок перед отчётом и отмечает недоступные источники.' : 'Automatically runs verify_sources before generate_report and flags dead links.'}</div>
+            </div>
+          </label>
+          <div>
+            <div className="text-sm text-zinc-200 mb-1">{L ? 'Пересмотр хода работы' : 'Supervisor auto-reflection'}</div>
+            <div className="text-[11px] text-zinc-500 mb-2">{L ? 'Как часто агент пересматривает ход работы, в шагах. 0 — выключено; углублённое исследование включает эту проверку отдельно.' : 'Every N iterations the agent pauses and calls reflect. 0 = off (deep-research enables it anyway).'}</div>
+            <input
+              type="number"
+              min={0}
+              max={50}
+              value={cfg.supervisorAutoReflectEvery ?? 0}
+              onChange={(e) => saveCfg({ supervisorAutoReflectEvery: Math.max(0, Math.min(50, Number(e.target.value) || 0)) })}
+              className="w-28 px-3 py-1.5 bg-zinc-900 border border-zinc-700 rounded-lg text-sm text-zinc-200 focus:border-blue-500 outline-none"
+            />
+          </div>
+        </div>
+      </SettingsSection>
+
+      {/* Academic API hints */}
+      <SettingsSection
+        title={L ? 'Академические API' : 'Academic APIs'}
+        description={L ? 'Опциональные контактные email и ключи для вежливого использования API Crossref и Semantic Scholar.' : 'Optional contact emails / API keys for polite use of Crossref and Semantic Scholar.'}
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="text-sm text-zinc-200">Crossref <span className="text-zinc-500 text-[11px]">mailto</span></label>
+            <input
+              type="email"
+              placeholder="you@example.com"
+              value={cfg.crossrefMailto ?? ''}
+              onChange={(e) => saveCfg({ crossrefMailto: e.target.value })}
+              className="mt-1 w-full px-3 py-1.5 bg-zinc-900 border border-zinc-700 rounded-lg text-sm text-zinc-200 focus:border-blue-500 outline-none"
+            />
+            <p className="text-[11px] text-zinc-500 mt-1">{L ? 'Вежливый пул Crossref даёт более стабильные ответы.' : 'Crossref polite pool gives more stable responses.'}</p>
+          </div>
+          <div>
+            <label className="text-sm text-zinc-200">Semantic Scholar <span className="text-zinc-500 text-[11px]">API key</span></label>
+            <input
+              type="password"
+              placeholder={L ? '(не обязательно)' : '(optional)'}
+              value={cfg.semanticScholarApiKey ?? ''}
+              onChange={(e) => saveCfg({ semanticScholarApiKey: e.target.value })}
+              className="mt-1 w-full px-3 py-1.5 bg-zinc-900 border border-zinc-700 rounded-lg text-sm text-zinc-200 focus:border-blue-500 outline-none"
+            />
+            <p className="text-[11px] text-zinc-500 mt-1">{L ? 'Без ключа действуют ограничения публичного доступа.' : 'Without a key, the public rate limit applies.'}</p>
+          </div>
+        </div>
+      </SettingsSection>
+
+      <details className="rounded-2xl border border-zinc-800 bg-zinc-900/20 p-4">
+        <summary className="cursor-pointer text-sm text-zinc-300">{L ? 'Дополнительно: бюджет исследования' : 'Advanced: research budget'}</summary>
+        <p className="mt-2 text-xs text-zinc-500">{L ? 'Лимиты отбора источников и контекста исследования. Начните со значений по умолчанию.' : 'Source screening and research context limits. Start with the defaults.'}</p>
+        <div className="mt-4 space-y-4">
       {/* Semantic screening budget */}
       <SettingsSection
         title={L ? 'Бюджет ИИ-отбора источников' : 'AI source-screening budget'}
@@ -2011,6 +2075,9 @@ function ResearchTab({
           <span className="text-[11px] text-zinc-500">{L ? 'по умолчанию 12000' : 'default 12000'}</span>
         </div>
       </SettingsSection>
+
+        </div>
+      </details>
 
       {/* Embed server */}
       <SettingsSection
@@ -2098,19 +2165,19 @@ function ResearchTab({
       {/* Knowledge index */}
       <SettingsSection
         title={L ? 'Индекс знаний' : 'Knowledge index'}
-        description={L ? 'Гибридный BM25 + вектор индекс по .research/ и сохранённым находкам текущего workspace.' : 'Hybrid BM25 + vector index over .research/ and saved findings for the current workspace.'}
+        description={L ? 'Поиск по материалам исследований и сохранённым находкам текущего проекта: по словам и по смыслу.' : 'Hybrid BM25 + vector index over .research/ and saved findings for the current workspace.'}
       >
         <div className="space-y-3">
           <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3 text-[11px]">
             <div className="flex items-center gap-3 flex-wrap">
-              <span className="text-zinc-500">{L ? 'Workspace:' : 'Workspace:'}</span>
+              <span className="text-zinc-500">{L ? 'Проект:' : 'Workspace:'}</span>
               <span className="text-zinc-300 font-mono truncate max-w-[260px]" title={workspaceForIndex || '(none)'}>
                 {workspaceForIndex || (L ? '(не выбран)' : '(none)')}
               </span>
             </div>
             {indexStats ? (
               <div className="mt-2 text-zinc-400">
-                {L ? 'Чанков:' : 'Chunks:'} <span className="font-mono text-zinc-200">{indexStats.chunks}</span>
+                {L ? 'Фрагментов:' : 'Chunks:'} <span className="font-mono text-zinc-200">{indexStats.chunks}</span>
                 <span className="mx-2">·</span>
                 {L ? 'документов:' : 'documents:'} <span className="font-mono text-zinc-200">{indexStats.docs}</span>
                 <span className="mx-2">·</span>

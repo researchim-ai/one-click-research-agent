@@ -1,8 +1,32 @@
 import { it, expect } from 'vitest'
-import { needsRussianPresentation, validateTaskLanguage } from '../electron/task-language'
+import { needsRussianPresentation, validateTaskLanguage, localizeTaskStatusWords, alignRequiredAnswerCase } from '../electron/task-language'
 import { TASK_TOOLS, taskToolDefinitions } from '../electron/task-tools'
 import { taskCheckLabel, taskReasonLabel } from '../src/utils/task-presentation'
 import { beginTask, verifyTask, recheckTask } from '../electron/task-state'
+
+it('aligns the case of required prose without inventing missing text or rewriting code and citations', () => {
+  expect(alignRequiredAnswerCase('### Что изменилось\nТесты 8/8\n### Ограничения',['что изменилось','8/8','ограничения'])).toBe('### что изменилось\nТесты 8/8\n### ограничения')
+  const protectedText='`Foo` "Foo"\n> Foo\n```js\nconst Foo=1\n```\nhttps://example.test/Foo'
+  expect(alignRequiredAnswerCase(protectedText,['foo'])).toBe(protectedText)
+  expect(alignRequiredAnswerCase('[Foo](/tmp/Foo)',['foo'])).toBe('[Foo](/tmp/Foo)')
+  expect(alignRequiredAnswerCase('No result yet',['TOKEN_42'])).toBe('No result yet')
+  expect(localizeTaskStatusWords(alignRequiredAnswerCase('passed',['PASSED']),'ru',['PASSED'])).toBe('PASSED')
+})
+
+it('localizes known status prose while preserving exact evidence, links, code and required answer literals', () => {
+  const text='Проверка — passed. Задание completed. `passed` "failed" https://example.test/passed\n```js\nconst pending = true\n```\nТочный ответ: TASK_SUCCESS\nfailed'
+  const result=localizeTaskStatusWords(text,'ru',['TASK_SUCCESS'])
+  expect(result).toContain('Проверка — пройдено. Задание завершено.')
+  expect(result).toContain('`passed` "failed" https://example.test/passed')
+  expect(result).toContain('const pending = true')
+  expect(result).toContain('TASK_SUCCESS\nне пройдено')
+  expect(localizeTaskStatusWords('passed','ru',['passed'])).toBe('passed')
+  expect(localizeTaskStatusWords('> Original result: passed\nСтатус: passed','ru')).toBe('> Original result: passed\nСтатус: пройдено')
+  expect(localizeTaskStatusWords(text,'en')).toBe(text)
+  expect(localizeTaskStatusWords('[passed](/tmp/passed)\nСтатус: passed','ru')).toBe('[passed](/tmp/passed)\nСтатус: пройдено')
+  expect(localizeTaskStatusWords('Research completed. All quality gates passed.','ru')).toBe('Research completed. All quality gates passed.')
+  expect(localizeTaskStatusWords('- `node verify.cjs` → `PUBLIC_CHECKS_OK`, exit code 0.','ru',['PUBLIC_CHECKS_OK'])).toBe('- `node verify.cjs` → `PUBLIC_CHECKS_OK`, код завершения 0.')
+})
 
 it('rejects English generated plan text in Russian mode without changing technical literals', () => {
   expect(validateTaskLanguage({ steps: [{ id: 'read', title: 'Read input.json', status: 'doing' }] }, 'ru')).toContain('по-русски')
@@ -50,4 +74,20 @@ it('preserves observed JSON field labels without exempting unrelated English pro
   expect(taskAnswerLanguageIssue('Готово.\n- **count**: passed', 'ru', [], fields)).toBe(true)
   expect(taskAnswerLanguageIssue('Готово.\nCount the files and return all results.', 'ru', [], fields)).toBe(true)
   expect(taskAnswerLanguageIssue('Готово.\n- **unknown_label**: `17`', 'ru', [], fields)).toBe(false) // snake_case identifiers are preserved independently
+})
+it('accepts Russian project summaries with Latin technical headings, model names and table labels',async()=>{
+ const {taskAnswerLanguageIssue}=await import('../electron/task-language')
+ const text='Судя по всему, в проекте было несколько направлений.\n\n## Что уже сделано\n\n### 1. BDH-CQ — воспроизведение\n- Результат: проверка завершена, unseen tasks ещё нужно изучить.\n\n### 2. Small reasoning models (1B-4B) — landscape\n- Статус: исследование завершено.\n\n| Method | Score |\n|---|---|\n| Qwen3-1.7B + GRPO | 0.42 |\n\nКакой вариант тебя интересует?'
+ expect(taskAnswerLanguageIssue(text,'ru')).toBe(false)
+ expect(taskAnswerLanguageIssue(text+'\nThe requested verification has finished.','ru')).toBe(true)
+ expect(taskAnswerLanguageIssue('## Results\nThe requested verification has finished.','ru')).toBe(true)
+})
+it('rejects localization that loses measurements, code, identifiers or links',async()=>{
+ const {preservesAnswerPayload}=await import('../electron/task-language')
+ const original='Model Qwen3-1.7B reached 42% on 100 cases. Run `python train.py`. See [Source](https://example.invalid/paper).'
+ const translated='Модель Qwen3-1.7B достигла 42% на 100 примерах. Запуск: `python train.py`. Источник: [Source](https://example.invalid/paper).'
+ expect(preservesAnswerPayload(original,translated)).toBe(true)
+ expect(preservesAnswerPayload(original,translated.replace('42%','43%'))).toBe(false)
+ expect(preservesAnswerPayload(original,translated.replace('Qwen3-1.7B','Qwen3-1.8B'))).toBe(false)
+ expect(preservesAnswerPayload(original,translated.replace('`python train.py`','`python other.py`'))).toBe(false)
 })

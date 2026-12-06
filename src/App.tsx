@@ -4,6 +4,7 @@ import { TaskStrip } from './components/TaskStrip'
 import { useAgentTask } from './hooks/useAgentTask'
 import { useAgent } from './hooks/useAgent'
 import { useEditor } from './hooks/useEditor'
+import { usePanelFocus } from './hooks/usePanelFocus'
 import { useResizable } from './hooks/useResizable'
 import { Sidebar } from './components/Sidebar'
 import { EditorTabs } from './components/EditorTabs'
@@ -15,6 +16,9 @@ import { Terminal } from './components/Terminal'
 import { SetupWizard } from './components/SetupWizard'
 import { StatusBar } from './components/StatusBar'
 import { SessionTabs } from './components/SessionTabs'
+import { useWorkspaceLayout } from './hooks/useWorkspaceLayout'
+import { TaskNavigation } from './components/TaskNavigation'
+import { TaskResults } from './components/TaskResults'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SourcesPanel } from './components/SourcesPanel'
 import { ResearchArtifacts } from './components/ResearchArtifacts'
@@ -24,6 +28,7 @@ import { ResearchLibrary } from './components/ResearchLibrary'
 import { RunActivityDrawer } from './components/RunActivityDrawer'
 import { useRunActivity } from './hooks/useRunActivity'
 import { TitleBar } from './components/TitleBar'
+import { AppBrand } from './components/AppBrand'
 import { DiffViewer } from './components/DiffViewer'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { normalizeExternalHttpUrl } from './utils/external-links'
@@ -33,8 +38,18 @@ import { makeResearchRunDirFromTopic } from '../research-slug'
 import { normalizeAllowedSearchTools, searchSourceLabel } from '../search-sources'
 
 export function App() {
+  const [layout, chooseLayout] = useWorkspaceLayout()
+  const editorFirst = layout === 'editor'
+  const [editorResultHidden, setEditorResultHidden] = useState(false)
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
   const [taskOverview, setTaskOverview] = useState(false)
+  const [resultHidden, setResultHidden] = useState(true)
+  const [filesOpen, setFilesOpen] = useState(false)
+  const [filesSection, setFilesSection] = useState<'files' | 'changes'>('files')
+  const [navigationHidden, setNavigationHidden] = useState(false)
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 1100)
+  const filesPanelRef = useRef<HTMLDivElement>(null), resultPaneRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { const resize = () => setNarrow(window.innerWidth <= 1100); window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize) }, [])
   const [composeRequest, setComposeRequest] = useState<{ id: number; text?: string; scope: string; target?: 'approval' }>()
   const {
     messages, busy, status, downloadProgress, buildStatus,
@@ -43,20 +58,31 @@ export function App() {
     sendMessage, startResearchRun, resetChat, pollStatus, respondApproval, cancel,
     queuedMessages, removeQueuedMessage,
     sessions, activeSessionId,
-    newSession, switchToSession, removeSession, runningProjects, openRunningProject,
+    newSession, switchToSession, removeSession, runningProjects, openRunningProject, managedJobs,
   } = useAgent()
   const awaitingApproval = messages.some(m => m.toolCalls?.some(t => t.approvalStatus === 'pending'))
 
+  const scope = JSON.stringify([workspace, activeSessionId])
+  const visibleScope = useRef(scope), diffRequest = useRef(0)
+  visibleScope.current = scope
   const {
     openFiles, activeFile, activeFilePath,
     openFile, closeFile, closeAll, closeOthers, refreshFile, updateFileContent, setActiveFilePath,
-  } = useEditor()
+  } = useEditor(scope)
+
+  const openWorkspaceFile = useCallback((path: string) => {
+    setTaskOverview(false)
+    setDiffView(null)
+    setResultHidden(false)
+    setEditorResultHidden(false)
+    setFilesOpen(false)
+    void openFile(path)
+  }, [openFile])
 
   const [setupDone, setSetupDone] = useState(false)
   const [terminalOpen, setTerminalOpen] = useState(false)
   const [codeRefs, setCodeRefs] = useState<CodeReference[]>([])
   const codeRefScope = useRef('')
-  const scope = JSON.stringify([workspace, activeSessionId])
   const visibleCodeRefs = codeRefScope.current === scope ? codeRefs : []
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<string | undefined>(undefined)
@@ -64,13 +90,12 @@ export function App() {
   const [newResearchSeq, setNewResearchSeq] = useState(0)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [runActivityOpen, setRunActivityOpen] = useState(false)
-  const runActivity = useRunActivity(activeSessionId, workspace)
+  const runActivity = useRunActivity(messages, busy, agentActivity)
   const taskState = useAgentTask(workspace, activeSessionId)
   const activeResearchDir = taskState.task?.protocol === 'general' ? null : sessions.find(s => s.id === activeSessionId)?.researchOutputDir ?? null
   const [diffView, setDiffView] = useState<{ filePath: string; original: string; modified: string } | null>(null)
   const [externalLinksEnabled, setExternalLinksEnabled] = useState(true)
   const [appLanguage, setAppLanguage] = useState<'ru' | 'en'>('ru')
-  const [generationMode, setGenerationMode] = useState<'thinking' | 'instruct'>('thinking')
   const [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null)
   const [citationHighlight, setCitationHighlight] = useState<{ n: number; token: number } | null>(null)
   const handleCitationClick = useCallback((n: number) => {
@@ -96,16 +121,10 @@ export function App() {
       .then((cfg) => {
         setExternalLinksEnabled(cfg.externalLinksEnabled ?? true)
         setAppLanguage(cfg.appLanguage ?? 'ru')
-        setGenerationMode(cfg.generationMode === 'instruct' ? 'instruct' : 'thinking')
       })
       .catch(() => setExternalLinksEnabled(true))
   }, [settingsOpen])
 
-  const toggleGenerationMode = useCallback(async () => {
-    const next = generationMode === 'thinking' ? 'instruct' : 'thinking'
-    setGenerationMode(next)
-    await window.api?.saveConfig?.({ generationMode: next }).catch(() => {})
-  }, [generationMode])
 
   useEffect(() => {
     if (!fileMenuOpen) return
@@ -116,29 +135,36 @@ export function App() {
     return () => document.removeEventListener('mousedown', onOutside)
   }, [fileMenuOpen])
 
-  const handleOpenDiff = useCallback(async (filePath: string) => {
+  const handleOpenDiff = useCallback(async (filePath: string, previousPath?: string) => {
     if (!workspace || !window.api?.getGitFileAtHead || !window.api?.readFileContent) return
-    const sep = workspace.includes('\\') ? '\\' : '/'
+    const request = ++diffRequest.current
     const rel = filePath.startsWith(workspace)
       ? filePath.slice(workspace.length).replace(/^[/\\]+/, '').replace(/[/\\]+/g, '/')
       : filePath
     try {
       const [original, fileData] = await Promise.all([
-        window.api.getGitFileAtHead(workspace, rel),
-        window.api.readFileContent(filePath),
+        window.api.getGitFileAtHead(workspace, previousPath ?? rel),
+        window.api.readFileContent(filePath).catch(error => { if (/\bENOENT\b/.test(String(error))) return null; throw error }),
       ])
+      if (visibleScope.current !== scope || request !== diffRequest.current) return
+      setTaskOverview(false)
+      setResultHidden(false)
+      setEditorResultHidden(false)
       setDiffView({
         filePath,
         original: original ?? '',
         modified: fileData?.content ?? '',
       })
     } catch {
-      setDiffView(null)
+      if (visibleScope.current === scope && request === diffRequest.current) setDiffView(null)
     }
-  }, [workspace])
+  }, [workspace, scope])
 
   useEffect(() => {
-    if (autoOpenFile?.path) openFile(autoOpenFile.path)
+    if (autoOpenFile?.path && autoOpenFile.workspace === workspace && autoOpenFile.sessionId === activeSessionId) {
+      openWorkspaceFile(autoOpenFile.path)
+      void refreshFile(autoOpenFile.path) // refresh a clean tab if an earlier draft was already open
+    }
   }, [autoOpenFile?.token])
 
   const makeResearchRunDir = useCallback((topic: string): string => {
@@ -309,29 +335,22 @@ export function App() {
     setCodeRefs((prev) => prev.filter((_, i) => i !== index))
   }, [])
 
-  const sidebar = useResizable({
-    direction: 'left',
-    initialSize: 240,
-    minSize: 160,
-    maxSize: 480,
-    collapsedSize: 0,
-    collapseThreshold: 100,
-  })
-
-  const chat = useResizable({
-    direction: 'right',
-    initialSize: 420,
-    minSize: 280,
-    maxSize: 800,
-    collapsedSize: 40,
-    collapseThreshold: 180,
-  })
-
+  const resultPanel = useResizable({ direction: 'right', initialSize: 580, minSize: 320, maxSize: 1100 })
+  const editorFiles = useResizable({ direction: 'left', initialSize: 240, minSize: 160, maxSize: 480, collapsedSize: 40, collapseThreshold: 100 })
+  const editorChat = useResizable({ direction: 'right', initialSize: 420, minSize: 280, maxSize: 800 })
+  const showFiles = useCallback((section: 'files' | 'changes' = 'files') => {
+    setFilesSection(section)
+    if (editorFirst) editorFiles.setCollapsed(false)
+    else setFilesOpen(true)
+  }, [editorFirst, editorFiles.setCollapsed])
+  const showOverview = useCallback(() => { setTaskOverview(false); setResultHidden(false); setEditorResultHidden(false); setDiffView(null); setActiveFilePath(null) }, [setActiveFilePath])
+  const showChecks = useCallback(() => { setTaskOverview(true); setResultHidden(false); setEditorResultHidden(false) }, [])
   const focusConversation = useCallback((text?: string, target?: 'approval') => {
-    chat.setCollapsed(false)
+    setResultHidden(true)
+    setTerminalOpen(false)
     setComposeRequest(previous => ({ id: (previous?.id ?? 0) + 1, text, scope, target }))
-  }, [scope, chat.setCollapsed])
-  useEffect(() => { setTaskOverview(false) }, [scope])
+  }, [scope])
+  useEffect(() => { setTaskOverview(false); setResultHidden(true); setEditorResultHidden(false); setDiffView(null); setProjectSettingsOpen(false); setFilesOpen(false); setTerminalOpen(false); setRunActivityOpen(false); setLibraryOpen(false) }, [scope])
 
   const onBottomDragStart = useCallback(() => {
     setTerminalOpen(true)
@@ -402,7 +421,14 @@ export function App() {
   }
 
   const showTerminal = terminalOpen && !bottomPanel.collapsed
-  const showResultPanel = Boolean(taskOverview || activeFile || diffView || activeResearchDir || showTerminal)
+  const showResultPanel = Boolean(showTerminal || (editorFirst
+    ? !editorResultHidden
+    : !resultHidden && (taskOverview || taskState.task || activeFile || diffView || activeResearchDir)))
+  const resultModal = narrow && !editorFirst
+  const closeFiles = useCallback(() => setFilesOpen(false), [])
+  const closeResult = useCallback(() => { setResultHidden(true); setEditorResultHidden(true); setTerminalOpen(false) }, [])
+  usePanelFocus(filesOpen && !showSetup, filesPanelRef, closeFiles)
+  usePanelFocus(showResultPanel && !showSetup && !filesOpen && !settingsOpen && !projectSettingsOpen && !runActivityOpen, resultPaneRef, closeResult, resultModal)
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -475,7 +501,8 @@ export function App() {
           toggleTerminal()
           break
         case 'toggle-sidebar':
-          sidebar.setCollapsed(!sidebar.collapsed)
+          if (editorFirst) editorFiles.setCollapsed(!editorFiles.collapsed)
+          else setNavigationHidden(v => !v)
           break
       }
     })
@@ -487,15 +514,11 @@ export function App() {
       {/* Title bar with window controls */}
       {showSetup ? (
         <TitleBar>
-          <span className="text-[11px] font-semibold text-zinc-500 tracking-wide">
-            ⚡ One-Click Research Agent
-          </span>
+          <AppBrand className="text-[11px] font-semibold text-zinc-500 tracking-wide" />
         </TitleBar>
       ) : (
         <TitleBar>
-          <span className="text-[11px] font-semibold text-zinc-500 tracking-wide">
-            ⚡ One-Click Research Agent
-          </span>
+          <AppBrand className="text-[11px] font-semibold text-zinc-500 tracking-wide" />
           <div className="relative flex items-center gap-1" ref={fileMenuRef} style={{ WebkitAppRegion: 'no-drag' } as any}>
             <button
               type="button"
@@ -541,60 +564,11 @@ export function App() {
               </div>
             )}
           </div>
-          <button
-            onClick={toggleGenerationMode}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] cursor-pointer transition-colors ${
-              generationMode === 'thinking'
-                ? 'text-violet-200 bg-violet-500/15 hover:bg-violet-500/25'
-                : 'text-amber-200 bg-amber-500/15 hover:bg-amber-500/25'
-            }`}
-            style={{ WebkitAppRegion: 'no-drag' } as any}
-            title={appLanguage === 'ru'
-              ? (generationMode === 'thinking'
-                ? 'Режим генерации: Thinking (рассуждение). Нажми, чтобы переключить на Instruct. Переключение перезагружает модель (~30–60 с). Сэмплинг Qwen3.8: temp 1.0 · top_p 0.95 · top_k 20 · presence 0.0'
-                : 'Режим генерации: Instruct (без рассуждения). Нажми, чтобы переключить на Thinking. Переключение перезагружает модель (~30–60 с). Сэмплинг Qwen3.8: temp 0.7 · top_p 0.80 · top_k 20 · presence 0.5')
-              : (generationMode === 'thinking'
-                ? 'Generation mode: Thinking. Click to switch to Instruct. Switching reloads the model (~30–60s). Qwen3.8 sampling: temp 1.0 · top_p 0.95 · top_k 20 · presence 0.0'
-                : 'Generation mode: Instruct. Click to switch to Thinking. Switching reloads the model (~30–60s). Qwen3.8 sampling: temp 0.7 · top_p 0.80 · top_k 20 · presence 0.5')}
-          >
-            {generationMode === 'thinking'
-              ? (<><span aria-hidden>🧠</span>{appLanguage === 'ru' ? 'С рассуждением' : 'Thinking'}</>)
-              : (<><span aria-hidden>⚡</span>{appLanguage === 'ru' ? 'Быстрый ответ' : 'Instruct'}</>)}
-          </button>
-          <button
-            onClick={openNewResearch}
-            disabled={!workspace || busy}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
-            style={{ WebkitAppRegion: 'no-drag' } as any}
-            title={appLanguage === 'ru' ? 'Начать управляемое исследование' : 'Start managed research'}
-          >
-            {appLanguage === 'ru' ? 'Исследование' : 'New Research'}
-          </button>
-          <button
-            onClick={() => setLibraryOpen(true)}
-            disabled={!workspace}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 bg-zinc-800/60 hover:bg-zinc-700/70 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
-            style={{ WebkitAppRegion: 'no-drag' } as any}
-            title={appLanguage === 'ru' ? 'Библиотека проведённых исследований' : 'Library of past research runs'}
-          >
-            {appLanguage === 'ru' ? 'Мои исследования' : 'Library'}
-          </button>
-          <button
-            onClick={() => setRunActivityOpen((v) => !v)}
-            className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] cursor-pointer transition-colors ${
-              runActivityOpen ? 'text-blue-200 bg-blue-500/15' : 'text-zinc-400 hover:text-zinc-100 bg-zinc-800/60 hover:bg-zinc-700/70'
-            }`}
-            style={{ WebkitAppRegion: 'no-drag' } as any}
-            title={appLanguage === 'ru' ? 'Ход выполнения: фазы, инструменты, ошибки' : 'Run activity: phases, tools, failures'}
-          >
-            <span className={`inline-block w-1.5 h-1.5 rounded-full ${runActivity.running ? 'bg-blue-400 animate-pulse' : 'bg-zinc-600'}`} />
-            {appLanguage === 'ru' ? 'Ход' : 'Activity'}
-            {runActivity.failedCount > 0 && (
-              <span className="ml-0.5 px-1 rounded-full bg-red-500/20 text-red-300 text-[10px] leading-tight border border-red-500/40">
-                {runActivity.failedCount}
-              </span>
-            )}
-          </button>
+          {editorFirst && <button type="button" onClick={() => setRunActivityOpen(true)} className="px-3 py-1 text-[11px] text-zinc-400 hover:text-zinc-200" style={{ WebkitAppRegion: 'no-drag' } as any}>{appLanguage === 'ru' ? 'Ход работы' : 'Activity'}</button>}
+          <div role="group" aria-label={appLanguage === 'ru' ? 'Вид рабочего пространства' : 'Workspace layout'} className="ml-auto flex items-center rounded-md border border-zinc-700 p-0.5 text-[11px]" style={{ WebkitAppRegion: 'no-drag' } as any}>
+            <button type="button" aria-pressed={!editorFirst} title={appLanguage === 'ru' ? 'Проекты, задачи и диалог на первом плане' : 'Projects, tasks and conversation first'} onClick={() => { if (editorFirst && showResultPanel && (activeFile || diffView || taskOverview || taskState.task || activeResearchDir || showTerminal)) setResultHidden(false); chooseLayout('agent'); setFilesOpen(false) }} className={`rounded px-3 py-1 ${!editorFirst ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>{appLanguage === 'ru' ? 'Агент' : 'Agent'}</button>
+            <button type="button" aria-pressed={editorFirst} title={appLanguage === 'ru' ? 'Файлы, код, изменения и терминал на первом плане' : 'Files, code, changes and terminal first'} onClick={() => { if (!editorFirst) setEditorResultHidden(false); chooseLayout('editor'); setFilesOpen(false) }} className={`rounded px-3 py-1 ${editorFirst ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>{appLanguage === 'ru' ? 'Редактор' : 'Editor'}</button>
+          </div>
           <button
             onClick={() => { setSettingsTab('model'); setSettingsOpen(true) }}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 cursor-pointer transition-colors"
@@ -610,7 +584,17 @@ export function App() {
         </TitleBar>
       )}
 
-      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} initialTab={settingsTab} />
+      {!showSetup && !editorFirst && filesOpen && <div className="fixed inset-0 z-[90] flex justify-end" role="dialog" aria-modal="true" aria-label={appLanguage === 'ru' ? 'Файлы проекта' : 'Project files'}>
+        <button type="button" className="absolute inset-0 bg-black/50" aria-label={appLanguage === 'ru' ? 'Закрыть файлы' : 'Close files'} onClick={() => setFilesOpen(false)} />
+        <div ref={filesPanelRef} tabIndex={-1} className="relative h-full w-[380px] max-w-[90vw] border-l border-zinc-700 bg-zinc-950 outline-none">
+          <Sidebar key={workspace + filesSection} workspace={workspace} initialSection={filesSection} onWorkspaceChange={setWorkspace} onFileClick={openWorkspaceFile}
+            onCollapse={() => setFilesOpen(false)} onProjectSettings={() => { setFilesOpen(false); setProjectSettingsOpen(true) }} serverOnline={serverOnline} onReset={newSession}
+            onOpenTerminalAt={dir => { setFilesOpen(false); onOpenTerminalAt(dir) }} onOpenDiff={(path, previousPath) => { setFilesOpen(false); void handleOpenDiff(path, previousPath) }}
+            expandToPath={breadcrumbExpandTo ?? activeFilePath} activeFilePath={activeFilePath} appLanguage={appLanguage} />
+        </div>
+      </div>}
+      {projectSettingsOpen && workspace && <ProjectSettings key={workspace} workspace={workspace} language={appLanguage} onClose={() => setProjectSettingsOpen(false)} />}
+      <SettingsPanel workspace={workspace} language={appLanguage} open={settingsOpen} onClose={() => setSettingsOpen(false)} initialTab={settingsTab} />
       <NewResearchDialog
         key={newResearchSeq}
         open={newResearchOpen}
@@ -624,15 +608,16 @@ export function App() {
         workspace={workspace}
         appLanguage={appLanguage}
         onClose={() => setLibraryOpen(false)}
-        onOpenReport={openFile}
+        onOpenReport={openWorkspaceFile}
         onNewResearch={openNewResearch}
       />
       <RunActivityDrawer
+        key={scope}
         open={runActivityOpen}
         onClose={() => setRunActivityOpen(false)}
         workspace={workspace}
         appLanguage={appLanguage}
-        researchOutputDir={sessions.find((s) => s.id === activeSessionId)?.researchOutputDir ?? null}
+        researchOutputDir={activeResearchDir}
         steps={runActivity.steps}
         currentPhase={runActivity.currentPhase}
         activityLabel={runActivity.activityLabel}
@@ -675,39 +660,19 @@ export function App() {
         </div>
       )}
 
-      {!showSetup && <TaskStrip task={taskState.task} error={taskState.error} busy={busy} language={appLanguage}
-        awaitingApproval={awaitingApproval}
-        onDetails={() => setTaskOverview(v => !v)} onChat={() => focusConversation(undefined, awaitingApproval ? 'approval' : undefined)} onCancel={cancel} />}
-      <div className="flex flex-1 overflow-hidden">
-        {/* File tree sidebar */}
-        {!showSetup && <>
-        {sidebar.collapsed ? (
-          <button
-            onClick={() => sidebar.setCollapsed(false)}
-            className="w-10 bg-[#0d1117] border-r border-zinc-800/60 flex flex-col items-center pt-3 gap-2 shrink-0 cursor-pointer hover:bg-zinc-900/50 transition-colors"
-            title={appLanguage === 'ru' ? 'Развернуть панель' : 'Expand panel'}
-          >
-            <span className="text-sm">⚡</span>
-            <span className="text-[10px] text-zinc-600 [writing-mode:vertical-lr] rotate-180">{appLanguage === 'ru' ? 'Файлы' : 'Files'}</span>
-          </button>
-        ) : (
-          <div style={{ width: sidebar.size }} className="shrink-0 flex flex-col overflow-hidden">
-            <Sidebar
-              workspace={workspace}
-              onWorkspaceChange={setWorkspace}
-              onFileClick={openFile}
-              serverOnline={serverOnline}
-              onReset={resetChat}
-              onOpenTerminalAt={onOpenTerminalAt}
-              onOpenDiff={handleOpenDiff}
-              expandToPath={breadcrumbExpandTo ?? activeFilePath ?? null}
-              activeFilePath={activeFilePath}
-              appLanguage={appLanguage}
-            />
-          </div>
-        )}
-
-        <div className="resize-handle" onMouseDown={sidebar.onMouseDown} />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {!showSetup && !editorFirst && (navigationHidden ? <button type="button" onClick={() => setNavigationHidden(false)} aria-label={appLanguage === 'ru' ? 'Развернуть задачи' : 'Expand tasks'} className="w-10 shrink-0 border-r border-zinc-800 bg-[#0c1016] pt-4 text-zinc-500 [writing-mode:vertical-lr]">{appLanguage === 'ru' ? 'Проекты и задачи' : 'Projects and tasks'}</button> : <div className="task-navigation w-[248px] shrink-0 overflow-hidden">
+          <TaskNavigation workspace={workspace} sessions={sessions} activeSessionId={activeSessionId} running={runningProjects} task={taskState.task} language={appLanguage} busy={busy}
+            onWorkspace={setWorkspace} onSwitch={switchToSession} onNew={newSession} onRunning={run => void openRunningProject(run)} onResearch={openNewResearch} onLibrary={() => setLibraryOpen(true)}
+            onFiles={() => showFiles()} onRules={() => setProjectSettingsOpen(true)} onCollapse={() => setNavigationHidden(true)} onDelete={removeSession} />
+        </div>)}
+        {!showSetup && editorFirst && <>
+          {editorFiles.collapsed ? <button type="button" onClick={() => editorFiles.setCollapsed(false)} aria-label={appLanguage === 'ru' ? 'Развернуть файлы' : 'Expand files'} className="w-10 shrink-0 border-r border-zinc-800 bg-[#0c1016] pt-4 text-zinc-500 [writing-mode:vertical-lr]">{appLanguage === 'ru' ? 'Файлы' : 'Files'}</button> : <div style={{width:editorFiles.size}} className="shrink-0 overflow-hidden">
+            <Sidebar workspace={workspace} initialSection={filesSection} onWorkspaceChange={setWorkspace} onFileClick={openWorkspaceFile}
+              onCollapse={() => editorFiles.setCollapsed(true)} onProjectSettings={() => setProjectSettingsOpen(true)} serverOnline={serverOnline} onReset={newSession}
+              onOpenTerminalAt={onOpenTerminalAt} onOpenDiff={handleOpenDiff} expandToPath={breadcrumbExpandTo ?? activeFilePath} activeFilePath={activeFilePath} appLanguage={appLanguage} />
+          </div>}
+          {!editorFiles.collapsed && <div className="resize-handle" onMouseDown={editorFiles.onMouseDown} />}
         </>}
 
         {showSetup ? (
@@ -723,11 +688,67 @@ export function App() {
           </main>
         ) : (
           <>
+            <div data-layout={layout} className="workspace-surface relative flex min-w-0 flex-1 overflow-hidden">
+              <main aria-label={appLanguage === 'ru' ? 'Диалог задачи' : 'Task conversation'} style={editorFirst && showResultPanel ? {width:editorChat.size,maxWidth:'50%',minWidth:280} : undefined} className={`flex min-w-0 flex-col overflow-hidden ${editorFirst && showResultPanel ? (editorChat.collapsed ? 'hidden order-3' : 'order-3 shrink-0') : 'flex-1'}`}>
+                {editorFirst && runningProjects.length > 0 && <div className="flex shrink-0 flex-wrap gap-2 border-b border-zinc-800 px-3 py-2 text-xs text-zinc-400"><span>{appLanguage === 'ru' ? 'В работе:' : 'Running:'}</span>{runningProjects.map(run => <button key={JSON.stringify([run.workspace,run.sessionId])} title={run.workspace} onClick={() => void openRunningProject(run)} className="max-w-40 truncate text-blue-300">{run.workspace.split(/[/\\]/).filter(Boolean).pop()}{run.needsApproval ? (appLanguage === 'ru' ? ' · нужно решение' : ' · needs input') : ''}</button>)}</div>}
+                {editorFirst && <SessionTabs sessions={sessions} activeSessionId={activeSessionId} busy={false} runningSessionIds={runningProjects.filter(run => run.workspace === workspace).map(run => run.sessionId)} onNew={newSession} onNewResearch={openNewResearch} onSwitch={switchToSession} onDelete={removeSession} onCollapse={showResultPanel ? () => editorChat.setCollapsed(true) : undefined} appLanguage={appLanguage} />}
+                <TaskStrip task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} awaitingApproval={awaitingApproval}
+                  onDetails={showChecks} onChat={() => focusConversation(undefined, 'approval')} onCancel={cancel}
+                  onResult={taskState.task || activeResearchDir ? showOverview : undefined} onActivity={() => setRunActivityOpen(true)} onFiles={workspace ? () => showFiles() : undefined} />
+                <Chat
+                  key={scope}
+                  composeRequest={composeRequest?.scope === scope ? composeRequest : undefined}
+                  sessionId={activeSessionId}
+                  messages={messages}
+                  busy={busy}
+                  workspace={workspace}
+                  onSend={sendMessage}
+                  onCancel={cancel}
+                  onApproval={(id, approved) => respondApproval(id, approved)}
+                  codeRefs={visibleCodeRefs}
+                  onRemoveCodeRef={removeCodeRef}
+                  contextUsage={contextUsage}
+                  agentActivity={agentActivity}
+                  busyElapsedSec={busyElapsedSec}
+                  tokensPerSecond={tokensPerSecond}
+                  gpuResources={gpuResources}
+                  externalLinksEnabled={externalLinksEnabled}
+                  onOpenExternalLink={requestOpenExternalLink}
+                  appLanguage={appLanguage}
+                  onCitationClick={handleCitationClick}
+                  managedJobs={managedJobs}
+                  queuedMessages={queuedMessages}
+                  onRemoveQueued={removeQueuedMessage}
+                />
+                {activeResearchDir && <ResearchArtifacts
+                  key={scope + activeResearchDir}
+                  workspace={workspace}
+                  outputDir={activeResearchDir}
+                  appLanguage={appLanguage}
+                  onOpenFile={openWorkspaceFile}
+                />}
+                <SourcesPanel
+                  sessionId={activeSessionId}
+                  workspace={workspace}
+                  appLanguage={appLanguage}
+                  externalLinksEnabled={externalLinksEnabled}
+                  onOpenExternalLink={requestOpenExternalLink}
+                  highlightCitationToken={citationHighlight}
+                />
+              </main>
+              {editorFirst && showResultPanel && editorChat.collapsed && <button type="button" aria-label={appLanguage === 'ru' ? 'Развернуть диалог' : 'Expand conversation'} onClick={() => editorChat.setCollapsed(false)} className={`order-3 w-10 shrink-0 border-l border-zinc-800 py-3 text-xs [writing-mode:vertical-lr] ${awaitingApproval ? 'text-amber-300' : 'text-zinc-500'}`}>{awaitingApproval ? (appLanguage === 'ru' ? 'Нужно решение' : 'Needs input') : (appLanguage === 'ru' ? 'Диалог' : 'Conversation')}</button>}
+              {showResultPanel && <div className={`resize-handle ${editorFirst ? 'order-2' : 'workspace-result-divider'}`} onMouseDown={editorFirst ? editorChat.onMouseDown : resultPanel.onMouseDown} />}
             {/* Center: editor + bottom terminal */}
-            <div className={showResultPanel ? 'flex-1 flex flex-col overflow-hidden min-w-0' : 'hidden'}>
+            <div ref={resultPaneRef} tabIndex={-1} role={resultModal && showResultPanel ? 'dialog' : 'region'} aria-modal={resultModal && showResultPanel ? true : undefined} aria-label={appLanguage === 'ru' ? 'Результат задачи' : 'Task result'} aria-hidden={!showResultPanel} style={showResultPanel && !editorFirst ? { width: resultPanel.size, maxWidth: '60%' } : undefined} className={showResultPanel ? `workspace-result-pane is-open outline-none flex flex-col overflow-hidden min-w-0 border-l border-zinc-800 ${editorFirst ? 'order-1 flex-1' : 'shrink-0'}` : 'hidden'}>
+              {showResultPanel && <>
+              <nav aria-label={appLanguage === 'ru' ? 'Рабочая область' : 'Work area'} className="flex shrink-0 items-center gap-1 border-b border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
+                <button type="button" aria-pressed={!taskOverview} onClick={showOverview} className={`rounded-md px-3 py-1.5 ${!taskOverview ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900'}`}>{activeResearchDir ? (appLanguage === 'ru' ? 'Исследование' : 'Research') : (appLanguage === 'ru' ? 'Результат' : 'Result')}</button>
+                <button type="button" aria-pressed={taskOverview} onClick={() => setTaskOverview(true)} className={`rounded-md px-3 py-1.5 ${taskOverview ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:bg-zinc-900'}`}>{appLanguage === 'ru' ? 'План и проверки' : 'Plan and checks'}</button>
+                <button type="button" aria-label={appLanguage === 'ru' ? 'Скрыть рабочую область' : 'Hide work area'} title={appLanguage === 'ru' ? 'Вернуться к диалогу' : 'Return to conversation'} className="ml-auto rounded px-2 py-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" onClick={() => { setResultHidden(true); setEditorResultHidden(true); closeTerminal() }}>✕</button>
+              </nav>
               {/* Editor */}
               <div className="flex-1 flex flex-col overflow-hidden bg-[#0d1117]">
-                {taskOverview ? <TaskDashboard task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} onSend={sendMessage} onResearch={openNewResearch} workspace={workspace} onOpenFile={path => { setTaskOverview(false); openFile(path) }} onCompose={focusConversation} /> : diffView ? (
+                {taskOverview ? <TaskDashboard task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} onSend={sendMessage} onResearch={openNewResearch} workspace={workspace} onOpenFile={openWorkspaceFile} onCompose={focusConversation} /> : diffView ? (
                   <DiffViewer
                     filePath={diffView.filePath}
                     original={diffView.original}
@@ -741,7 +762,7 @@ export function App() {
                       files={openFiles}
                       activeFilePath={activeFilePath}
                       workspace={workspace}
-                      onSelect={setActiveFilePath}
+                      onSelect={path => { setTaskOverview(false); setDiffView(null); setActiveFilePath(path) }}
                       onClose={closeFile}
                       onCloseAll={closeAll}
                       onCloseOthers={closeOthers}
@@ -751,18 +772,19 @@ export function App() {
                       <MediaViewer
                         file={activeFile}
                         workspace={workspace}
-                        onBreadcrumbClick={(dirPath) => setBreadcrumbExpandTo(dirPath)}
+                        onBreadcrumbClick={dirPath => { setBreadcrumbExpandTo(dirPath); showFiles() }}
                         appLanguage={appLanguage}
                       />
                     ) : activeFile?.language === 'markdown' ? (
                       <MarkdownViewer
+                        key={activeFile.path}
                         file={activeFile}
                         workspace={workspace}
                         onAttachCode={addCodeRef}
-                        onOpenFile={openFile}
+                        onOpenFile={openWorkspaceFile}
                         onContentChange={(content) => updateFileContent(activeFile.path, content)}
-                        onAfterSave={() => refreshFile(activeFile.path)}
-                        onBreadcrumbClick={(dirPath) => setBreadcrumbExpandTo(dirPath)}
+                        onAfterSave={() => refreshFile(activeFile.path, true)}
+                        onBreadcrumbClick={dirPath => { setBreadcrumbExpandTo(dirPath); showFiles() }}
                         externalLinksEnabled={externalLinksEnabled}
                         onOpenExternalLink={requestOpenExternalLink}
                         appLanguage={appLanguage}
@@ -772,25 +794,30 @@ export function App() {
                         file={activeFile}
                         workspace={workspace}
                         onAttachCode={addCodeRef}
-                        onOpenFile={openFile}
+                        onOpenFile={openWorkspaceFile}
                         onContentChange={(content) => updateFileContent(activeFile.path, content)}
-                        onAfterSave={() => refreshFile(activeFile.path)}
-                        onBreadcrumbClick={(dirPath) => setBreadcrumbExpandTo(dirPath)}
+                        onAfterSave={() => refreshFile(activeFile.path, true)}
+                        onBreadcrumbClick={dirPath => { setBreadcrumbExpandTo(dirPath); showFiles() }}
                         appLanguage={appLanguage}
                       />
                     ) : activeResearchDir ? (
                       <ResearchDashboard
+                        key={scope + activeResearchDir}
                         workspace={workspace}
                         outputDir={activeResearchDir}
                         appLanguage={appLanguage}
                         onNewResearch={openNewResearch}
-                        onOpenReport={openFile}
+                        onOpenReport={openWorkspaceFile}
                         onOpenSettings={() => {
                           setSettingsTab('agent')
                           setSettingsOpen(true)
                         }}
                       />
-                    ) : <TaskDashboard task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} onSend={sendMessage} onResearch={openNewResearch} workspace={workspace} onOpenFile={openFile} onCompose={focusConversation} />}
+                    ) : <div className="min-h-0 flex-1 overflow-y-auto">
+                      <div className="px-6 pt-4"><TaskResults key={scope} workspace={workspace} sessionId={activeSessionId} outputDir={null} task={taskState.task} busy={busy} language={appLanguage}
+                        onOpenFile={openWorkspaceFile} onOverview={showOverview} onChecks={showChecks} onChanges={() => showFiles('changes')} /></div>
+                      <TaskDashboard task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} onSend={sendMessage} onResearch={openNewResearch} workspace={workspace} onOpenFile={openWorkspaceFile} onCompose={focusConversation} />
+                    </div>}
                   </>
                 )}
               </div>
@@ -819,79 +846,11 @@ export function App() {
                   </div>
                 </div>
               )}
+              </>}
             </div>
 
-            {showResultPanel && <div className="resize-handle" onMouseDown={chat.onMouseDown} />}
+            </div>
 
-            {/* Chat panel */}
-            {chat.collapsed && showResultPanel ? (
-              <button
-                onClick={() => chat.setCollapsed(false)}
-                className="w-10 bg-[#0d1117] border-l border-zinc-800/60 flex flex-col items-center pt-3 gap-2 shrink-0 cursor-pointer hover:bg-zinc-900/50 transition-colors"
-                title={appLanguage === 'ru' ? 'Развернуть чат' : 'Expand chat'}
-              >
-                <span className="text-sm">💬</span>
-                <span className="text-[10px] text-zinc-600 [writing-mode:vertical-lr] rotate-180">{appLanguage === 'ru' ? 'Агент' : 'Agent'}</span>
-              </button>
-            ) : (
-              <div
-                style={showResultPanel ? { width: chat.size, maxWidth: '60%' } : undefined}
-                className={`border-l border-zinc-800/60 flex min-w-0 flex-col overflow-hidden panel-contain ${showResultPanel ? 'shrink-0' : 'flex-1'}`}
-              >
-                {runningProjects.length > 0 && <div className="flex flex-wrap gap-2 border-b border-zinc-800 p-2 text-xs text-zinc-400"><span>{appLanguage === 'ru' ? 'Проекты в работе:' : 'Running projects:'}</span>{runningProjects.map(run => <button key={run.workspace + run.sessionId} title={run.workspace} className="max-w-40 truncate text-blue-300" onClick={() => void openRunningProject(run)}>● {run.workspace.split(/[/\\]/).filter(Boolean).pop()}{run.needsApproval ? (appLanguage === 'ru' ? ' · нужно одобрение' : ' · approval needed') : ''}</button>)}</div>}
-                {workspace && <button className="border-b border-zinc-800 px-3 py-1 text-left text-xs text-zinc-400 hover:text-zinc-200" onClick={() => setProjectSettingsOpen(true)}>{appLanguage === 'ru' ? 'Правила и проверки проекта…' : 'Project instructions and checks…'}</button>}
-                {projectSettingsOpen && <ProjectSettings key={workspace} workspace={workspace} language={appLanguage} onClose={() => setProjectSettingsOpen(false)} />}
-                <SessionTabs
-                  sessions={sessions}
-                  activeSessionId={activeSessionId}
-                  busy={false}
-                  runningSessionIds={runningProjects.filter(r => r.workspace === workspace).map(r => r.sessionId)}
-                  onNew={newSession}
-                  onNewResearch={openNewResearch}
-                  onSwitch={switchToSession}
-                  onDelete={removeSession}
-                  appLanguage={appLanguage}
-                  onCollapse={showResultPanel ? () => chat.setCollapsed(true) : undefined}
-                />
-                <Chat
-                  key={scope}
-                  composeRequest={composeRequest?.scope === scope ? composeRequest : undefined}
-                  sessionId={activeSessionId}
-                  messages={messages}
-                  busy={busy}
-                  workspace={workspace}
-                  onSend={sendMessage}
-                  onCancel={cancel}
-                  onApproval={(id, approved) => respondApproval(id, approved)}
-                  codeRefs={visibleCodeRefs}
-                  onRemoveCodeRef={removeCodeRef}
-                  contextUsage={contextUsage}
-                  agentActivity={agentActivity}
-                  busyElapsedSec={busyElapsedSec}
-                  tokensPerSecond={tokensPerSecond}
-                  gpuResources={gpuResources}
-                  externalLinksEnabled={externalLinksEnabled}
-                  onOpenExternalLink={requestOpenExternalLink}
-                  appLanguage={appLanguage}
-                  onCitationClick={handleCitationClick}
-                  queuedMessages={queuedMessages}
-                  onRemoveQueued={removeQueuedMessage}
-                />
-                {activeResearchDir && <ResearchArtifacts
-                  workspace={workspace}
-                  appLanguage={appLanguage}
-                  onOpenFile={openFile}
-                />}
-                <SourcesPanel
-                  sessionId={activeSessionId}
-                  workspace={workspace}
-                  appLanguage={appLanguage}
-                  externalLinksEnabled={externalLinksEnabled}
-                  onOpenExternalLink={requestOpenExternalLink}
-                  highlightCitationToken={citationHighlight}
-                />
-              </div>
-            )}
           </>
         )}
       </div>

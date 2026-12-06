@@ -34,8 +34,12 @@ it('loads only explicitly activated deferred tools and bounds capability discove
   expect(findDeferredTools(definitions, { query: 'NONEXISTENT_CAPABILITY_934' })).toEqual([])
 })
 
-it('keeps unrestricted large chats compatible with the full builtin catalog', () => {
-  expect(names(selectToolLoadout(definitions, {}).active)).toEqual(names(TOOL_DEFINITIONS))
+it('keeps optional capability schemas deferred even when the legacy catalog is unrestricted', () => {
+  const loadout = selectToolLoadout(definitions, {})
+  expect(names(loadout.active)).toContain('execute_command'); expect(names(loadout.active)).toContain('discover_tools')
+  expect(names(loadout.active)).not.toContain('start_job'); expect(names(loadout.deferred)).toContain('start_job')
+  expect(new Set([...names(loadout.active), ...names(loadout.deferred)]).size).toBe(definitions.length)
+  expect(names(selectToolLoadout(definitions, { activated: new Set(['start_job']) }).active)).toContain('start_job')
 })
 
 it('never downgrades the source whitelist gate and exposes concrete repairs', () => {
@@ -43,4 +47,13 @@ it('never downgrades the source whitelist gate and exposes concrete repairs', ()
   const outcome = computeGateEscapeValve(results, { allowed_search_sources: 100 }, { allowed_search_sources: 0 }, { searchCalls: 100, allowDowngrade: true })
   expect(outcome.results[0].passed).toBe(false); expect(outcome.downgraded).toEqual([])
   expect(repairToolsForGate('allowed_search_sources')).toContain('reject_corpus_items')
+})
+
+it.each(['plan_section_coverage','plan_progress','evidence_coverage','evidence_base_integrity','evidence_to_corpus_linkage'])('exposes the actual evidence writer required to repair %s',gate=>{
+  const actions=repairToolsForGate(gate)
+  const active=names(selectToolLoadout(definitions,{phase:'GATES_FAILED',actions}).active)
+  expect(actions).toContain('extract_evidence_from_corpus_item')
+  expect(active).toContain('extract_evidence_from_corpus_item')
+  expect(active).toContain('record_evidence')
+  if(gate==='plan_progress')expect(actions).not.toContain('update_plan_status')
 })

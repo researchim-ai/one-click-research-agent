@@ -1,3 +1,5 @@
+import { stopNativeSearch, nativeSearchActive, nativeSearchService, nativeSearchDetail } from './native-search'
+import { AgentBrowser } from './agent-browser'
 import { writeFileAtomic } from './atomic-file'
 import { ManualBackendUpdater } from './manual-backend-update'
 import { prepareChatAttachments } from './chat-attachments'
@@ -484,7 +486,7 @@ function stopAppRuns(): Promise<void> {
   return commandShutdown ??= Promise.allSettled(desktopRuns.values().map(async ({ value: run }) => {
     run.cancelRequested = true
     await run.stop?.()
-  })).then(() => {}).finally(() => { commandShutdown = null })
+  })).then(() => stopNativeSearch()).finally(() => { commandShutdown = null })
 }
 app.on('window-all-closed', () => {
   terminalManager.killAll()
@@ -492,7 +494,7 @@ app.on('window-all-closed', () => {
   void serverManager.stop().catch(err => console.error('[server-stop]', err))
 })
 app.on('before-quit', event => {
-  if (!quittingAfterCleanup && desktopRuns.size) {
+  if (!quittingAfterCleanup && (desktopRuns.size || nativeSearchActive())) {
     event.preventDefault()
     void stopAppRuns().finally(() => { quittingAfterCleanup = true; app.quit() })
   }
@@ -520,6 +522,14 @@ function detectForRecommendation(): ReturnType<typeof detect> {
   return res
 }
 
+async function prepareAppWebSearch(conf: Pick<config.AppConfig, 'webSearchProvider' | 'searxngBaseUrl'> & Partial<Pick<config.AppConfig, 'appLanguage'>>, onProgress?: (label: string) => void) {
+  return ensureWebSearchBackendAsync(conf, () => {
+    const state = nativeSearchService().snapshot(), detail = nativeSearchDetail(state, conf.appLanguage)
+    onProgress?.(detail)
+    try { mainWindow?.webContents.send('web-search-progress', { provider: conf.webSearchProvider, dockerAvailable: false, customUrlConfigured: false, effectiveBaseUrl: state.url, healthy: state.phase === 'ready', nativePhase: state.phase, pythonVersion: state.installed ? state.pythonVersion : undefined, detail }) } catch {}
+  })
+}
+
 function registerIpcHandlers() {
   ipcMain.handle('detect-resources', () => detect())
 
@@ -540,6 +550,7 @@ function registerIpcHandlers() {
     'get-web-search-status',
     (_e, override?: Pick<config.AppConfig, 'webSearchProvider' | 'searxngBaseUrl'>) =>
       getWebSearchStatusAsync({
+        appLanguage: config.load().appLanguage,
         webSearchProvider: override?.webSearchProvider ?? config.load().webSearchProvider,
         searxngBaseUrl: override?.searxngBaseUrl ?? config.load().searxngBaseUrl,
       }),
@@ -547,7 +558,8 @@ function registerIpcHandlers() {
   ipcMain.handle(
     'ensure-web-search',
     (_e, override?: Pick<config.AppConfig, 'webSearchProvider' | 'searxngBaseUrl'>) =>
-      ensureWebSearchBackendAsync({
+      prepareAppWebSearch({
+        appLanguage: config.load().appLanguage,
         webSearchProvider: override?.webSearchProvider ?? config.load().webSearchProvider,
         searxngBaseUrl: override?.searxngBaseUrl ?? config.load().searxngBaseUrl,
       }),
@@ -786,15 +798,18 @@ function registerIpcHandlers() {
           // Serialize all durable task fields, not just the chat message subset.
           writeFileAtomic(sessionPath, JSON.stringify(session))
           if (run.cancelRequested || !mainWindow || mainWindow.isDestroyed()) { desktopRuns.release(target, run); resolve('Canceled'); return }
-          startDesktopAgentWorker(target, run, { message: msg, workspace, config: config.load(), apiUrl: serverManager.llamaApiUrl(), ctxSize: serverManager.getCtxSize() || 32768, sessionPath }, {
+          const agentBrowser = new AgentBrowser(), runConfig = config.load()
+          startDesktopAgentWorker(target, run, { message: msg, workspace, config: runConfig, apiUrl: serverManager.llamaApiUrl(), ctxSize: serverManager.getCtxSize() || 32768, sessionPath }, {
             workerPath: packagedAgentWorkerPath(),
+            browserAction: args => agentBrowser.action(args),
+            ensureWebSearch: progress => prepareAppWebSearch(runConfig, progress),
             emit: event => { try { mainWindow?.webContents.send('agent-event', event) } catch {} },
             addApproval: handler => { ipcMain.on('command-approval-response', handler) },
             removeApproval: handler => { ipcMain.removeListener('command-approval-response', handler) },
             saveSession: updateSessionFromWorker,
             notifyWorkspaceChanged: scheduleWorkspaceChangedNotify,
             queryCtxSize: async () => { await serverManager.queryActualCtxSize().catch(() => {}); return serverManager.getCtxSize() || 32768 },
-            release: () => desktopRuns.release(target, run),
+            release: () => { agentBrowser.close(); desktopRuns.release(target, run) },
           })
         } catch (error: any) { desktopRuns.release(target, run); resolve(`Error: Не удалось запустить agent worker: ${error.message}`) }
       })
@@ -838,10 +853,10 @@ function registerIpcHandlers() {
     return getSessionSources(workspace, sessionId)
   })
 
-  ipcMain.handle('get-research-plan', (_e, workspace: string) => {
+  ipcMain.handle('get-research-plan', (_e, workspace: string, outputDir?: string) => {
     if (!workspace) return { items: [], progress: { total: 0, done: 0, pct: 0 } }
     try {
-      const items = planner.parsePlan(workspace)
+      const items = planner.parsePlan(workspace, outputDir)
       return { items, progress: planner.planProgress(items) }
     } catch { return { items: [], progress: { total: 0, done: 0, pct: 0 } } }
   })
@@ -974,9 +989,10 @@ function registerIpcHandlers() {
     }
   })
 
-  ipcMain.handle('list-research-artifacts', (_e, workspace: string) => {
+  ipcMain.handle('list-research-artifacts', (_e, workspace: string, outputDir?: string) => {
     if (!workspace) return []
-    const root = path.join(workspace, '.research')
+    if (outputDir && (!/^\.research\/[A-Za-z0-9_.\-/]+$/.test(outputDir) || outputDir.split('/').includes('..'))) throw new Error('Invalid research output directory')
+    const root = path.join(workspace, outputDir || '.research')
     if (!fs.existsSync(root)) return []
     const out: Array<{ relPath: string; size: number; mtime: number; kind: string }> = []
     const walk = (dir: string) => {

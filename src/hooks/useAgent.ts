@@ -2,9 +2,9 @@ import { useEffect, useRef, useCallback, useState } from 'react'
 import type { AgentEvent, DownloadProgress, AppStatus, SystemResources, CorpusSelectionPayload } from '../../electron/types'
 import type { SessionInfo } from '../../electron/agent'
 import { applyChatEvent, chatKey, emptyChat, type ChatState } from '../utils/agent-chat-state'
-export interface ToolCall { name: string; args: Record<string, unknown>; result?: string; approvalId?: string; approvalStatus?: 'pending' | 'approved' | 'denied' }
+export interface ToolCall { name: string; args: Record<string, unknown>; result?: string; startedAt?: number; endedAt?: number; failed?: boolean; interrupted?: boolean; progress?: import('../../electron/command-runner').CommandProgress; durationMs?: number; approvalId?: string; approvalStatus?: 'pending' | 'approved' | 'denied' }
 export interface StreamingFile { toolName: string; path: string; content: string; done: boolean }
-export interface ChatMessage { id: string; role: 'user' | 'assistant' | 'status'; content: string; thinking?: string; toolCalls?: ToolCall[]; streamingFile?: StreamingFile; done?: boolean; corpusSelection?: CorpusSelectionPayload }
+export interface ChatMessage { id: string; createdAt?: number; role: 'user' | 'assistant' | 'status'; content: string; thinking?: string; toolCalls?: ToolCall[]; streamingFile?: StreamingFile; done?: boolean; corpusSelection?: CorpusSelectionPayload }
 export interface QueuedMessage { mode?: 'steer' | 'followup'; id: string; text: string }
 interface Target { workspace: string; sessionId: string }
 
@@ -16,7 +16,8 @@ export function useAgent() {
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null)
   const [buildStatus, setBuildStatus] = useState<string | null>(null)
   const [gpuResources, setGpuResources] = useState<SystemResources | null>(null)
-  const [autoOpenFile, setAutoOpenFile] = useState<{ path: string; token: number } | null>(null)
+  const [autoOpenFile, setAutoOpenFile] = useState<{ path: string; token: number; workspace: string; sessionId: string } | null>(null)
+  const openFileSequence = useRef(0)
   const [, render] = useState(0)
   const [clock, setClock] = useState(Date.now())
   const [runningProjects, setRunningProjects] = useState<Target[]>([])
@@ -25,6 +26,8 @@ export function useAgent() {
   const loads = useRef(new Map<string, Promise<void>>())
   const bufferedEvents = useRef(new Map<string, AgentEvent[]>())
   const finishedTargets = useRef(new Set<string>())
+  const queueVersions = useRef(new Map<string, number>())
+  const runHydration = useRef<Promise<void>>(Promise.resolve())
   const saveTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const streamTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const visible = useRef({ workspace, sessionId: activeSessionId ?? '' })
@@ -87,21 +90,22 @@ export function useAgent() {
     const off = window.api.onAgentEvent((event: AgentEvent) => {
       if (!event.workspace || !event.sessionId) return
       const target = { workspace: event.workspace, sessionId: event.sessionId }
-      if (event.type === 'open_file') {
-        if (chatKey(target.workspace, target.sessionId) === chatKey(visible.current.workspace, visible.current.sessionId) && event.filePath) setAutoOpenFile({ path: event.filePath, token: Date.now() })
-        return
-      }
-      if (['task_state','tool_outcome','tool_loadout'].includes(event.type)) return
       const key = chatKey(target.workspace, target.sessionId)
       const currentRunId = states.current.get(key)?.runId
       if (currentRunId && event.runId && currentRunId !== event.runId) return
+      if (event.type === 'open_file') {
+        if (key === chatKey(visible.current.workspace, visible.current.sessionId) && event.filePath) setAutoOpenFile({ path: event.filePath, token: ++openFileSequence.current, ...target })
+        return
+      }
+      if (['task_state','tool_loadout'].includes(event.type)) return
+      if (event.type === 'inbox' || event.type === 'inbox_applied') queueVersions.current.set(key, (queueVersions.current.get(key) ?? 0) + 1)
       if (event.type === 'run_finished') finishedTargets.current.add(key)
       if (!states.current.has(key)) {
         bufferedEvents.current.set(key, [...(bufferedEvents.current.get(key) ?? []), event])
         void loadChat(target)
         return
       }
-      put(target, applyChatEvent(stateFor(target), event), !['thinking','tool_streaming','response','stream_stats'].includes(event.type) || !!event.done)
+      put(target, applyChatEvent(stateFor(target), event), !['thinking','tool_streaming','response','stream_stats','command_progress'].includes(event.type) || !!event.done)
       persist(target, event.type === 'run_finished')
       if (event.type === 'run_finished') { updateRuns(); void refreshSessions() }
     })
@@ -113,14 +117,15 @@ export function useAgent() {
       for (const target of runs) {
         await loadChat(target)
         const state = stateFor(target)
+        if (state.runId && state.runId !== target.runId) continue
         if (finishedTargets.current.has(chatKey(target.workspace, target.sessionId))) continue
-        let restored: ChatState = { ...state, busy: true, runId: target.runId ?? state.runId, started: target.startedAt ?? Date.now(), assistantId: state.assistantId ?? state.messages.slice().reverse().find(m => m.role === 'assistant' && !m.done)?.id }
+        let restored: ChatState = { ...state, busy: true, runId: target.runId ?? state.runId, started: target.startedAt ?? Date.now(), activity: state.activity ?? target.activity ?? null, assistantId: state.assistantId ?? state.messages.slice().reverse().find(m => m.role === 'assistant' && !m.done)?.id }
         for (const approval of target.pendingApprovals ?? []) restored = applyChatEvent(restored, approval)
         put(target, restored); persist(target, true)
       }
       updateRuns()
     }
-    void pollRuns(); void pollStatus()
+    runHydration.current = pollRuns().catch(error => { setBuildStatus(error.message ?? String(error)) }); void pollStatus()
     const timer = setInterval(() => { void pollStatus(); setClock(Date.now()) }, 2000)
     return () => {
       off(); offDownload(); offBuild(); clearInterval(timer)
@@ -135,19 +140,31 @@ export function useAgent() {
     const poll = () => { void window.api.detectResources().then(setGpuResources).catch(() => {}) }
     poll(); const timer = setInterval(poll, 3000); return () => clearInterval(timer)
   }, [runningProjects.length])
+  const refreshRecovery = async (target: Target) => {
+    // Queue hydration must not create an empty chat ahead of its history load.
+    await loadChat(target)
+    const key = chatKey(target.workspace, target.sessionId), version = queueVersions.current.get(key) ?? 0
+    const recovery = await window.api.getAgentRecovery(target.workspace, target.sessionId)
+    if ((queueVersions.current.get(key) ?? 0) === version && states.current.has(key)) put(target, { ...stateFor(target), queue: recovery.inbox })
+    return recovery
+  }
   useEffect(() => {
     if (!workspace || !activeSessionId) return
     const target = { workspace, sessionId: activeSessionId }
-    void window.api.getAgentRecovery(workspace, activeSessionId).then(recovery => { put(target, { ...stateFor(target), queue: recovery.inbox }) }).catch(() => {})
+    void refreshRecovery(target).catch(() => {})
   }, [workspace, activeSessionId])
 
   const dispatch = async (target: Target, text: string) => {
+    await runHydration.current
+    await loadChat(target)
+    const key = chatKey(target.workspace, target.sessionId)
+    queueVersions.current.set(key, (queueVersions.current.get(key) ?? 0) + 1)
     const state = stateFor(target)
     if (state.busy) return false
     finishedTargets.current.delete(chatKey(target.workspace, target.sessionId))
     const runId = crypto.randomUUID()
     const userId = String(state.counter + 1), assistantId = String(state.counter + 2)
-    put(target, { ...state, runId, messages: [...state.messages, { id: userId, role: 'user', content: text }, { id: assistantId, role: 'assistant', content: '', toolCalls: [] }], counter: state.counter + 2, assistantId, busy: true, started: Date.now(), activity: { phase: 'starting', label: 'Запуск агента…' } })
+    put(target, { ...state, runId, messages: [...state.messages, { id: userId, role: 'user', content: text }, { id: assistantId, role: 'assistant', content: '', toolCalls: [] }], counter: state.counter + 2, assistantId, jobs: [], busy: true, started: Date.now(), activity: { phase: 'starting', label: 'Запуск агента…' } })
     updateRuns(); persist(target, true)
     let result: string
     try { result = await window.api.sendMessage(text, target.workspace, target.sessionId, runId) }
@@ -163,12 +180,13 @@ export function useAgent() {
   const sendMessage = async (text: string, mode: 'steer' | 'followup' = 'followup') => {
     if (!text.trim() || !workspace || !activeSessionId) return false
     const target = { workspace, sessionId: activeSessionId }
+    await runHydration.current
+    await loadChat(target)
     if (stateFor(target).busy) {
       const id = crypto.randomUUID()
       try { await window.api.enqueueAgentInput(workspace, activeSessionId, text, mode, id); return true }
       catch (error: any) {
-        const recovery = await window.api.getAgentRecovery(workspace, activeSessionId).catch(() => null)
-        if (recovery) put(target, { ...stateFor(target), queue: recovery.inbox })
+        const recovery = await refreshRecovery(target).catch(() => null)
         if (recovery?.acceptedInputIds.includes(id)) return true
         put(target, applyChatEvent(stateFor(target), { type: 'error', content: error.message })); return false
       }
@@ -202,12 +220,15 @@ export function useAgent() {
   }
   const resetChat = async () => {
     if (!activeSessionId || current.busy) return
-    await window.api.resetAgent(workspace)
-    put({ workspace, sessionId: activeSessionId }, emptyChat()); persist({ workspace, sessionId: activeSessionId }, true)
+    const target = { workspace, sessionId: activeSessionId }
+    try { await window.api.resetAgent(workspace) }
+    catch (error: any) { await loadChat(target); put(target, applyChatEvent(stateFor(target), { type: 'error', content: error.message ?? String(error) })); return }
+    put(target, emptyChat()); persist(target, true)
   }
   const removeSession = async (id: string) => {
     if (stateFor({ workspace, sessionId: id }).busy) return
-    await window.api.deleteSession(workspace, id)
+    try { await window.api.deleteSession(workspace, id) }
+    catch (error: any) { const target = { workspace, sessionId: id }; await loadChat(target); put(target, applyChatEvent(stateFor(target), { type: 'error', content: error.message ?? String(error) })); return }
     const removedKey = chatKey(workspace, id)
     const saveTimer = saveTimers.current.get(removedKey); if (saveTimer) clearTimeout(saveTimer)
     saveTimers.current.delete(removedKey); targets.current.delete(removedKey); states.current.delete(removedKey)
@@ -217,7 +238,7 @@ export function useAgent() {
     if (visible.current.sessionId === id) { const next = await window.api.getActiveSessionId(workspace); setActiveSessionId(next); if (next) await loadChat({ workspace, sessionId: next }) }
   }
   const renameActiveSession = async (title: string) => { if (activeSessionId) { await window.api.renameSession(workspace, activeSessionId, title); await refreshSessions() } }
-  const removeQueuedMessage = async (id: string) => { if (activeSessionId) { await window.api.removeAgentInput(workspace, activeSessionId, id); const state = await window.api.getAgentRecovery(workspace, activeSessionId); put({ workspace, sessionId: activeSessionId }, { ...stateFor({ workspace, sessionId: activeSessionId }), queue: state.inbox }) } }
+  const removeQueuedMessage = async (id: string) => { if (activeSessionId) { const target = { workspace, sessionId: activeSessionId }; await window.api.removeAgentInput(workspace, activeSessionId, id); await refreshRecovery(target) } }
   const respondApproval = (id: string, approved: boolean) => {
     window.api.respondApproval(id, approved)
     for (const [key, state] of states.current) {
@@ -227,7 +248,7 @@ export function useAgent() {
     }
   }
   return {
-    messages: current.messages, busy: current.busy, status, downloadProgress, buildStatus,
+    managedJobs: current.jobs, messages: current.messages, busy: current.busy, status, downloadProgress, buildStatus,
     workspace, setWorkspace, contextUsage: current.context, tokensPerSecond: current.tokensPerSecond, autoOpenFile,
     agentActivity: current.activity, busyElapsedSec: current.busy ? Math.max(0, Math.floor((clock - current.started) / 1000)) : 0, gpuResources,
     sendMessage, startResearchRun, resetChat, pollStatus, respondApproval, cancel,

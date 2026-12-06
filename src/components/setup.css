@@ -60,16 +60,6 @@
   font-weight: 650;
   letter-spacing: -0.25px;
 }
-.setup-brand-mark {
-  display: grid;
-  place-items: center;
-  background: #253d68;
-  border: 1px solid #3c5a89;
-  color: #b5d0ff;
-  width: 38px;
-  height: 38px;
-  border-radius: 12px;
-}
 .setup-brand-caption {
   display: block;
   color: #8e9aaf;

@@ -8,8 +8,9 @@ export const withProjectToolPermit = <T>(name: string, action: () => T): T => pe
 export function projectToolError(name: string): string | null {
   const policy = policies.getStore()
   if (!policy) return null
-  if (policy.deniedTools.includes(name)) return `Error: project policy denies tool ${name}`
-  if (!policy.approvalTools.includes(name)) return null
+  const aliases = name === 'start_job' ? [name, 'execute_command'] : name === 'apply_patch' ? [name, 'write_file', 'edit_file', 'delete_file'] : [name]
+  if (aliases.some(n => policy.deniedTools.includes(n))) return `Error: project policy denies tool ${name}`
+  if (!aliases.some(n => policy.approvalTools.includes(n))) return null
   const permit = permits.getStore()
   if (permit?.name === name && !permit.used) { permit.used = true; return null }
   return `Error: project policy requires explicit user approval for ${name}; automatic or nested execution was blocked. Request this tool explicitly through the agent.`

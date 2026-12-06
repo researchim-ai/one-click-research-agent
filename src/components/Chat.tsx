@@ -1,3 +1,4 @@
+import { toolTitle } from '../utils/tool-presentation'
 import { useRef, useEffect, useState, useCallback, type KeyboardEvent } from 'react'
 import { MessageBubble } from './MessageBubble'
 import { SourceSelectionCard } from './SourceSelectionCard'
@@ -30,6 +31,7 @@ interface ContextUsage {
 import type { AgentActivity, SystemResources } from '../../electron/types'
 
 interface Props {
+  managedJobs?: import('../../electron/managed-jobs').JobSnapshot[]
   messages: ChatMessage[]
   busy: boolean
   workspace: string
@@ -54,6 +56,7 @@ interface Props {
 }
 
 export function Chat({
+  managedJobs = [],
   messages,
   busy,
   workspace,
@@ -278,8 +281,8 @@ export function Chat({
         <div ref={messageListRef} className="mx-auto flex w-full max-w-4xl flex-col gap-5">
           {messages.length === 0 && (
             <div className="text-center py-20 text-zinc-500">
-              <div className="text-5xl mb-4">⚡</div>
-              <h2 className="text-2xl font-bold text-zinc-200 mb-2">{L ? 'Локальный агент' : 'Local Agent'}</h2>
+              <div className="mb-4 text-xs uppercase tracking-[0.2em] text-zinc-600">{L ? 'Задачи · данные · исследования' : 'Tasks · data · research'}</div>
+              <h2 className="text-2xl font-bold text-zinc-200 mb-2">{L ? 'Что нужно сделать?' : 'What would you like to accomplish?'}</h2>
               <p className="text-base max-w-md mx-auto leading-relaxed mb-6">
                 {L
                   ? <>Поставь задачу — агент соберёт данные, выполнит работу и проверит результат.<br />Анализирует файлы, документы, репозитории и результаты запусков.</>
@@ -287,7 +290,7 @@ export function Chat({
               </p>
               {noWorkspace ? (
                 <div className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-sm text-amber-400">
-                  <span>📁</span> {L ? 'Выбери рабочую директорию в боковой панели' : 'Select a working directory in the sidebar'}
+                  <span>📁</span> {L ? 'Выберите папку проекта слева — там агент будет работать с файлами' : 'Select a working directory in the sidebar'}
                 </div>
               ) : (
                 <div className="space-y-2 text-sm text-zinc-500">
@@ -335,6 +338,7 @@ export function Chat({
               <div key={msg.id} data-pending-approval={msg.toolCalls?.some(t => t.approvalStatus === 'pending') ? 'true' : undefined} className={isDone ? 'msg-auto-contain' : undefined}>
                 <MessageBubble
                   message={msg}
+                  appLanguage={appLanguage}
                   onApprove={onApproval ? (id) => onApproval(id, true) : undefined}
                   onDeny={onApproval ? (id) => onApproval(id, false) : undefined}
                   externalLinksEnabled={externalLinksEnabled}
@@ -419,6 +423,14 @@ export function Chat({
           )}
         </div>
       )}
+
+      {managedJobs.length > 0 && <div aria-label={L ? 'Задания процесса' : 'Managed jobs'} className="px-4 py-2 border-t border-zinc-800 space-y-1 max-h-48 overflow-auto">
+        {managedJobs.map(job => <details key={job.id} className="text-xs text-zinc-400">
+          <summary className="cursor-pointer py-1"><span className={job.status === 'failed' ? 'text-red-400' : ''}>{toolTitle('start_job', {description:job.description}, appLanguage)}</span><span className="ml-2 text-zinc-500">{({running:L?'В работе':'Running',succeeded:L?'Завершено':'Succeeded',failed:L?'Ошибка':'Failed',canceled:L?'Отменено':'Canceled'})[job.status]} · {Math.floor(job.elapsedMs/1000)} {L?'с':'s'}</span></summary>
+          <pre className="font-mono text-[11px] whitespace-pre-wrap break-all max-h-28 overflow-auto">{job.command}{'\n'}{job.stdout}{job.stderr && '\n'+job.stderr}{job.error && '\n'+job.error}</pre>
+          <p className="text-[10px] text-zinc-500">{job.artifactDir}</p>
+        </details>)}
+      </div>}
 
       {/* Input area */}
       <div className="border-t border-zinc-800/60 bg-[#0d1117]">

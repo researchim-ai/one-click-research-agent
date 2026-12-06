@@ -122,3 +122,80 @@ it('a delayed queue-removal reply preserves response tokens received while it wa
     expect(agent.messages[0].content).toBe('AFTER_NONCE')
   } finally { await act(async () => root.unmount()); container.remove(); delete (window as any).api }
 })
+
+it.each(['run snapshot','queue snapshot'])('does not let a delayed %s overwrite newer live state',async mode=>{
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true
+  localStorage.clear();localStorage.setItem('workspace','A')
+  const listeners=new Set<(e:AgentEvent)=>void>()
+  let releaseRuns!:(value:any[])=>void,releaseQueue!:(value:any)=>void,complete!:(value:string)=>void,currentRun=''
+  const slowRuns=new Promise<any[]>(r=>releaseRuns=r),slowQueue=new Promise<any>(r=>releaseQueue=r)
+  const api={
+    listSessions:async()=>[{id:'a',title:'A'}],getActiveSessionId:async()=>'a',switchSession:async()=>true,
+    getUiMessages:async()=>[{id:'1',role:'assistant',content:'OLD',done:true}],saveUiMessages:async()=>{},
+    getAgentRecovery:()=>mode==='queue snapshot'?slowQueue:Promise.resolve({inbox:[],acceptedInputIds:[]}),
+    listAgentRuns:()=>mode==='run snapshot'?slowRuns:Promise.resolve([{workspace:'A',sessionId:'a',runId:'live-run'}]),
+    getStatus:async()=>({}),detectResources:async()=>({}),onAgentEvent:(f:any)=>{listeners.add(f);return()=>listeners.delete(f)},
+    onDownloadProgress:()=>()=>{},onBuildStatus:()=>()=>{},
+    sendMessage:(_text:string,_ws:string,_id:string,runId:string)=>{currentRun=runId;return new Promise<string>(r=>complete=r)},
+  }
+  ;(window as any).api=api
+  let agent!:ReturnType<typeof useAgent>
+  const Component=()=>{agent=useAgent();return createElement('div')},container=document.createElement('div');document.body.appendChild(container);const root=createRoot(container)
+  const flush=async(fn:()=>unknown=()=>{})=>{await act(async()=>{fn();await new Promise(r=>setTimeout(r,5))})}
+  const emit=(event:AgentEvent)=>{for(const l of listeners)l({...event,workspace:'A',sessionId:'a'})}
+  try{
+    await flush(()=>root.render(createElement(Component)))
+    if(mode==='run snapshot'){
+      await flush(()=>emit({type:'run_finished',runId:'old-run'}))
+      await flush(()=>agent.sendMessage('NEW_TASK'))
+      await flush(()=>releaseRuns([{workspace:'A',sessionId:'a',runId:'old-run',startedAt:1}]))
+      await flush(()=>emit({type:'response',runId:currentRun,content:'NEW_RUN_NONCE',done:true}))
+      expect(agent.messages.some(m=>m.content==='NEW_RUN_NONCE')).toBe(true)
+      await flush(()=>complete('NEW_RUN_NONCE'))
+    }else{
+      await flush(()=>emit({type:'inbox',runId:'live-run',inbox:[{id:'fresh',text:'FRESH_QUEUE_NONCE',mode:'steer',at:1}]}))
+      await flush(()=>releaseQueue({inbox:[],acceptedInputIds:[]}))
+      expect(agent.queuedMessages.map(q=>q.text)).toContain('FRESH_QUEUE_NONCE')
+    }
+  }finally{releaseRuns([]);releaseQueue({inbox:[],acceptedInputIds:[]});if(complete)await flush(()=>complete('Done'));await act(async()=>root.unmount());container.remove();delete(window as any).api}
+})
+it('hydrates saved history before applying a fast queue reply',async()=>{
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true
+  localStorage.clear();localStorage.setItem('workspace','A')
+  let release!:(messages:any[])=>void
+  const history=new Promise<any[]>(r=>release=r)
+  ;(window as any).api={listSessions:async()=>[{id:'a',title:'A'}],getActiveSessionId:async()=>'a',switchSession:async()=>true,getUiMessages:()=>history,saveUiMessages:async()=>{},getAgentRecovery:async()=>({inbox:[],acceptedInputIds:[]}),listAgentRuns:async()=>[],getStatus:async()=>({}),detectResources:async()=>({}),onAgentEvent:()=>()=>{},onDownloadProgress:()=>()=>{},onBuildStatus:()=>()=>{}}
+  let agent!:ReturnType<typeof useAgent>
+  const Component=()=>{agent=useAgent();return createElement('div')},container=document.createElement('div');document.body.appendChild(container);const root=createRoot(container)
+  const flush=async(fn:()=>unknown=()=>{})=>act(async()=>{fn();await new Promise(r=>setTimeout(r,5))})
+  try{await flush(()=>root.render(createElement(Component)));await flush();await flush(()=>release([{id:'7',role:'assistant',content:'SAVED_HISTORY_NONCE',done:true}]));expect(agent.messages.map(m=>m.content)).toContain('SAVED_HISTORY_NONCE')}
+  finally{release([]);await act(async()=>root.unmount());container.remove();delete(window as any).api}
+})
+it('waits for live-run restoration before routing a message as steering or a new task',async()=>{
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true
+  localStorage.clear();localStorage.setItem('workspace','A')
+  let release!:(runs:any[])=>void
+  const runs=new Promise<any[]>(r=>release=r)
+  const api={listSessions:async()=>[{id:'a',title:'A'}],getActiveSessionId:async()=>'a',switchSession:async()=>true,getUiMessages:async()=>[],saveUiMessages:async()=>{},getAgentRecovery:async()=>({inbox:[],acceptedInputIds:[]}),listAgentRuns:()=>runs,getStatus:async()=>({}),detectResources:async()=>({}),onAgentEvent:()=>()=>{},onDownloadProgress:()=>()=>{},onBuildStatus:()=>()=>{},sendMessage:vi.fn(async()=>'Wrong new task'),enqueueAgentInput:vi.fn(async()=>{})}
+  ;(window as any).api=api
+  let agent!:ReturnType<typeof useAgent>
+  const Component=()=>{agent=useAgent();return createElement('div')},container=document.createElement('div');document.body.appendChild(container);const root=createRoot(container)
+  const flush=async(fn:()=>unknown=()=>{})=>act(async()=>{fn();await new Promise(r=>setTimeout(r,5))})
+  try{
+    await flush(()=>root.render(createElement(Component)))
+    let sent!:Promise<boolean>
+    await flush(()=>{sent=agent.sendMessage('STEER_EXISTING_RUN','steer')})
+    await flush(()=>release([{workspace:'A',sessionId:'a',runId:'existing-run',startedAt:1}]))
+    await act(async()=>{expect(await sent).toBe(true)})
+    expect(api.sendMessage).not.toHaveBeenCalled();expect(api.enqueueAgentInput).toHaveBeenCalledWith('A','a','STEER_EXISTING_RUN','steer',expect.any(String))
+  }finally{release([]);await act(async()=>root.unmount());container.remove();delete(window as any).api}
+})
+it.each(['reset','delete'])('shows %s failures while keeping the existing conversation intact',async action=>{
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true
+  localStorage.clear();localStorage.setItem('workspace','A')
+  ;(window as any).api={listSessions:async()=>[{id:'a',title:'A'}],getActiveSessionId:async()=>'a',switchSession:async()=>true,getUiMessages:async()=>[{id:'1',role:'assistant',content:'PRESERVED_CHAT',done:true}],saveUiMessages:async()=>{},getAgentRecovery:async()=>({inbox:[],acceptedInputIds:[]}),listAgentRuns:async()=>[],getStatus:async()=>({}),detectResources:async()=>({}),onAgentEvent:()=>()=>{},onDownloadProgress:()=>()=>{},onBuildStatus:()=>()=>{},resetAgent:async()=>{throw new Error('RESET_DENIED_NONCE')},deleteSession:async()=>{throw new Error('DELETE_DENIED_NONCE')}}
+  let agent!:ReturnType<typeof useAgent>
+  const Component=()=>{agent=useAgent();return createElement('div')},container=document.createElement('div');document.body.appendChild(container);const root=createRoot(container)
+  try{await act(async()=>{root.render(createElement(Component));await new Promise(r=>setTimeout(r,5))});await act(async()=>{if(action==='reset')await agent.resetChat();else await agent.removeSession('a')});expect(agent.messages.some(m=>m.content==='PRESERVED_CHAT')).toBe(true);expect(agent.messages.some(m=>m.content.includes(action==='reset'?'RESET_DENIED_NONCE':'DELETE_DENIED_NONCE'))).toBe(true);expect(agent.activeSessionId).toBe('a')}
+  finally{await act(async()=>root.unmount());container.remove();delete(window as any).api}
+})

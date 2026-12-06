@@ -60,3 +60,33 @@ jobs:
           path: engine-tests.xml
           if-no-files-found: warn
           retention-days: 7
+
+  native-search:
+    name: Native SearXNG / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, windows-2022, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.23.0'
+          cache: npm
+      - name: Install JS tooling without native app rebuild
+        run: npm ci --ignore-scripts
+      - name: Install private Python and verify real SearXNG JSON API, restart and cleanup
+        run: npm run check:native-search -- --root .research/native-search-ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-search-${{ matrix.os }}
+          path: |
+            .research/native-search-ci/native-search-check.json
+            .research/native-search-ci/search/native/service.json
+            .research/native-search-ci/search/native/server.log
+            .research/native-search-ci/search/native/*/installed.json
+          if-no-files-found: warn
+          retention-days: 7

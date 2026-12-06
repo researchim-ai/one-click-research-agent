@@ -32,3 +32,10 @@ Acceptance criteria must cover the requested target and end-to-end behavior, not
 verify_task uses flat checks: criterion_id, kind, target, expected (all required). target is a file path or runtime observation_id. expected is literal output/text, SHA256, or empty string for json_valid/file_exists.
 
 Use response_contains with target final_response to register required final-answer text; the engine checks the actual answer before completion.
+
+## Ideas into working results
+For uncertain solutions use record_experiment (discover if deferred): plan hypothesis/method/success before trials; conclude from actual observation IDs and literal quotes. Preserve failures. Compare matching baselines, implement and verify_task end-to-end. One planned experiment starts before an authorized command; permissions still apply.
+Criteria test deliverables, not bookkeeping or generic answer formatting. For experiment audit use experiment_concluded; for exact answer text use response_contains. Replace a wrong check method explicitly with replace_existing=true and reason; history is retained, mandatory project gates cannot be replaced.
+
+Long commands: use execute_command timeout_ms (default 120000, max 3600000), in the foreground. Do not detach to bypass cleanup or poll with repeated sleep. A stopped command is incomplete.
+Use discover_tools for managed jobs (start_job/wait_job), data sampling, batch patches, evidence-backed memory and desktop browsing. Await actual job results; jobs stop on run end. Started is not completed.

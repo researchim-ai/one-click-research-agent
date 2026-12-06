@@ -2,7 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { getSourceTracker } from './sources'
-import { loadCorpus, saveCorpus, type CorpusEntry } from './corpus'
+import { loadCorpus, saveCorpus, isFullTextRead, type CorpusEntry } from './corpus'
 import { resolveResearchDir } from '../research-paths'
 
 export interface EvidenceClaim {
@@ -47,10 +47,11 @@ export function loadEvidence(workspace: string, outputDir?: string): EvidenceCla
   if (!fs.existsSync(p)) return []
   try {
     const rows: EvidenceClaim[] = []
+    const corpus = loadCorpus(workspace,outputDir)
     for (const line of fs.readFileSync(p, 'utf-8').split('\n')) {
       if (!line.trim()) continue
       try {
-        rows.push(normalizeEvidenceClaim(JSON.parse(line) as EvidenceClaim))
+        rows.push(annotateAbstractEvidence(normalizeEvidenceClaim(JSON.parse(line) as EvidenceClaim),corpus))
       } catch {
         // Keep the evidence store usable even if one JSONL row was truncated.
       }
@@ -73,6 +74,22 @@ function normalizeEvidenceClaim(row: EvidenceClaim): EvidenceClaim {
     confidence: normalizeConfidence(row.confidence),
     status: row.status,
   }
+}
+
+function annotateAbstractEvidence(row: EvidenceClaim, corpus: CorpusEntry[]): EvidenceClaim {
+  const linked = corpus.filter(entry => row.corpusIds?.includes(entry.id))
+  if (linked.length && linked.every(entry => entry.readStatus === 'read' && !isFullTextRead(entry)) && !row.notes?.toLowerCase().includes('abstract-only')) {
+    row.notes = [row.notes,'abstract-only evidence: the accessible artifact is an abstract, not the full paper.'].filter(Boolean).join(' ')
+  }
+  return row
+}
+
+/** Preserve rejected-source observations in the ledger, without using them to
+ * satisfy completion checks or synthesize the current report. Unknown links stay
+ * active so provenance checks still fail rather than silently hiding bad IDs. */
+export function loadActiveEvidence(workspace: string, outputDir?: string): EvidenceClaim[] {
+  const excluded = new Set(loadCorpus(workspace,outputDir).filter(e => e.pinnedStatus === 'rejected' || e.screeningStatus === 'rejected').map(e => e.id))
+  return loadEvidence(workspace,outputDir).filter(row => !(row.corpusIds ?? []).some(id => excluded.has(id)))
 }
 
 /**
@@ -153,7 +170,7 @@ export function recordEvidence(
   workspace: string,
   claim: string,
   sourceRefs: string | number[] | undefined,
-  opts?: { quote?: string; confidence?: string; support?: string; topic?: string; notes?: string; sessionId?: string; outputDir?: string },
+  opts?: { claimId?: string; quote?: string; confidence?: string; support?: string; topic?: string; notes?: string; sessionId?: string; outputDir?: string },
 ): string {
   const trimmed = String(claim ?? '').trim()
   if (!trimmed) return 'Error: claim is required.'
@@ -182,36 +199,51 @@ export function recordEvidence(
     createdAt: Date.now(),
   }
   const rows = loadEvidence(workspace, opts?.outputDir)
+  annotateAbstractEvidence(row,loadCorpus(workspace,opts?.outputDir))
   const key = normalizeClaimKey(row.claim)
-  const existingIdx = rows.findIndex((prev) =>
+  const existingIdx = opts?.claimId ? rows.findIndex(prev => prev.id === opts.claimId) : rows.findIndex((prev) =>
     normalizeClaimKey(prev.claim) === key
     && (row.planItemId ? prev.planItemId === row.planItemId : true)
     && arraysOverlap(prev.corpusIds ?? [], row.corpusIds ?? [])
   )
+  if (opts?.claimId && existingIdx < 0) return `Error: evidence claim ${opts.claimId} does not exist in this run. Use list_evidence; no row was created.`
   if (existingIdx >= 0) {
     const prev = rows[existingIdx]
+    const replace = Boolean(opts?.claimId)
+    const mergedSources = replace && sourceRefs !== undefined ? row.sourceIdxs : [...new Set([...(prev.sourceIdxs ?? []), ...row.sourceIdxs])]
+    const mergedCorpus = replace && (opts as any)?.corpusIds !== undefined ? row.corpusIds : [...new Set([...(prev.corpusIds ?? []), ...(row.corpusIds ?? [])])]
+    const mergedUrls = replace && (opts as any)?.sourceUrls !== undefined ? row.sourceUrls : [...new Set([...(prev.sourceUrls ?? []), ...(row.sourceUrls ?? [])])]
+    const mergedSupport = replace && opts?.support === undefined ? prev.support : row.support
     rows[existingIdx] = {
       ...prev,
-      ...row,
+      ...Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined)),
       id: prev.id,
-      sourceIdxs: [...new Set([...(prev.sourceIdxs ?? []), ...row.sourceIdxs])],
-      corpusIds: [...new Set([...(prev.corpusIds ?? []), ...(row.corpusIds ?? [])])],
-      sourceUrls: [...new Set([...(prev.sourceUrls ?? []), ...(row.sourceUrls ?? [])])],
-      quote: row.quote || prev.quote,
-      notes: [prev.notes, row.notes].filter(Boolean).join(' '),
+      sourceIdxs: mergedSources,
+      corpusIds: mergedCorpus,
+      sourceUrls: mergedUrls,
+      support: mergedSupport,
+      confidence: replace && opts?.confidence === undefined ? prev.confidence : row.confidence,
+      quote: replace && opts?.quote !== undefined ? row.quote : row.quote || prev.quote,
+      notes: replace && opts?.notes !== undefined ? row.notes : row.notes && !prev.notes?.includes(row.notes) ? [prev.notes, row.notes].filter(Boolean).join(' ') : prev.notes,
       createdAt: prev.createdAt,
-      status: supportedStatus(row.support, [...new Set([...(prev.sourceIdxs ?? []), ...row.sourceIdxs])], [...new Set([...(prev.corpusIds ?? []), ...(row.corpusIds ?? [])])], [...new Set([...(prev.sourceUrls ?? []), ...(row.sourceUrls ?? [])])]),
+      status: supportedStatus(mergedSupport,mergedSources,mergedCorpus ?? [],mergedUrls ?? []),
     }
   } else {
     rows.push(row)
   }
+  const saved = existingIdx >= 0 ? rows[existingIdx] : row
+  // Give immediate repair feedback; accepting a fabricated/stitched quotation as
+  // "supported" deferred the same error to gates and sent the model into repair loops.
+  const quoteIssues = saved.quote ? evidenceProvenanceIssues(workspace, saved, loadCorpus(workspace, opts?.outputDir)) : []
+  if (quoteIssues.length && saved.status === 'supported') saved.status = 'needs_review'
   saveEvidence(workspace, rows, opts?.outputDir)
   if (opts?.sessionId && sourceIdxs.length > 0) {
     const tracker = getSourceTracker(opts.sessionId)
     for (const idx of sourceIdxs) tracker.find(idx)
   }
   const savedId = existingIdx >= 0 ? rows[existingIdx].id : row.id
-  return `${existingIdx >= 0 ? 'Updated' : 'Recorded'} evidence ${savedId}: ${existingIdx >= 0 ? rows[existingIdx].status : row.status}, confidence=${row.confidence}, sources=[${row.sourceIdxs.join(', ')}], corpus=[${row.corpusIds?.join(', ')}].`
+  return `${existingIdx >= 0 ? 'Updated' : 'Recorded'} evidence ${savedId}: ${saved.status}, confidence=${saved.confidence}, sources=[${saved.sourceIdxs.join(', ')}], corpus=[${saved.corpusIds?.join(', ')}].`
+    + (quoteIssues.length ? `\n${quoteIssues.join('\n')} Update this SAME row with claim_id: ${savedId}, a claim the source actually supports and ONE contiguous verbatim quote. Do not concatenate passages with ellipses.` : '')
 }
 
 function parseStringList(value: unknown): string[] {
@@ -233,12 +265,14 @@ function normalizeEvidenceType(value: string | undefined): EvidenceClaim['eviden
 
 export function listEvidence(workspace: string, status?: string, max = 30, outputDir?: string): string {
   let rows = loadEvidence(workspace, outputDir)
+  const active = new Set(loadActiveEvidence(workspace,outputDir).map(row => row.id))
   if (status) rows = rows.filter((row) => row.status === status)
   rows = rows.slice(0, Math.max(1, Math.min(100, max)))
   if (rows.length === 0) return 'No evidence claims recorded yet.'
   return rows.map((row, i) => [
     `${i + 1}. ${row.id}: ${row.claim}`,
     `   Status: ${row.status} | support=${row.support} | confidence=${row.confidence}`,
+    active.has(row.id) ? null : '   Excluded from active evidence/report: linked source was rejected.',
     row.sourceIdxs.length ? `   Sources: [${row.sourceIdxs.join('], [')}]` : '   Sources: none',
     row.corpusIds?.length ? `   Corpus: ${row.corpusIds.join(', ')}` : null,
     row.planItemId ? `   Plan item: ${row.planItemId}` : null,
@@ -250,19 +284,20 @@ export function listEvidence(workspace: string, status?: string, max = 30, outpu
 
 export function evidenceMatrix(workspace: string, outputDir?: string): string {
   const rows = loadEvidence(workspace, outputDir)
+  const active = new Set(loadActiveEvidence(workspace,outputDir).map(row => row.id))
   if (rows.length === 0) return 'No evidence matrix yet. Use record_evidence first.'
   const lines = [
     '| Claim ID | Plan | Claim | Sources | Corpus | Confidence | Status |',
     '|---|---|---|---:|---|---|---|',
   ]
   for (const row of rows) {
-    lines.push(`| ${row.id} | ${row.planItemId ?? '-'} | ${row.claim.replace(/\|/g, '\\|')} | ${row.sourceIdxs.map((idx) => `[${idx}]`).join(', ') || '-'} | ${row.corpusIds?.join(', ') || '-'} | ${row.confidence} | ${row.status} |`)
+    lines.push(`| ${row.id} | ${row.planItemId ?? '-'} | ${row.claim.replace(/\|/g, '\\|')} | ${row.sourceIdxs.map((idx) => `[${idx}]`).join(', ') || '-'} | ${row.corpusIds?.join(', ') || '-'} | ${row.confidence} | ${row.status}${active.has(row.id) ? '' : ' (excluded source)'} |`)
   }
   return lines.join('\n')
 }
 
 export function evidenceStats(workspace: string, outputDir?: string) {
-  const rows = loadEvidence(workspace, outputDir)
+  const rows = loadActiveEvidence(workspace, outputDir)
   return {
     total: rows.length,
     supported: rows.filter((r) => r.status === 'supported').length,
@@ -333,7 +368,10 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
   if (!ids.length) issues.push('Missing stable corpus id link.')
   const missing = ids.filter(id => !byId.has(id))
   if (missing.length) issues.push(`Unknown corpus IDs: ${missing.join(', ')}.`)
-  const normalized = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim()
+  // PDF/HTML extraction and model output routinely differ only in typographic
+  // apostrophes/quotes. Treat those glyph variants as equivalent, preserving every
+  // word, number and interior ellipsis so fabricated/stitched passages still fail.
+  const normalized = (s: string) => s.normalize('NFKC').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
   if (row.quote?.trim()) {
     const quote = normalized(row.quote).replace(/(?:\.\.\.|…)$/, '').trim()
     const texts = linked.flatMap(e => [readLocalText(workspace, e.localPath), e.snippet ?? '']).filter(Boolean)
@@ -344,12 +382,26 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
   return issues
 }
 
+/** Bounded, workspace-validated context for revisiting a borderline metadata score. */
+export function corpusReviewExcerpt(workspace: string, entry: CorpusEntry): string {
+  if (entry.readStatus !== 'read' && entry.status !== 'read') return ''
+  return readLocalText(workspace, entry.localPath).slice(0, 6000)
+}
+
 export function hasReadableCorpusArtifact(workspace: string, entry: CorpusEntry): boolean {
   return readLocalText(workspace, entry.localPath).trim().length > 0
 }
 
+export function hasTruncatedCorpusArtifact(workspace: string, entry: CorpusEntry): boolean {
+  const text = readLocalText(workspace,entry.localPath)
+  const declared = Number(text.match(/^Length: (\d+) chars\s*$/m)?.[1])
+  const divider = text.indexOf('\n\n---\n\n')
+  return divider >= 0 && declared > text.length-divider-'\n\n---\n\n'.length && /\n… \[truncated\]\s*$/.test(text)
+}
+
 export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxItems = 40): string {
   const rows = loadEvidence(workspace, outputDir)
+  const active = new Set(loadActiveEvidence(workspace,outputDir).map(row => row.id))
   if (rows.length === 0) return 'No evidence claims recorded yet.'
 
   const corpus = loadCorpus(workspace, outputDir)
@@ -360,13 +412,16 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
   let alreadyQuoted = 0
   const unresolved: string[] = []
   const changedIds: string[] = []
+  const needsManualReview: string[] = []
 
   for (const row of rows) {
+    if (!active.has(row.id)) continue
     if ((row.quote || row.notes?.toLowerCase().includes('abstract')) && !evidenceProvenanceIssues(workspace, row, corpus).length) {
       alreadyQuoted++
       continue
     }
     if (repaired >= limit) break
+    const beforeRepair = JSON.stringify(row)
     if (row.quote) { row.quote = undefined; row.status = 'needs_review' }
 
     const linked = (row.corpusIds || []).map((id) => corpusById.get(id)).filter(Boolean)
@@ -409,14 +464,17 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
     // link at all stay unresolved — those are a linkage problem for other gates.
     const hasSourceLink = linked.length > 0
     if (hasSourceLink) {
-      row.notes = [
-        row.notes,
-        'Unverified paraphrase: no supporting passage could be recovered. Re-read the linked source and provide a genuine quote or revise/remove this claim; source linkage alone does not verify it.',
-      ].filter(Boolean).join(' ').trim()
-      changedIds.push(row.id)
-      caveated++
-      repaired++
+      const caveat = 'Unverified paraphrase: no supporting passage could be recovered. Re-read the linked source and provide a genuine quote or revise/remove this claim; source linkage alone does not verify it.'
+      if (!row.notes?.includes(caveat)) row.notes = [row.notes, caveat].filter(Boolean).join(' ').trim()
       row.status = 'needs_review'
+      needsManualReview.push(row.id)
+      // A repeated failure is a no-op, not new evidence or a reason to reset
+      // the supervisor's stagnation counter.
+      if (JSON.stringify(row) !== beforeRepair) {
+        changedIds.push(row.id)
+        caveated++
+        repaired++
+      }
       continue
     }
 
@@ -432,13 +490,14 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
     unresolved.length
       ? `Still missing quote/caveat (${unresolved.length}) — these have NO corpus/source link, so fix their linkage (assign_corpus_to_plan / re-extract with a corpus_id) rather than re-running this tool:\n${unresolved.slice(0, 20).map((s) => `- ${s}`).join('\n')}`
       : 'Inspect the updated rows: missing passages remain needs_review; a provenance note does not verify a claim.',
+    needsManualReview.length ? `Claims requiring source-backed manual repair (automatic repair cannot resolve them): ${needsManualReview.join(', ')}` : null,
     changedIds.length ? `Updated claim ids: ${changedIds.join(', ')}` : null,
     'Next: run verify_claims once, then run_quality_gates with the same output_dir — do not call repair_evidence_quotes again for the same claims.',
   ].filter(Boolean).join('\n')
 }
 
 export function verifyClaims(workspace: string, sessionId?: string, outputDir?: string): string {
-  const rows = loadEvidence(workspace, outputDir)
+  const rows = loadActiveEvidence(workspace, outputDir)
   if (rows.length === 0) return 'No claims to verify.'
   const tracker = sessionId ? getSourceTracker(sessionId) : null
   const corpus = loadCorpus(workspace, outputDir)

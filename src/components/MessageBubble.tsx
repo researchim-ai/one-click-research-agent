@@ -8,6 +8,7 @@ import type { ChatMessage } from '../hooks/useAgent'
 import { normalizeExternalHttpUrl } from '../utils/external-links'
 
 interface Props {
+  appLanguage?: 'ru' | 'en'
   message: ChatMessage
   onApprove?: (id: string) => void
   onDeny?: (id: string) => void
@@ -122,6 +123,7 @@ const MemoMarkdown = memo(function MemoMarkdown({
 
 export const MessageBubble = memo(function MessageBubble({
   message,
+  appLanguage = 'ru',
   onApprove,
   onDeny,
   externalLinksEnabled = true,
@@ -174,6 +176,11 @@ export const MessageBubble = memo(function MessageBubble({
               name={tc.name}
               args={tc.args}
               result={tc.result}
+              failed={tc.failed}
+              interrupted={tc.interrupted}
+              progress={tc.progress}
+              durationMs={tc.durationMs}
+              appLanguage={appLanguage}
               approvalId={tc.approvalId}
               approvalStatus={tc.approvalStatus}
               onApprove={onApprove}

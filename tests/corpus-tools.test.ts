@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -162,4 +162,71 @@ describe('workspace boundaries and report gate freshness', () => {
     expect(executeTool('generate_evidence_report', { title: 'Test', output_dir: OUT }, ws)).toContain('stale')
     expect(fs.existsSync(path.join(run, 'report.md'))).toBe(false)
   })
+})
+it.each([38,48].flatMap(initial=>[38,48,88].map(score=>({initial,score}))))('reassesses pending review $initial with new full text, preserving the threshold at $score',async ({initial,score})=>{
+  const {semanticQueryKey}=await import('../electron/corpus')
+  const {createHash}=await import('node:crypto'),{renderPrompt}=await import('../electron/prompts')
+  const semanticPromptHash=createHash('sha256').update(renderPrompt('screening.semantic')).digest('hex')
+  const question='Reinforcement Learning',key=semanticQueryKey(question,[])
+  const candidate=corpusEntry({id:'review',title:'Reinforcement Learning for Network Science: A Comprehensive Survey',publicationType:'survey',snippet:'A survey of applications to networks.',screeningStatus:'needs_review',semanticRelevanceScore:initial,semanticOnTopic:true,semanticQueryKey:key,semanticPromptHash,year:2026})
+  const other=corpusEntry({id:'other',title:'Other observed source',semanticRelevanceScore:70,semanticQueryKey:key,semanticPromptHash})
+  writeCorpus([candidate,other]);let requests=0
+  vi.stubEnv('VITEST','')
+  vi.stubGlobal('fetch',async(url:any,options:any)=>{
+    expect(String(url)).toContain('screening-fixture.invalid');requests++
+    expect(options.body).toContain('FULL_TEXT_REASSESSMENT_NONCE')
+    return Response.json({choices:[{message:{content:JSON.stringify({scores:[{id:'review',score,on_topic:true,covers:[]},{id:'other',score:0,on_topic:false,covers:[]}]})}}]})
+  })
+  try{
+    const args={question,output_dir:OUT,min_selected:1,max_selected:10,research_kind:'academic'}
+    await executeToolAsync('screen_corpus',args,ws,{apiUrl:'http://screening-fixture.invalid'})
+    expect(requests).toBe(0)
+    fs.writeFileSync(path.join(ws,OUT,'review.md'),'FULL_TEXT_REASSESSMENT_NONCE\nThis paper surveys reinforcement learning methods and their applications to network science.')
+    writeCorpus([{...candidate,readStatus:'read',status:'read',localPath:`${OUT}/review.md`},other])
+    await executeToolAsync('screen_corpus',args,ws,{apiUrl:'http://screening-fixture.invalid'})
+    expect(requests).toBe(1)
+    const rows=loadCorpus(ws,OUT)
+    expect(rows.find(e=>e.id==='review')?.semanticRelevanceScore).toBe(score)
+    expect(rows.find(e=>e.id==='review')?.screeningStatus).toBe(score>=50?'selected':'needs_review')
+    expect(rows.find(e=>e.id==='other')?.semanticRelevanceScore).toBe(70)
+    await executeToolAsync('screen_corpus',args,ws,{apiUrl:'http://screening-fixture.invalid'})
+    expect(requests).toBe(1)
+  }finally{vi.unstubAllEnvs();vi.unstubAllGlobals()}
+})
+
+it.each(['sync','async'])('keeps strict kickoff dates and selection cap when %s screening omits or widens them', async mode => {
+  const { managedKickoffScreenParams } = await import('../electron/research-resume')
+  const kickoff=`# Start managed research run\nDate range: 2026-11-06..2026-12-06 (years 2026–2026)\nStrict date range: yes\nResearch artifact directory: ${OUT}\n- screen_corpus: \`min_selected: 1\`, \`max_selected: 2\`.`
+  const policy=managedKickoffScreenParams(kickoff,OUT)!
+  expect(policy).toEqual({fromDate:'2026-11-06',toDate:'2026-12-06',strictDateRange:true,maxSelected:2})
+  expect(managedKickoffScreenParams('[Runtime observations]\n'+kickoff,OUT)).toBeNull()
+  ensureResearchRunSpec(ws,OUT,{requestedScreenParams:policy})
+  writeCorpus([
+    corpusEntry({id:'old',title:'Reinforcement learning policy optimization survey',date:'2026-01-01',year:2026}),
+    ...['new1','new2','new3'].map(id=>corpusEntry({id,url:`https://example.invalid/${id}`,title:'Reinforcement learning policy optimization',date:'2026-11-28',year:2026})),
+  ])
+  const run = mode==='async' ? executeToolAsync : executeTool
+  for(const args of [{},{from_date:'2026-01-01',to_date:'2026-12-31',strict_date_range:false,max_selected:100}]) {
+    await run('screen_corpus',{question:'reinforcement learning policy optimization',output_dir:OUT,...args},ws)
+    const selected=loadCorpus(ws,OUT).filter(e=>e.screeningStatus==='selected')
+    expect(selected.some(e=>e.id==='old')).toBe(false)
+    expect(selected.length).toBeGreaterThan(0)
+    expect(selected.length).toBeLessThanOrEqual(2)
+    expect(ensureResearchRunSpec(ws,OUT).screenParams).toMatchObject(policy)
+  }
+})
+
+it('reassesses legacy semantic decisions when the effective screening prompt has changed and caches the new version',async()=>{
+  const {semanticQueryKey}=await import('../electron/corpus')
+  writeCorpus([corpusEntry({id:'review',title:'A survey of a related research field',semanticQueryKey:semanticQueryKey('Broad field',[]),semanticRelevanceScore:22,semanticOnTopic:false,semanticPromptHash:'old-prompt'})])
+  vi.stubEnv('VITEST','');let requests=0
+  vi.stubGlobal('fetch',async()=>{requests++;return Response.json({choices:[{message:{content:JSON.stringify({scores:[{id:'review',score:80,on_topic:true,covers:[]}]})}}]})})
+  try {
+    const args={question:'Broad field',output_dir:OUT}
+    await executeToolAsync('screen_corpus',args,ws,{apiUrl:'http://screening-fixture.invalid'})
+    expect(requests).toBe(1);expect(loadCorpus(ws,OUT)[0].semanticRelevanceScore).toBe(80)
+    expect(loadCorpus(ws,OUT)[0].semanticPromptHash).not.toBe('old-prompt')
+    await executeToolAsync('screen_corpus',args,ws,{apiUrl:'http://screening-fixture.invalid'})
+    expect(requests).toBe(1)
+  }finally{vi.unstubAllEnvs();vi.unstubAllGlobals()}
 })
