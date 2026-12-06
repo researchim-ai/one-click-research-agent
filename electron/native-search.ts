@@ -8,10 +8,11 @@ import { writeFileAtomic } from './atomic-file'
 import { ensureManagedPython, privatePythonEnv, runRuntimeProgram, stopOwnedChild, verifiedDownload, withRuntimeLock, type RuntimeProgress } from './managed-python'
 import { PYTHON_VERSION, SEARXNG_SOURCE } from './runtime-pins'
 import { NATIVE_SEARCH_LOCK } from './native-search-lock'
+import { NATIVE_SEARCH_COMPAT_VERSION, portableValkeySource } from './native-search-compat'
 export type NativeSearchPhase='not-installed'|'installing-python'|'installing-packages'|'starting'|'ready'|'stopped'|'error'
 export interface NativeSearchState { phase:NativeSearchPhase; installed:boolean; pythonVersion:string; url:string|null; error?:string; revision:string }
 const lockHash=createHash('sha256').update(NATIVE_SEARCH_LOCK).digest('hex')
-const revision=SEARXNG_SOURCE.commit.slice(0,12)+'-'+lockHash.slice(0,10)+'-'+PYTHON_VERSION
+const revision=SEARXNG_SOURCE.commit.slice(0,12)+'-'+lockHash.slice(0,10)+'-'+PYTHON_VERSION+'-'+NATIVE_SEARCH_COMPAT_VERSION
 export function nativeSearchPaths(root=appDataRoot()){
  const service=path.join(root,'search','native'),install=path.join(service,revision)
  return{service,install,python:path.join(install,'env',process.platform==='win32'?'Scripts/python.exe':'bin/python'),marker:path.join(install,'installed.json'),receipt:path.join(service,'service.json'),log:path.join(service,'server.log')}
@@ -78,9 +79,11 @@ export async function installNativeSearch(root:string,signal:AbortSignal,progres
   const requirements=path.join(paths.install,'requirements.lock');writeFileAtomic(requirements,NATIVE_SEARCH_LOCK)
   await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--require-hashes','--only-binary',':all:','--index-url','https://pypi.org/simple','-r',requirements],{cwd:paths.install,env:runtime.env,signal,timeoutMs:600000,progress:()=>progress?.('installing-packages')})
   const source=path.join(paths.install,'source','searxng-'+SEARXNG_SOURCE.commit)
+  const valkeySource=path.join(source,'searx','valkeydb.py')
+  fs.writeFileSync(valkeySource,portableValkeySource(fs.readFileSync(valkeySource,'utf8')))
   await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--no-deps','--no-build-isolation',source],{cwd:paths.install,env:runtime.env,signal,timeoutMs:180000,progress:()=>progress?.('installing-packages')})
   await runRuntimeProgram(paths.python,['-I','-c','import searx,granian,lxml,curl_cffi;print("RUNTIME_OK")'],{cwd:paths.install,env:runtime.env,signal,timeoutMs:30000})
-  writeFileAtomic(paths.marker,JSON.stringify({revision,python:runtime.version,source:SEARXNG_SOURCE.commit,sourceSha256:SEARXNG_SOURCE.sha256,requirementsSha256:lockHash},null,2))
+  writeFileAtomic(paths.marker,JSON.stringify({revision,python:runtime.version,source:SEARXNG_SOURCE.commit,sourceSha256:SEARXNG_SOURCE.sha256,requirementsSha256:lockHash,compatibility:NATIVE_SEARCH_COMPAT_VERSION},null,2))
   return paths.python
  })
 }

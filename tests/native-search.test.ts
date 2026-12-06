@@ -9,9 +9,30 @@ import { uvTarget,privatePythonEnv,verifiedDownload,withRuntimeLock,runRuntimePr
 import { NativeSearchService,nativeSearchPaths } from '../electron/native-search'
 import { shouldEnableWebSearchTool,loadWebSearchConfig } from '../electron/searxng'
 import { load,withRunConfig } from '../electron/config'
+import { portableValkeySource,NATIVE_SEARCH_COMPAT_VERSION } from '../electron/native-search-compat'
 const directory=()=>fs.mkdtempSync(path.join(os.tmpdir(),'native-search-test-'))
 const env=()=>({...privatePythonEnv(os.tmpdir()),...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})})
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
+it('guards the pinned POSIX-only Valkey diagnostics and invalidates older installed environments',()=>{
+ const source=`import os
+import pwd
+def initialize():
+    try:
+        connect()
+    except ValkeyError:
+        _pw = pwd.getpwuid(os.getuid())
+        logger.exception("[%s (%s)] can't connect valkey DB ...", _pw.pw_name, _pw.pw_uid)
+    return False
+`
+ const patched=portableValkeySource(source)
+ expect(patched).toContain('except ImportError:\n    pwd = None')
+ expect(patched).toContain("if pwd is not None and hasattr(os, 'getuid'):")
+ expect(patched).toContain("os.environ.get('USERNAME')")
+ expect(patched).toContain('return False')
+ expect(portableValkeySource(patched)).toBe(patched)
+ expect(()=>portableValkeySource('unexpected upstream implementation')).toThrow('does not match')
+ expect(nativeSearchPaths('/private/runtime').install).toContain(NATIVE_SEARCH_COMPAT_VERSION)
+})
 it('extracts only uv.exe from a verified Windows ZIP without PowerShell and fails explicitly for an invalid archive',async()=>{
  const root=directory(),archive=path.join(root,'uv.zip'),destination=path.join(root,'uv.exe')
  const bytes=Buffer.from('MZ_WINDOWS_EXECUTABLE_FIXTURE'),zip=new JSZip()
