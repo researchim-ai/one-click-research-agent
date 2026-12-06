@@ -2805,7 +2805,7 @@ function readFile(filePath: string, workspace: string, offset?: number, limit?: 
       const run = resolveResearchDir(workspace, parts.slice(0, 2).join('/'))
       const candidate = path.resolve(run, ...parts.slice(2))
       assertInWorkspace(candidate, workspace)
-      if (fs.existsSync(candidate)) { p = candidate; filePath = path.relative(workspace, p) }
+      if (fs.existsSync(candidate)) { p = candidate; filePath = path.relative(workspace, p).split(path.sep).join('/') }
     }
   }
   if (!fs.existsSync(p)) return `Error: File not found: ${filePath}`

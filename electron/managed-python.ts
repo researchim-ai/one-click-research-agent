@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import JSZip from 'jszip'
 import { UV_VERSION, UV_ASSETS, PYTHON_VERSION } from './runtime-pins'
 import { writeFileAtomic } from './atomic-file'
 import { terminateCommandTree } from './command-runner'
@@ -75,6 +76,16 @@ export async function withRuntimeLock<T>(root:string,signal:AbortSignal|undefine
  try{return await action()}finally{try{if(JSON.parse(fs.readFileSync(lock,'utf8')).token===token)fs.unlinkSync(lock)}catch{}}
 }
 export interface ManagedPython { uv:string;python:string;version:string;env:NodeJS.ProcessEnv }
+/** Called only after verifiedDownload has checked the pinned archive SHA256.
+ * Extract exactly the expected executable, without PowerShell/module discovery,
+ * environment-variable handoff or arbitrary archive paths. */
+export async function extractWindowsUv(archive:string,destination:string):Promise<void>{
+ const zip=await JSZip.loadAsync(fs.readFileSync(archive)),entry=zip.file('uv.exe')
+ if(!entry)throw new Error('uv.exe missing from verified Windows archive')
+ const bytes=await entry.async('nodebuffer')
+ if(bytes.length<2||bytes.length>128*1024*1024||bytes[0]!==0x4d||bytes[1]!==0x5a)throw new Error('Invalid uv.exe in verified Windows archive')
+ fs.writeFileSync(destination,bytes,{flag:'wx',mode:0o600})
+}
 /** Always use a private, version-pinned runtime. uv obtains/checks the official
  * python-build-standalone build; it never installs a system interpreter or PATH shim. */
 export async function ensureManagedPython(root:string,signal?:AbortSignal,progress?:RuntimeProgress):Promise<ManagedPython>{
@@ -87,8 +98,9 @@ export async function ensureManagedPython(root:string,signal?:AbortSignal,progre
    await verifiedDownload(`https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${asset.name}`,archive,asset.sha256,signal,progress)
    const stage=path.join(root,'uv-stage-'+randomUUID());fs.mkdirSync(stage,{recursive:true})
    try{
-    if(process.platform==='win32')await runRuntimeProgram('powershell.exe',['-NoProfile','-NonInteractive','-Command','Expand-Archive -LiteralPath $env:OCA_ARCHIVE -DestinationPath $env:OCA_DEST -Force'],{cwd:root,env:{...env,OCA_ARCHIVE:archive,OCA_DEST:stage},signal})
+    if(process.platform==='win32')await extractWindowsUv(archive,path.join(stage,'uv.exe'))
     else await runRuntimeProgram('tar',['-xzf',archive,'-C',stage],{cwd:root,env,signal})
+    if(signal?.aborted)throw new Error('Installation canceled')
     const source=path.join(stage,process.platform==='win32'?'uv.exe':`uv-${target}/uv`)
     if(!fs.statSync(source).isFile())throw new Error('uv executable missing from verified archive')
     fs.mkdirSync(folder,{recursive:true});const staged=uv+'.'+randomUUID()+'.tmp';fs.copyFileSync(source,staged);if(process.platform!=='win32')fs.chmodSync(staged,0o700);fs.renameSync(staged,uv);writeFileAtomic(stamp,JSON.stringify({archiveSha256:asset.sha256,binarySha256:createHash('sha256').update(fs.readFileSync(uv)).digest('hex')}))

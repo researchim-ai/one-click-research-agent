@@ -44,9 +44,14 @@ export function getStatus(workspace: string): GitStatus {
     return { branch: null, files: [], isRepo: false }
   }
 
+  return parseGitStatus(result.stdout || '')
+}
+
+/** Parse Git's NUL-delimited format independently of host filename restrictions. */
+export function parseGitStatus(output: string): GitStatus {
   // NUL records preserve Unicode, spaces and literal " -> " in file names.
   // In -z mode a rename records the destination first, then the original path.
-  const records = (result.stdout || '').split('\0')
+  const records = output.split('\0')
   let branch: string | null = null
   const files: GitFileStatus[] = []
   for (let i = 0; i < records.length; i++) {

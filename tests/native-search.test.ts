@@ -4,13 +4,32 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { uvTarget,privatePythonEnv,verifiedDownload,withRuntimeLock,runRuntimeProgram } from '../electron/managed-python'
+import JSZip from 'jszip'
+import { uvTarget,privatePythonEnv,verifiedDownload,withRuntimeLock,runRuntimeProgram,extractWindowsUv } from '../electron/managed-python'
 import { NativeSearchService,nativeSearchPaths } from '../electron/native-search'
 import { shouldEnableWebSearchTool,loadWebSearchConfig } from '../electron/searxng'
 import { load,withRunConfig } from '../electron/config'
 const directory=()=>fs.mkdtempSync(path.join(os.tmpdir(),'native-search-test-'))
 const env=()=>({...privatePythonEnv(os.tmpdir()),...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})})
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
+it('extracts only uv.exe from a verified Windows ZIP without PowerShell and fails explicitly for an invalid archive',async()=>{
+ const root=directory(),archive=path.join(root,'uv.zip'),destination=path.join(root,'uv.exe')
+ const bytes=Buffer.from('MZ_WINDOWS_EXECUTABLE_FIXTURE'),zip=new JSZip()
+ zip.file('uv.exe',bytes);zip.file('uvx.exe','NOT_NEEDED');zip.file('nested/ignored.txt','NOT_NEEDED')
+ try{
+  fs.writeFileSync(archive,await zip.generateAsync({type:'nodebuffer'}))
+  await extractWindowsUv(archive,destination)
+  expect(fs.readFileSync(destination)).toEqual(bytes)
+  expect(fs.readdirSync(root).sort()).toEqual(['uv.exe','uv.zip'])
+  await expect(extractWindowsUv(archive,destination)).rejects.toThrow('EEXIST')
+  fs.unlinkSync(destination)
+  for(const invalid of [new JSZip().file('nested/uv.exe',bytes),new JSZip().file('uv.exe','NOT_AN_EXECUTABLE')]){
+   fs.writeFileSync(archive,await invalid.generateAsync({type:'nodebuffer'}))
+   await expect(extractWindowsUv(archive,destination)).rejects.toThrow(/missing|Invalid/)
+   expect(fs.existsSync(destination)).toBe(false)
+  }
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
 it('selects pinned uv builds for the supported OS/architecture pairs without requiring Docker or system Python',()=>{
  for(const platform of ['linux','darwin','win32']as const)for(const arch of ['x64','arm64'])expect(uvTarget(platform,arch)).toMatch(/x86_64|aarch64/)
  expect(()=>uvTarget('linux','ia32')).toThrow('unavailable')
