@@ -3,6 +3,9 @@ export interface GpuInfo {
   name: string
   vramTotalMb: number
   vramFreeMb: number
+  backend?: 'cuda' | 'vulkan' | 'metal'
+  sharedMemory?: boolean
+  memoryType?: 'dedicated' | 'unified' | 'unknown'
 }
 
 export type GpuMode = 'single' | 'split'
@@ -17,6 +20,7 @@ export interface SystemResources {
   cudaAvailable: boolean
   cudaVersion: string | null
   hasAmdGpu: boolean
+  hasVulkanGpu?: boolean
   totalVramMb: number
   platform: NodeJS.Platform
   arch: string

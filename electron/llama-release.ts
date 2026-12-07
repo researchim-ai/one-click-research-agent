@@ -45,10 +45,10 @@ export function resolveAsset(
   const exact = matchAsset(assets, variant);
   if (exact) return { asset: exact, variant };
 
-  const major = variant.match(/^(win|ubuntu)-cuda-(\d+)-x64$/);
+  const major = variant.match(/^(win|ubuntu)-cuda-(\d+)-(x64|arm64)$/);
   if (major) {
     const re = new RegExp(
-      `-bin-(${major[1]}-cuda-${major[2]}\\.(\\d+)-x64)\\.`,
+      `-bin-(${major[1]}-cuda-${major[2]}\\.(\\d+)-${major[3]})\\.`,
     );
     let best: { asset: ReleaseAsset; variant: string; minor: number } | null =
       null;

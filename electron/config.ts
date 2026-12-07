@@ -31,6 +31,8 @@ export interface AppConfig {
   phaseToolLoadouts: boolean
   lastQuant: string
   ctxSize: number | null
+  modelSelectionMode: 'auto' | 'manual'
+  contextSelectionMode: 'auto' | 'manual'
   gpuMode: GpuMode
   gpuIndex: number | null
   selectedPreset: ResearchPresetId
@@ -100,6 +102,8 @@ const DEFAULT_CONFIG: AppConfig = {
   phaseToolLoadouts: true,
   lastQuant: '27-UD-Q4_K_XL',
   ctxSize: null,
+  modelSelectionMode: 'auto',
+  contextSelectionMode: 'auto',
   gpuMode: 'single',
   gpuIndex: 0,
   selectedPreset: 'universal',
@@ -168,6 +172,10 @@ export function load(): AppConfig {
     const raw = fs.readFileSync(configPath(), 'utf-8')
     const parsed = JSON.parse(raw)
     const loaded = { ...DEFAULT_CONFIG, ...parsed }
+    // Existing installations have already chosen/downloaded a model. Keep that
+    // choice; only a genuinely fresh configuration starts in automatic mode.
+    if (!['auto','manual'].includes(parsed.modelSelectionMode)) loaded.modelSelectionMode = parsed.lastQuant ? 'manual' : 'auto'
+    if (!['auto','manual'].includes(parsed.contextSelectionMode)) loaded.contextSelectionMode = parsed.ctxSize > 0 ? 'manual' : 'auto'
     if (parsed.webSearchProvider === undefined && parsed.searxngBaseUrl) {
       loaded.webSearchProvider = 'custom-searxng'
     }
@@ -177,7 +185,6 @@ export function load(): AppConfig {
       loaded.approvalForCommands = Boolean(parsed.approvalRequired)
     }
     if (parsed.lastQuant === 'UD-Q4_K_XL') loaded.lastQuant = 'UD-Q3_K_XL'
-    if (parsed.lastQuant === '9B-UD-Q4_K_XL') loaded.lastQuant = '9B-UD-Q3_K_XL'
     if (parsed.lastQuant === '36-UD-Q4_K_XL') loaded.lastQuant = '36-UD-Q3_K_XL'
     cached = loaded
     return loaded

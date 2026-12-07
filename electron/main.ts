@@ -69,7 +69,8 @@ if (process.env.ELECTRON_NO_SANDBOX || process.argv.includes('--no-sandbox')) {
   app.commandLine.appendSwitch('no-sandbox')
   app.commandLine.appendSwitch('disable-gpu-sandbox')
 }
-import { detect, evaluateVariants, loadModelArch, getArch, applyGpuPreferences, MODEL_FAMILIES } from './resources'
+import { detect, evaluateVariants, loadModelArch, getArch, applyGpuPreferences, reclaimOwnedGpuMemory, MODEL_FAMILIES } from './resources'
+import { resolveModelSelection } from '../model-selection'
 import * as modelManager from './model-manager'
 import * as serverManager from './server-manager'
 import * as config from './config'
@@ -210,14 +211,18 @@ function packagedAgentWorkerPath(): string {
  */
 async function restartServerForReasoningMode(): Promise<void> {
   try {
+    if(isAgentRunning()) {
+      mainWindow?.webContents.send('build-status',config.get('appLanguage')==='ru'?'Настройки инференса сохранены. Перезапустите модель после завершения активных задач.':'Inference settings saved. Restart the model after active tasks finish.')
+      return
+    }
     if (!serverManager.isReady()) return
     const modelPath = modelManager.getModelPath()
     if (!modelPath) return
     await serverManager.stop()
     loadModelArch(modelPath)
-    const ctxSize = config.get('ctxSize')
+    const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
     serverManager.start(modelPath, mainWindow ?? undefined, undefined, modelManager.getSelectedQuant(), ctxSize)
-    await serverManager.waitReady(300, mainWindow ?? undefined)
+    await waitForUsableServer()
   } catch (err: any) {
     console.error(`[reasoning-mode] server restart failed: ${err?.message ?? err}`)
     mainWindow?.webContents.send('build-status', `Не удалось применить настройки инференса: ${err?.message ?? err}`)
@@ -501,25 +506,10 @@ app.on('before-quit', event => {
   void serverManager.stop().catch(err => console.error('[server-stop]', err))
 })
 
-// VRAM headroom (MB) reserved for the OS/compositor/other apps when estimating capacity.
-const VRAM_OS_HEADROOM_MB = 1024
-
-/**
- * Detect resources for the Settings model-capacity / recommended-context estimate. When OUR OWN
- * llama-server is already running it holds the model's VRAM, so detect()'s momentary free VRAM is
- * near-zero and the recommendation collapses to a bogus tiny value (e.g. "4K gpu+cpu"). Since
- * changing the ctx/model restarts the server and frees that VRAM, base the estimate on each card's
- * TOTAL capacity (minus a small OS headroom) instead of the instantaneous free amount.
- */
+/** Estimate a restart using only currently free memory plus GPU allocations
+ * attributed to our own server PID. Other applications are never discounted. */
 function detectForRecommendation(): ReturnType<typeof detect> {
-  const res = detect()
-  if (serverManager.isRunning()) {
-    res.gpus = res.gpus.map((g) => ({
-      ...g,
-      vramFreeMb: Math.max(g.vramFreeMb, g.vramTotalMb - VRAM_OS_HEADROOM_MB),
-    }))
-  }
-  return res
+  return reclaimOwnedGpuMemory(detect(serverManager.getServerBinaryPath()),serverManager.getServerProcessId())
 }
 
 async function prepareAppWebSearch(conf: Pick<config.AppConfig, 'webSearchProvider' | 'searxngBaseUrl'> & Partial<Pick<config.AppConfig, 'appLanguage'>>, onProgress?: (label: string) => void) {
@@ -530,8 +520,29 @@ async function prepareAppWebSearch(conf: Pick<config.AppConfig, 'webSearchProvid
   })
 }
 
+function syncAutomaticModelSelection() {
+  if(serverManager.isRunning())return
+  const cfg=config.load()
+  const variants=evaluateVariants(applyGpuPreferences(detectForRecommendation(),cfg.gpuMode,cfg.gpuIndex))
+  const selection=resolveModelSelection(variants,cfg)
+  if(!selection.canLaunch)throw new Error(config.get('appLanguage')==='ru'?'Недостаточно доступной памяти для выбранной модели и контекста. Измените настройки или освободите память.':'Insufficient available memory for the selected model and context. Change settings or free memory.')
+  modelManager.setSelectedQuant(selection.quant)
+  if(cfg.contextSelectionMode==='auto')config.save({ctxSize:selection.context})
+}
+
+async function waitForUsableServer() {
+  try {
+    await serverManager.waitReady(300,mainWindow ?? undefined)
+    mainWindow?.webContents.send('build-status',config.get('appLanguage')==='ru'?'Проверяем первый ответ модели…':'Checking the first model response…')
+    await serverManager.validateLoadedModel()
+  } catch(error) {
+    await serverManager.stop()
+    throw error
+  }
+}
+
 function registerIpcHandlers() {
-  ipcMain.handle('detect-resources', () => detect())
+  ipcMain.handle('detect-resources', () => detectForRecommendation())
 
   ipcMain.handle('get-model-variants', (_e, override?: Pick<config.AppConfig, 'gpuMode' | 'gpuIndex'>) => {
     const modelPath = modelManager.getModelPath()
@@ -654,8 +665,10 @@ function registerIpcHandlers() {
 
   ipcMain.handle('restart-server', async (_e) => {
     if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
+    if(isAgentRunning())throw new Error(config.get('appLanguage')==='ru'?'Сначала завершите или остановите активные задачи: модель используется агентом.':'Finish or stop active tasks before restarting the model.')
     await serverManager.stop()
     if (!serverManager.isReady()) throw new Error('llama-server не установлен')
+    syncAutomaticModelSelection()
     let modelPath = modelManager.getModelPath()
     if (!modelPath) {
       // No file on disk for the currently selected variant — e.g. the user
@@ -666,10 +679,10 @@ function registerIpcHandlers() {
       modelPath = await modelManager.download(mainWindow)
     }
     loadModelArch(modelPath)
-    const ctxSize = config.get('ctxSize')
+    const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
     console.log(`[restart-server] Requested ctx=${ctxSize}, quant=${modelManager.getSelectedQuant()}, modelPath=${modelPath}`)
     await serverManager.startFromUser(modelPath, mainWindow ?? undefined, modelManager.getSelectedQuant(), ctxSize)
-    await serverManager.waitReady(300, mainWindow ?? undefined)
+    await waitForUsableServer()
     const actualCtx = serverManager.getCtxSize()
     console.log(`[restart-server] Server ready, actual ctx=${actualCtx}`)
     return { requestedCtx: ctxSize, actualCtx }
@@ -681,9 +694,9 @@ function registerIpcHandlers() {
     let modelPath = modelManager.getModelPath()
     if (!modelPath) return false
     loadModelArch(modelPath)
-    const ctxSize = config.get('ctxSize')
+    const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
     serverManager.start(modelPath, mainWindow ?? undefined, undefined, modelManager.getSelectedQuant(), ctxSize)
-    await serverManager.waitReady(300, mainWindow ?? undefined)
+    await waitForUsableServer()
     return true
   }
 
@@ -731,6 +744,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('download-model', async () => {
     if (!mainWindow) throw new Error('No window')
+    syncAutomaticModelSelection()
     return modelManager.download(mainWindow)
   })
 
@@ -742,13 +756,15 @@ function registerIpcHandlers() {
 
   ipcMain.handle('start-server', async () => {
     if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
-    const modelPath = modelManager.getModelPath()
+    syncAutomaticModelSelection()
+    let modelPath = modelManager.getModelPath()
+    if (!modelPath && config.get('modelSelectionMode')==='auto' && mainWindow) modelPath=await modelManager.download(mainWindow)
     if (!modelPath) throw new Error('Модель не скачана')
     if (!serverManager.isReady()) throw new Error('llama-server не установлен')
     loadModelArch(modelPath)
-    const ctxSize = config.get('ctxSize')
+    const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
     await serverManager.startFromUser(modelPath, mainWindow ?? undefined, modelManager.getSelectedQuant(), ctxSize)
-    await serverManager.waitReady(300, mainWindow ?? undefined)
+    await waitForUsableServer()
   })
 
   ipcMain.handle('stop-server', async () => {
@@ -763,6 +779,7 @@ function registerIpcHandlers() {
       await serverManager.ensureBinary(mainWindow)
     }
 
+    if (!serverManager.isRunning()) syncAutomaticModelSelection()
     let modelPath = modelManager.getModelPath()
     if (!modelPath) {
       modelPath = await modelManager.download(mainWindow)
@@ -770,11 +787,11 @@ function registerIpcHandlers() {
 
     if (!serverManager.isRunning()) {
       loadModelArch(modelPath)
-      const ctxSize = config.get('ctxSize')
+      const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
       const quant = modelManager.getSelectedQuant()
       console.log(`[auto-setup] Starting server: quant=${quant}, ctx=${ctxSize}`)
       serverManager.start(modelPath, mainWindow ?? undefined, undefined, quant, ctxSize)
-      await serverManager.waitReady(300, mainWindow ?? undefined)
+      await waitForUsableServer()
       console.log(`[auto-setup] Server ready, actual ctx=${serverManager.getCtxSize()}`)
     } else {
       console.log(`[auto-setup] Server already running, ctx=${serverManager.getCtxSize()}`)

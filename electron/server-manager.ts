@@ -14,9 +14,11 @@ import { resolveAsset, hasBinaryAssets, type ReleaseAsset } from './llama-releas
 import type { ServerLaunchArgs } from './types'
 import { appendGpuTelemetry, assertStableGpuLaunch, classifyGpuFault, FailedLaunches, launchFingerprint, readGpuSamples, watchGpuSafety, type ServerFault, type GpuSample } from './gpu-safety'
 import { MEMORY_PRESSURE_BLOCKED, MEMORY_RECOVERY_NOT_READY } from '../gpu-launch-errors'
+import { checkServingResponse } from './serving-check'
 
 let lastServerLog: string[] = []
 let activeCtxSize = 0
+let servingValidated = false
 const SERVER_LOG_FILE = path.join(dataDir(), 'server-debug.log')
 
 const LLAMA_HOST = '127.0.0.1'
@@ -140,6 +142,9 @@ function findServerBin(): string | null {
 
   return null
 }
+
+export function getServerBinaryPath(): string | null { return findServerBin() }
+export function getServerProcessId(): number | null { return isRunning() ? serverProcess?.pid ?? null : null }
 
 export function isReady(): boolean {
   return findServerBin() !== null
@@ -535,7 +540,7 @@ export function start(
   if (!bin) throw new Error('llama-server not found — run ensureBinary first')
 
   const cfg = config.load()
-  const detected = detect()
+  const detected = detect(bin)
   const effectiveResources = applyGpuPreferences(detected, cfg.gpuMode, cfg.gpuIndex)
   const selectedGpu = effectiveResources.gpus[0] ?? null
   const { extraFlags, reserve, nativeFit } = validateInferenceSettings(cfg, quant)
@@ -645,6 +650,7 @@ export function start(
   if (recovered) appendServerDebug(`[manual-memory-recovery] Fresh telemetry checked; user authorized a single retry for ${fingerprint}`)
   const child = spawn(bin, cmdArgs, { stdio: ['ignore', 'pipe', 'pipe'], detached: false, env: spawnEnv })
   serverProcess = child
+  servingValidated = false
   let faulted = false
   const fail = (kind: ServerFault, reason: string) => {
     if (faulted || intentionalStops.has(child)) return
@@ -697,7 +703,7 @@ export function start(
       // SIGKILL can come from OOM killer or an external action; it is not proof of GPU loss.
       fail('process_exit', `exit code=${code ?? 'null'} signal=${signal ?? 'null'}`)
     }
-    if (serverProcess === child) serverProcess = null
+    if (serverProcess === child) { serverProcess = null;servingValidated=false }
   })
 }
 
@@ -772,8 +778,15 @@ export async function waitReady(timeoutSecs = 300, win?: BrowserWindow): Promise
 export async function health(): Promise<{ status: string }> {
   try {
     const r = await fetch(`${llamaApiUrl()}/health`, { signal: AbortSignal.timeout(5000) })
-    return await r.json() as { status: string }
+    const state=await r.json() as { status: string }
+    return state.status==='ok' && !servingValidated ? {status:'checking model'} : state
   } catch {
     return { status: 'unreachable' }
   }
+}
+
+export async function validateLoadedModel(): Promise<void> {
+  const result=await checkServingResponse(llamaApiUrl())
+  fs.writeFileSync(path.join(dataDir(),'model-startup-check.json'),JSON.stringify({...result,quant:config.load().lastQuant,context:activeCtxSize},null,2))
+  servingValidated=true
 }

@@ -89,8 +89,9 @@ describe('portable inference planning', () => {
 
   it('bounds context when most installed RAM is occupied', () => {
     const cpu = { ...dual, gpus: [], ramAvailableMb: 22000 }
-    expect(computeOptimalArgs(cpu, '27-UD-Q4_K_XL').ctxSize)
-      .toBeLessThan(computeOptimalArgs({ ...cpu, ramAvailableMb: 60000 }, '27-UD-Q4_K_XL').ctxSize)
+    expect(computeOptimalArgs(cpu, '27-UD-Q4_K_XL').ctxSize).toBeLessThanOrEqual(32768)
+    expect(computeOptimalArgs(cpu, '27-UD-Q4_K_XL',262144).ctxSize)
+      .toBeLessThan(computeOptimalArgs({ ...cpu, ramAvailableMb: 60000 }, '27-UD-Q4_K_XL',262144).ctxSize)
   })
 })
 

@@ -1,3 +1,5 @@
+import {resolveModelSelection, automaticContext, type SelectionMode} from '../../model-selection'
+import {ModelSelectionControls} from './ModelSelectionControls'
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 import type { ModelVariantInfo, ModelFamily, ToolInfo, SystemResources, GpuMode, WebSearchStatus } from '../../electron/types'
 import type { AppConfig, AppLanguage, CustomTool, WebSearchProvider } from '../../electron/config'
@@ -46,14 +48,6 @@ function formatSize(mb: number, lang: 'ru' | 'en' = 'ru'): string {
 function formatCtx(tokens: number): string {
   if (tokens >= 1024) return Math.round(tokens / 1024) + 'K'
   return String(tokens)
-}
-
-function pickQuantForVariants(variants: ModelVariantInfo[], preferredQuant: string): string {
-  const preferred = variants.find((variant) => variant.quant === preferredQuant && variant.fits)
-  if (preferred) return preferred.quant
-  return variants.find((variant) => variant.recommended)?.quant
-    ?? variants.find((variant) => variant.fits)?.quant
-    ?? preferredQuant
 }
 
 function variantsForFamily(variants: ModelVariantInfo[], familyId: string): ModelVariantInfo[] {
@@ -113,9 +107,12 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
   const [resources, setResources] = useState<SystemResources | null>(null)
   const [tools, setTools] = useState<ToolInfo[]>([])
   const [selectedQuant, setSelectedQuant] = useState('')
+  const [modelMode,setModelMode]=useState<SelectionMode>('auto')
+  const [contextMode,setContextMode]=useState<SelectionMode>('auto')
   const [selectedCtx, setSelectedCtx] = useState<number>(32768)
   const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>('single')
   const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0)
+  const [modelIsRunning,setModelIsRunning]=useState(false)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -165,7 +162,8 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
       window.api.getTools(),
       window.api.listPrompts(),
       window.api.getModelFamilies(),
-    ]).then(async ([c, r, t, p, fams]) => {
+      window.api.getStatus?.(),
+    ]).then(async ([c, r, t, p, fams, status]) => {
       const gpuMode = c.gpuMode ?? 'single'
       const gpuIndex = c.gpuIndex ?? r.gpus[0]?.index ?? 0
       const v = await window.api.getModelVariants({ gpuMode, gpuIndex })
@@ -176,7 +174,10 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
       setFamilies(fams)
       setSelectedGpuMode(gpuMode)
       setSelectedGpuIndex(gpuIndex)
-      const quant = pickQuantForVariants(v, c.lastQuant || '27-UD-Q4_K_XL')
+      const initial=resolveModelSelection(v,c)
+      setModelIsRunning(Boolean(status?.serverRunning))
+      const quant=status?.serverRunning && v.some(x=>x.quant===c.lastQuant) ? c.lastQuant : initial.quant
+      setModelMode(initial.modelMode);setContextMode(initial.contextMode)
       setSelectedQuant(quant)
       const activeVariant = v.find((vi: ModelVariantInfo) => vi.quant === quant)
       const familyId = activeVariant?.family
@@ -184,8 +185,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
         ?? fams[0]?.id
         ?? ''
       setSelectedFamilyId(familyId)
-      const max = activeVariant?.selectableMaxCtx ?? activeVariant?.maxCtx ?? 32768
-      setSelectedCtx((c.ctxSize && c.ctxSize > 0) ? Math.min(c.ctxSize, max) : max)
+      setSelectedCtx(status?.serverRunning && c.ctxSize ? c.ctxSize : initial.context)
       setDirty(false)
 
       setMaxIterations(c.maxIterations ?? 200)
@@ -273,14 +273,11 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
   ) => {
     const nextVariants = await window.api.getModelVariants({ gpuMode, gpuIndex })
     setVariants(nextVariants)
-    const family = families.find((f) => f.id === preferredFamilyId) ?? null
-    const nextQuant = family
-      ? pickQuantForFamily(nextVariants, family, preferredQuant)
-      : pickQuantForVariants(nextVariants, preferredQuant)
+    const resolved=resolveModelSelection(nextVariants,{lastQuant:preferredQuant,ctxSize:preferredCtx,modelSelectionMode:modelMode,contextSelectionMode:contextMode})
+    const nextQuant=resolved.quant
     setSelectedQuant(nextQuant)
     const nextVariant = nextVariants.find((variant) => variant.quant === nextQuant)
-    const nextMaxCtx = nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768
-    setSelectedCtx(Math.min(preferredCtx, nextMaxCtx))
+    setSelectedCtx(resolved.context)
     if (nextVariant?.family && nextVariant.family !== preferredFamilyId) {
       setSelectedFamilyId(nextVariant.family)
     }
@@ -290,6 +287,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
     setSaving(true)
     try {
       await window.api.saveConfig({
+        modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
         gpuMode: selectedGpuMode,
@@ -297,6 +295,8 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
       })
       await window.api.selectModelVariant(selectedQuant)
       setDirty(false)
+    } catch (e: any) {
+      alert((appLanguage === 'ru' ? 'Ошибка: ' : 'Error: ') + setupErrorText(e))
     } finally {
       setSaving(false)
     }
@@ -306,6 +306,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
     setSaving(true)
     try {
       await window.api.saveConfig({
+        modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
         gpuMode: selectedGpuMode,
@@ -395,7 +396,9 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
       setTools(t)
       setSelectedGpuMode(gpuMode)
       setSelectedGpuIndex(gpuIndex)
-      const quant = pickQuantForVariants(v, c.lastQuant || '27-UD-Q4_K_XL')
+      const initial=resolveModelSelection(v,c)
+      const quant=initial.quant
+      setModelMode(initial.modelMode);setContextMode(initial.contextMode)
       setSelectedQuant(quant)
       const variant = v.find((entry) => entry.quant === quant)
       const famIdForReset = variant?.family
@@ -403,7 +406,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
         ?? families[0]?.id
         ?? ''
       setSelectedFamilyId(famIdForReset)
-      setSelectedCtx(Math.min(32768, variant?.selectableMaxCtx ?? variant?.maxCtx ?? 32768))
+      setSelectedCtx(initial.context)
       setSelectedPreset(DEFAULT_PRESET_ID)
       setMaxIterations(c.maxIterations ?? 200)
       setTemperature(c.temperature ?? 0.3)
@@ -489,6 +492,9 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
           <p className="mb-4 text-xs leading-relaxed text-zinc-500">{tab === 'research' || tab === 'tools' ? (appLanguage === 'ru' ? 'Изменения в этом разделе сохраняются сразу.' : 'Changes in this section are saved immediately.') : (appLanguage === 'ru' ? 'Измените нужные параметры и сохраните их кнопкой внизу.' : 'Adjust parameters, then save them below.')}</p>
           {tab === 'model' && (
             <>
+            <ModelSelectionControls unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage} modelMode={modelMode} contextMode={contextMode}
+              problem={(!modelIsRunning||dirty)&&variants.length>0&&!resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'}).canLaunch}
+              onChange={(m,c)=>{const next=resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:m,contextSelectionMode:c});setModelMode(m);setContextMode(c);setSelectedQuant(next.quant);setSelectedCtx(next.context);if(next.variant)setSelectedFamilyId(next.variant.family);setDirty(true)}}/>
             <ModelTab
               appLanguage={appLanguage}
               variants={variants}
@@ -503,23 +509,25 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
               maxCtx={maxCtx}
               selectableMaxCtx={selectableMaxCtx}
               onFamilyChange={(familyId) => {
+                setModelMode('manual')
                 const family = families.find((f) => f.id === familyId)
                 if (!family) return
                 setSelectedFamilyId(familyId)
                 const nextQuant = pickQuantForFamily(variants, family, selectedQuant)
                 setSelectedQuant(nextQuant)
                 const nextVariant = variants.find((v) => v.quant === nextQuant)
-                const nextMaxCtx = nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768
-                setSelectedCtx((prev) => Math.min(prev, nextMaxCtx))
+                            if(contextMode==='auto')setSelectedCtx(automaticContext(nextVariant))
                 setDirty(true)
               }}
               onQuantChange={(q) => {
+                setModelMode('manual')
                 setSelectedQuant(q)
                 const nextVariant = variants.find((v) => v.quant === q)
                 if (nextVariant?.family) setSelectedFamilyId(nextVariant.family)
+                if(contextMode==='auto')setSelectedCtx(automaticContext(nextVariant))
                 setDirty(true)
               }}
-              onCtxChange={(c: number) => { setSelectedCtx(c); setDirty(true) }}
+              onCtxChange={(c: number) => { setContextMode('manual');setSelectedCtx(c); setDirty(true) }}
               onGpuModeChange={async (gpuMode) => {
                 const nextGpuIndex = availableGpus.some((gpu) => gpu.index === selectedGpuIndex)
                   ? selectedGpuIndex
@@ -899,7 +907,7 @@ function ModelTab({
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-zinc-200">{fam.label}</span>
-                    {fam.recommended && (
+                    {famVariants.some(v=>v.recommended) && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 font-medium">
                         {appLanguage === 'ru' ? 'рек.' : 'rec.'}
                       </span>

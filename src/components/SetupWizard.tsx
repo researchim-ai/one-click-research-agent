@@ -1,3 +1,5 @@
+import {resolveModelSelection, automaticContext, type SelectionMode} from '../../model-selection'
+import {ModelSelectionControls} from './ModelSelectionControls'
 import { useState, useEffect, useRef } from "react";
 import type {
   AppStatus,
@@ -7,7 +9,7 @@ import type {
   ModelVariantInfo,
   SystemResources,
 } from "../../electron/types";
-import type { WebSearchProvider } from "../../electron/config";
+import type { AppConfig, WebSearchProvider } from "../../electron/config";
 import { SetupBackendUpdate, setupErrorText } from "./SetupBackendUpdate";
 import "./setup.css";
 import { AppBrand } from "./AppBrand";
@@ -57,21 +59,6 @@ function formatCtx(tokens: number): string {
   if (tokens >= 1048576) return `${tokens / 1048576}M`;
   if (tokens >= 1024) return Math.round(tokens / 1024) + "K";
   return String(tokens);
-}
-
-function pickQuantForVariants(
-  variants: ModelVariantInfo[],
-  preferredQuant: string,
-): string {
-  const preferred = variants.find(
-    (variant) => variant.quant === preferredQuant && variant.fits,
-  );
-  if (preferred) return preferred.quant;
-  return (
-    variants.find((variant) => variant.recommended)?.quant ??
-    variants.find((variant) => variant.fits)?.quant ??
-    preferredQuant
-  );
 }
 
 function variantsForFamily(
@@ -132,6 +119,8 @@ export function SetupWizard({
   const [resources, setResources] = useState<SystemResources | null>(null);
   const [selectedQuant, setSelectedQuant] = useState(DEFAULT_QUANT);
   const [selectedCtx, setSelectedCtx] = useState<number>(32768);
+  const [modelMode,setModelMode] = useState<SelectionMode>('auto');
+  const [contextMode,setContextMode] = useState<SelectionMode>('auto');
   const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>("single");
   const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0);
   const [useSearxngSearch, setUseSearxngSearch] = useState(false);
@@ -164,7 +153,9 @@ export function SetupWizard({
         setSavedWebSearchProvider(currentProvider);
         setSavedSearxngBaseUrl(cfg.searxngBaseUrl ?? null);
         setUseSearxngSearch(currentProvider !== "disabled");
-        const quant = pickQuantForVariants(v, cfg.lastQuant || DEFAULT_QUANT);
+        const initial = resolveModelSelection(v,cfg);
+        const quant = initial.quant;
+        setModelMode(initial.modelMode); setContextMode(initial.contextMode);
         setSelectedQuant(quant);
         const activeVariant = v.find(
           (vi: ModelVariantInfo) => vi.quant === quant,
@@ -176,14 +167,8 @@ export function SetupWizard({
           "";
         setSelectedFamilyId(familyId);
         window.api.selectModelVariant(quant).catch(() => {});
-        const max =
-          activeVariant?.selectableMaxCtx ?? activeVariant?.maxCtx ?? 32768;
-        if (cfg.ctxSize && cfg.ctxSize > 0) {
-          setSelectedCtx(Math.min(cfg.ctxSize, max));
-        } else {
-          setSelectedCtx(max);
-          window.api.saveConfig({ ctxSize: max }).catch(() => {});
-        }
+        setSelectedCtx(initial.context);
+
       })
       .catch(() => {});
   }, []);
@@ -198,6 +183,17 @@ export function SetupWizard({
     availableGpus[0] ??
     null;
 
+  const needsDeviceDetection=Boolean(!status?.llamaReady && resources?.hasVulkanGpu && !availableGpus.length);
+
+  const persistSelection = async (patch:Partial<AppConfig>, quant?:string) => {
+    try {
+      if(quant)await window.api.selectModelVariant(quant);
+      await window.api.saveConfig(patch);
+    } catch(error) {
+      setError(setupErrorText(error));setPhase('error');
+    }
+  };
+
   const refreshVariantsForGpu = async (
     gpuMode: GpuMode,
     gpuIndex: number,
@@ -210,10 +206,8 @@ export function SetupWizard({
       gpuIndex,
     });
     setVariants(nextVariants);
-    const family = families.find((f) => f.id === preferredFamilyId) ?? null;
-    const nextQuant = family
-      ? pickQuantForFamily(nextVariants, family, preferredQuant)
-      : pickQuantForVariants(nextVariants, preferredQuant);
+    const resolved = resolveModelSelection(nextVariants,{lastQuant:preferredQuant,ctxSize:preferredCtx,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
+    const nextQuant = resolved.quant;
     setSelectedQuant(nextQuant);
     const nextVariant = nextVariants.find(
       (variant) => variant.quant === nextQuant,
@@ -221,54 +215,52 @@ export function SetupWizard({
     if (nextVariant?.family && nextVariant.family !== preferredFamilyId) {
       setSelectedFamilyId(nextVariant.family);
     }
-    window.api.selectModelVariant(nextQuant).catch(() => {});
-    const nextMaxCtx =
-      nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768;
-    const nextCtx = Math.min(preferredCtx, nextMaxCtx);
+    const nextCtx = resolved.context;
     setSelectedCtx(nextCtx);
-    await window.api
-      .saveConfig({
+    await persistSelection({
+        modelSelectionMode:modelMode, contextSelectionMode:contextMode,
         lastQuant: nextQuant,
         ctxSize: nextCtx,
         gpuMode,
         gpuIndex,
-      })
-      .catch(() => {});
+      },nextQuant);
   };
 
   const handleSelectVariant = async (quant: string) => {
+    setModelMode('manual');
     setSelectedQuant(quant);
     const v = variants.find((vi) => vi.quant === quant);
     if (v?.family) setSelectedFamilyId(v.family);
-    const newMax = v?.selectableMaxCtx ?? v?.maxCtx ?? 32768;
-    const newCtx = Math.min(selectedCtx, newMax);
+    const newCtx = contextMode === 'auto' ? automaticContext(v) : selectedCtx;
     setSelectedCtx(newCtx);
-    await window.api.selectModelVariant(quant).catch(() => {});
-    await window.api
-      .saveConfig({ lastQuant: quant, ctxSize: newCtx })
-      .catch(() => {});
+    await persistSelection({ lastQuant: quant, ctxSize: newCtx, modelSelectionMode:'manual',contextSelectionMode:contextMode },quant);
   };
 
   const handleSelectFamily = async (familyId: string) => {
+    setModelMode('manual');
     const family = families.find((f) => f.id === familyId);
     if (!family) return;
     setSelectedFamilyId(familyId);
     const nextQuant = pickQuantForFamily(variants, family, selectedQuant);
     setSelectedQuant(nextQuant);
     const nextVariant = variants.find((v) => v.quant === nextQuant);
-    const newMax =
-      nextVariant?.selectableMaxCtx ?? nextVariant?.maxCtx ?? 32768;
-    const newCtx = Math.min(selectedCtx, newMax);
+    const newCtx = contextMode === 'auto' ? automaticContext(nextVariant) : selectedCtx;
     setSelectedCtx(newCtx);
-    await window.api.selectModelVariant(nextQuant).catch(() => {});
-    await window.api
-      .saveConfig({ lastQuant: nextQuant, ctxSize: newCtx })
-      .catch(() => {});
+    await persistSelection({ lastQuant: nextQuant, ctxSize: newCtx, modelSelectionMode:'manual',contextSelectionMode:contextMode },nextQuant);
   };
 
   const handleSelectCtx = async (value: number) => {
+    setContextMode('manual');
     setSelectedCtx(value);
-    await window.api.saveConfig({ ctxSize: value }).catch(() => {});
+    await persistSelection({ ctxSize: value, contextSelectionMode:'manual' });
+  };
+
+  const selection = resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'});
+  const changeSelectionModes = async (model:SelectionMode, context:SelectionMode) => {
+    const next=resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:model,contextSelectionMode:context});
+    setModelMode(model);setContextMode(context);setSelectedQuant(next.quant);setSelectedCtx(next.context);
+    if(next.variant)setSelectedFamilyId(next.variant.family);
+    await persistSelection({lastQuant:next.quant,ctxSize:next.context,modelSelectionMode:model,contextSelectionMode:context},next.quant);
   };
 
   useEffect(() => {
@@ -302,6 +294,7 @@ export function SetupWizard({
 
   const handleStart = async () => {
     if (backendBusy) return;
+    if (!selection.canLaunch && !needsDeviceDetection) { setError(L?'Недостаточно доступной памяти для выбранной модели и контекста.':'Insufficient available memory for the selected model and context.');setPhase('error');return; }
     if (
       selectedQuant.startsWith("4-") &&
       isKnownUnsupportedQwen4Backend(backendTag)
@@ -327,6 +320,7 @@ export function SetupWizard({
         : "disabled";
 
       await window.api.saveConfig({
+        modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
         gpuMode: selectedGpuMode,
@@ -382,6 +376,17 @@ export function SetupWizard({
         );
       }
 
+      const freshVariants=await window.api.getModelVariants({gpuMode:selectedGpuMode,gpuIndex:selectedGpuIndex});
+      setResources(await window.api.detectResources());
+      const verified=resolveModelSelection(freshVariants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
+      if(!verified.canLaunch)throw new Error(L?'После проверки оборудования недостаточно доступной памяти. Освободите память или измените модель и контекст.':'Insufficient memory after hardware detection. Free memory or change the model and context.');
+      setVariants(freshVariants);setSelectedQuant(verified.quant);setSelectedCtx(verified.context);
+      if(verified.variant)setSelectedFamilyId(verified.variant.family);
+      await window.api.selectModelVariant(verified.quant);
+      await window.api.saveConfig({lastQuant:verified.quant,ctxSize:verified.context,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
+      const verifiedFamily=families.find(f=>f.id===verified.variant?.family);
+      addLog(L?`Выбрано: ${verifiedFamily?.label??verified.quant}, контекст ${formatCtx(verified.context)}.`:`Selected: ${verifiedFamily?.label??verified.quant}, context ${formatCtx(verified.context)}.`);
+
       setPhase("downloading");
       // Re-query status for the CURRENTLY selected variant (user may have
       // switched model family after the initial status was computed).
@@ -389,8 +394,8 @@ export function SetupWizard({
       if (!freshStatus?.modelDownloaded) {
         addLog(
           L
-            ? `\u{1F4E5} Начинаем скачивание модели (${selectedFamily?.label ?? ""} · ${displayQuant(selectedQuant)})…`
-            : `\u{1F4E5} Starting model download (${selectedFamily?.label ?? ""} · ${displayQuant(selectedQuant)})…`,
+            ? `\u{1F4E5} Начинаем скачивание модели (${verifiedFamily?.label ?? ""} · ${displayQuant(verified.quant)})…`
+            : `\u{1F4E5} Starting model download (${verifiedFamily?.label ?? ""} · ${displayQuant(verified.quant)})…`,
         );
         const modelPath = await window.api.downloadModel();
         addLog(
@@ -590,6 +595,7 @@ export function SetupWizard({
                   </div>
                   <SetupIcon name="chip" />
                 </div>
+                <ModelSelectionControls unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage} modelMode={modelMode} contextMode={contextMode} onChange={(m,c)=>void changeSelectionModes(m,c)} problem={variants.length>0&&!selection.canLaunch&&!needsDeviceDetection}/>
                 <div
                   className="setup-models"
                   role="group"
@@ -619,7 +625,7 @@ export function SetupWizard({
                       <span>{modelDescriptions[f.id] ?? f.label}</span>
                       <small>
                         {variantsForFamily(variants, f.id).some((v) => v.fits)
-                          ? f.recommended
+                          ? variantsForFamily(variants,f.id).some(v=>v.recommended)
                             ? L
                               ? "Рекомендуем"
                               : "Recommended"
@@ -657,7 +663,7 @@ export function SetupWizard({
                             >
                               {displayQuant(v.quant)} ·{" "}
                               {formatSize(v.sizeMb, appLanguage)}
-                              {v.quant === selectedFamily?.defaultQuant
+                              {v.recommended
                                 ? L
                                   ? " · рекомендуется"
                                   : " · recommended"
@@ -916,7 +922,7 @@ export function SetupWizard({
               <button
                 type="button"
                 className="setup-launch"
-                disabled={isRunning || backendRequired || !selected}
+                disabled={isRunning || backendRequired || (!selection.canLaunch&&!needsDeviceDetection)}
                 onClick={phase === "done" ? onComplete : handleStart}
               >
                 {isRunning ? (

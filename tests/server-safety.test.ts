@@ -173,3 +173,17 @@ it('does not activate a GPU-labelled build that only reports CPU devices',async(
  vi.mocked(cp.execFileSync).mockReturnValueOnce('version b12977').mockReturnValueOnce('Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24576 MiB)\n')
  expect(server.verifyBinary('/staged/llama-server','ubuntu-cuda-12.8-x64')).toBe(true)
 })
+
+it('keeps GUI health pending until the first generated response passes, then records actual context',async()=>{
+ const server=await import('../electron/server-manager');server.start('model.gguf')
+ let valid=false
+ vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.endsWith('/health')?Response.json({status:'ok'}):Response.json({choices:[{message:{content:valid?'OK':''}}],usage:{completion_tokens:valid?2:0}})))
+ try{
+  expect(await server.health()).toEqual({status:'checking model'})
+  await expect(server.validateLoadedModel()).rejects.toThrow('no generated text')
+  expect(await server.health()).toEqual({status:'checking model'})
+  valid=true;await server.validateLoadedModel()
+  expect(await server.health()).toEqual({status:'ok'})
+  expect(JSON.parse(fs.readFileSync(path.join(state.dir,'model-startup-check.json'),'utf8'))).toMatchObject({status:'passed',outputTokens:2,context:state.ctx})
+ }finally{vi.unstubAllGlobals()}
+})

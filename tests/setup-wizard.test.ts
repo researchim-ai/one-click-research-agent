@@ -26,6 +26,10 @@ async function mount(
     update?: () => Promise<any>;
     start?: () => Promise<any>;
     provider?: string;
+    config?: Record<string,unknown>;
+    variants?: any[];
+    resources?: any;
+    llamaReady?: boolean;
   } = {},
 ) {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,8 +42,9 @@ async function mount(
       gpuMode: "single",
       gpuIndex: 1,
       webSearchProvider: options.provider ?? "disabled",
+      ...options.config,
     })),
-    detectResources: vi.fn(async () => ({
+    detectResources: vi.fn(async () => (options.resources ?? {
       ramTotalMb: 65536,
       ramAvailableMb: 54000,
       gpus: [
@@ -48,7 +53,7 @@ async function mount(
     })),
     getModelFamilies: vi.fn(async () => MODEL_FAMILIES),
     getModelVariants: vi.fn(async () =>
-      MODEL_VARIANTS.filter((v) =>
+      options.variants ?? MODEL_VARIANTS.filter((v) =>
         MODEL_FAMILIES.some((f) => f.defaultQuant === v.quant),
       ).map((v) => ({
         ...v,
@@ -94,7 +99,7 @@ async function mount(
   await flush(() =>
     root.render(
       createElement(SetupWizard, {
-        status: { llamaReady: true, modelDownloaded: true } as any,
+        status: { llamaReady: options.llamaReady ?? true, modelDownloaded: true } as any,
         downloadProgress: null,
         buildStatus: null,
         onComplete: vi.fn(),
@@ -251,4 +256,46 @@ it('preserves an explicitly configured Docker backend',async()=>{
  const {api}=await mount({tag:'b12977',provider:'managed-searxng'})
  await flush(()=>button('Запустить агента').click())
  expect(api.ensureWebSearch).toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'managed-searxng'}))
+})
+
+it('uses automatic recommendation instead of a fitting historical default and does not maximize context',async()=>{
+ const variants=MODEL_VARIANTS.filter(v=>['9B-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:true,maxCtx:65536,selectableMaxCtx:262144,fullGpuMaxCtx:65536,mode:'full_gpu',recommended:v.family==='qwen3.5-9b'}))
+ const {api}=await mount({config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'},variants})
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('9B-UD-Q3_K_XL')
+ const context=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='262144'))!
+ expect(context.value).toBe('32768')
+ await flush(()=>button('Запустить агента').click())
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({lastQuant:'9B-UD-Q3_K_XL',ctxSize:32768,modelSelectionMode:'auto',contextSelectionMode:'auto'}))
+})
+it('keeps an unavailable manual choice visible and blocks launch until the user enables auto mode',async()=>{
+ const variants=MODEL_VARIANTS.filter(v=>['9B-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.family==='qwen3.5-9b',maxCtx:32768,selectableMaxCtx:65536,fullGpuMaxCtx:32768,mode:'full_gpu',recommended:v.family==='qwen3.5-9b'}))
+ const {api}=await mount({config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:131072,modelSelectionMode:'manual',contextSelectionMode:'manual'},variants})
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q4_K_XL')
+ expect(button('Запустить агента').disabled).toBe(true)
+ expect(container.querySelector('[role="alert"]')?.textContent).toContain('не помещаются')
+ const checkboxes=[...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+ await flush(()=>checkboxes[0].click());await flush(()=>checkboxes[1].click())
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('9B-UD-Q3_K_XL')
+ expect(button('Запустить агента').disabled).toBe(false)
+ expect(api.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({modelSelectionMode:'auto',contextSelectionMode:'auto',ctxSize:32768}))
+})
+it('can install the backend before deciding on an unmeasured AMD GPU, then rechecks selection before any model download',async()=>{
+ const unavailable=MODEL_VARIANTS.filter(v=>v.quant==='9B-UD-Q3_K_XL').map(v=>({...v,fits:false,recommended:false,maxCtx:0,selectableMaxCtx:0,fullGpuMaxCtx:0,mode:'cpu'}))
+ const {api}=await mount({llamaReady:false,config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'},resources:{ramTotalMb:16384,ramAvailableMb:6000,gpus:[],hasAmdGpu:true,hasVulkanGpu:true},variants:unavailable})
+ expect(button('Запустить агента').disabled).toBe(false)
+ api.getModelVariants.mockResolvedValue(unavailable.map(v=>({...v,fits:true,recommended:true,maxCtx:32768,selectableMaxCtx:65536,fullGpuMaxCtx:32768,mode:'full_gpu'})))
+ await flush(()=>button('Запустить агента').click())
+ expect(api.ensureLlama).toHaveBeenCalledOnce()
+ expect(api.getModelVariants).toHaveBeenCalledTimes(2)
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('9B-UD-Q3_K_XL')
+ expect(api.startServer).toHaveBeenCalledOnce()
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({lastQuant:'9B-UD-Q3_K_XL',ctxSize:32768,modelSelectionMode:'auto'}))
+})
+it('reports a preference-save failure instead of silently losing the selected automatic/manual mode',async()=>{
+ const {api}=await mount({tag:'b13026'})
+ api.saveConfig.mockRejectedValueOnce(new Error('Не удалось сохранить выбор'))
+ const checkbox=container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+ await flush(()=>checkbox.click())
+ expect(container.textContent).toContain('Не удалось сохранить выбор')
+ expect(api.startServer).not.toHaveBeenCalled()
 })

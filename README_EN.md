@@ -107,6 +107,8 @@ The catalog includes **Qwen4-35B-A3B**, **Qwen3.8-27B**, and **Qwen3.5-9B**. Sev
 
 Different CPU/GPU configurations are supported, including partial weight placement in RAM. Speed, usable context, and quality depend on the model, quantization, backend, VRAM, and RAM. A model's maximum context does not imply it will fit or run quickly on every computer. The smaller 9B model provides an entry point for less powerful hardware; larger models and longer contexts require more memory.
 
+Automatic model and context selection are separate settings: starting context is capped at 32K, and manual choices persist across launches. Recommendations account for available memory and weight placement; they are estimates, not hardware benchmarks. Apple Silicon shared memory is not added to RAM a second time. Unknown Vulkan memory types use a conservative single-pool estimate. A short response check runs after loading; failure does not trigger an unbounded retry loop.
+
 ### Web search without Docker
 
 SearXNG supports three deployment options:

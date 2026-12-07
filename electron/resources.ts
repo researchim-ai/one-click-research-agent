@@ -1,4 +1,4 @@
-import { execSync } from 'child_process'
+import { execSync, execFileSync } from 'child_process'
 import os from 'os'
 import fs from 'fs'
 import path from 'path'
@@ -24,7 +24,7 @@ export function detectGpus(): GpuInfo[] {
           vramTotalMb: parseInt(total),
           vramFreeMb: parseInt(free),
         }
-      })
+      }).filter(g=>Number.isFinite(g.index)&&g.vramTotalMb>0&&Number.isFinite(g.vramFreeMb)&&g.vramFreeMb>=0)
   } catch {
     return []
   }
@@ -40,27 +40,62 @@ function detectCudaVersion(): string | null {
   }
 }
 
-function detectAmdGpu(): boolean {
+function detectGraphicsNames(): string {
   const plat = process.platform
   try {
     if (plat === 'linux') {
       const out = execSync('lspci 2>/dev/null | grep -iE "VGA|3D|Display"', {
         timeout: 5000, encoding: 'utf-8',
       })
-      return /amd|radeon|advanced micro/i.test(out)
+      return out
     }
     if (plat === 'win32') {
-      const out = execSync('wmic path win32_videocontroller get name', {
-        timeout: 5000, encoding: 'utf-8',
-      })
-      return /amd|radeon/i.test(out)
+      return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name"],{timeout:5000,encoding:'utf8',windowsHide:true})
     }
   } catch {}
-  return false
+  return ''
 }
 
-export function detect(): SystemResources {
-  const gpus = detectGpus()
+/** Device memory reported by the selected llama.cpp backend, not a WMI 32-bit
+ * AdapterRAM value or an assumption that shared graphics memory is dedicated. */
+export function parseBackendDevices(output: string, sharedMemory?: boolean): GpuInfo[] {
+  return output.split('\n').flatMap(line => {
+    const m = line.match(/^\s*(CUDA|Vulkan|Metal)(\d*)\s*:\s*(.*?)\s*\((\d+) MiB,\s*(\d+) MiB free\)/i)
+    if (!m) return []
+    const total = Number(m[4]), free = Math.min(total,Number(m[5]))
+    if (total <= 0) return []
+    const dedicated=sharedMemory===false || m[1].toLowerCase()==='cuda'
+      || /GeForce|Quadro|Tesla|RTX|Radeon\s+(?:RX|PRO\s+(?:W\w*|Vega|\d{4}M))|Arc.*\b[AB]\d{3}/i.test(m[3])
+    const unified=sharedMemory===true || /Apple\s+M\d|Adreno|Intel.*(?:UHD|Iris|HD\s+Graphics)|Radeon\s+(?:\d{3}M|\d{4}S|Graphics)\b/i.test(m[3])
+    const memoryType=unified?'unified':dedicated?'dedicated':'unknown'
+    return [{index:Number(m[2]||0),name:m[3],vramTotalMb:total,vramFreeMb:free,
+      backend:m[1].toLowerCase() as 'cuda'|'vulkan'|'metal',
+      sharedMemory:memoryType!=='dedicated',memoryType}]
+  })
+}
+
+/** Credit only memory attributed by NVIDIA to this application's server PID.
+ * Other processes' allocations remain unavailable. Unsupported probes add zero. */
+export function reclaimOwnedGpuMemory(res:SystemResources,pid:number|null):SystemResources {
+  if (!pid || !res.cudaAvailable) return res
+  try {
+    const devices=execFileSync('nvidia-smi',['--query-gpu=index,uuid','--format=csv,noheader,nounits'],{encoding:'utf8',timeout:5000,windowsHide:true})
+    const processes=execFileSync('nvidia-smi',['--query-compute-apps=pid,gpu_uuid,used_gpu_memory','--format=csv,noheader,nounits'],{encoding:'utf8',timeout:5000,windowsHide:true})
+    return creditOwnedGpuMemory(res,pid,devices,processes)
+  } catch { return res }
+}
+export function creditOwnedGpuMemory(res:SystemResources,pid:number,devices:string,processes:string):SystemResources {
+  const indices=new Map(devices.trim().split('\n').map(l=>{const [i,id]=l.split(',').map(s=>s.trim());return[id,Number(i)]}))
+  const owned=new Map<number,number>()
+  for(const line of processes.trim().split('\n')){
+    const [p,id,m]=line.split(',').map(s=>s.trim()),index=indices.get(id),mb=Number(m)
+    if(Number(p)===pid&&index!==undefined&&Number.isFinite(mb)&&mb>0)owned.set(index,Math.max(owned.get(index)??0,mb))
+  }
+  return {...res,gpus:res.gpus.map(g=>({...g,vramFreeMb:Math.min(g.vramTotalMb,g.vramFreeMb+(owned.get(g.index)??0))}))}
+}
+
+export function detect(serverBinary?: string | null): SystemResources {
+  let gpus = detectGpus()
   const cpus = os.cpus()
   const totalRam = os.totalmem()
   let freeRam = os.freemem()
@@ -70,6 +105,26 @@ export function detect(): SystemResources {
       if (available) freeRam = Number(available[1]) * 1024
     } catch {}
   }
+  if (process.platform === 'darwin') {
+    try {
+      const stats=execFileSync('vm_stat',[],{encoding:'utf8',timeout:5000})
+      const pageSize=Number(stats.match(/page size of (\d+) bytes/)?.[1])
+      const free=Number(stats.match(/Pages free:\s*(\d+)/)?.[1])
+      const inactive=Number(stats.match(/Pages inactive:\s*(\d+)/)?.[1])
+      if(pageSize>0&&Number.isFinite(free)&&Number.isFinite(inactive))freeRam=Math.min(totalRam,(free+inactive)*pageSize)
+    }catch{}
+  }
+  const unified = process.platform === 'darwin' && process.arch === 'arm64'
+  const graphicsNames=detectGraphicsNames()
+  if (!gpus.length && serverBinary) {
+    try { gpus = parseBackendDevices(execFileSync(serverBinary,['--list-devices'],{timeout:10000,encoding:'utf8',windowsHide:true}),unified ? true : undefined) } catch {}
+  }
+  if (!gpus.length && unified) {
+    // Apple Silicon has one shared pool. The backend will confirm allocations
+    // at launch; never add this value to RAM when estimating model capacity.
+    gpus = [{index:0,name:cpus[0]?.model ?? 'Apple Silicon',backend:'metal',sharedMemory:true,memoryType:'unified',
+      vramTotalMb:Math.floor(totalRam/1048576),vramFreeMb:Math.floor(freeRam/1048576)}]
+  }
 
   return {
     gpus,
@@ -78,9 +133,10 @@ export function detect(): SystemResources {
     cpuThreads: cpus.length,
     ramTotalMb: Math.round(totalRam / (1024 * 1024)),
     ramAvailableMb: Math.round(freeRam / (1024 * 1024)),
-    cudaAvailable: gpus.length > 0,
+    cudaAvailable: gpus.some(g => g.backend === 'cuda' || /nvidia|geforce|quadro|tesla|rtx/i.test(g.name)),
     cudaVersion: detectCudaVersion(),
-    hasAmdGpu: detectAmdGpu(),
+    hasAmdGpu: /amd|radeon|advanced micro/i.test(graphicsNames),
+    hasVulkanGpu: /amd|radeon|intel|nvidia|geforce|adreno|qualcomm/i.test(graphicsNames),
     totalVramMb: gpus.reduce((s, g) => s + g.vramTotalMb, 0),
     platform: process.platform,
     arch: process.arch,
@@ -100,14 +156,14 @@ export function applyGpuPreferences(
   return {
     ...res,
     gpus,
-    cudaAvailable: gpus.length > 0,
+    cudaAvailable: res.cudaAvailable && gpus.some(g=>g.backend==='cuda'||/nvidia|geforce|quadro|tesla|rtx/i.test(g.name)),
     totalVramMb: gpus.reduce((sum, gpu) => sum + gpu.vramTotalMb, 0),
   }
 }
 
 export function pickBinaryVariant(res: SystemResources): BinarySelection {
   const { platform, arch, cudaVersion, hasAmdGpu, gpus } = res
-  const hasNvidia = gpus.length > 0
+  const hasNvidia = gpus.some(g => g.backend === 'cuda' || /nvidia|geforce|quadro|tesla|rtx/i.test(g.name))
 
   if (platform === 'darwin') {
     const variant = arch === 'arm64' ? 'macos-arm64' : 'macos-x64'
@@ -128,31 +184,31 @@ export function pickBinaryVariant(res: SystemResources): BinarySelection {
       // "win-cuda-13.3-x64"). Hardcoding a minor is brittle — llama.cpp bumps it every few releases
       // (13.1 → 13.3 → …), and a stale minor would silently miss the CUDA build.
       const major = cudaVersion ? parseFloat(cudaVersion) : 0
-      const primary = major >= 13 ? 'win-cuda-13-x64' : 'win-cuda-12-x64'
-      const cudaFallback = major >= 13 ? 'win-cuda-12-x64' : 'win-cuda-13-x64'
+      const primary = major >= 13 ? `win-cuda-13-${arch}` : `win-cuda-12-${arch}`
+      const cudaFallback = major >= 13 ? `win-cuda-12-${arch}` : `win-cuda-13-${arch}`
       return {
         primary,
-        fallbacks: [cudaFallback, 'win-vulkan-x64', 'win-cpu-x64'],
+        fallbacks: [cudaFallback, `win-vulkan-${arch}`, `win-cpu-${arch}`],
         needsCudart: true,
       }
     }
-    if (hasAmdGpu) {
-      return { primary: 'win-vulkan-x64', fallbacks: ['win-cpu-x64'], needsCudart: false }
+    if (hasAmdGpu || res.hasVulkanGpu || gpus.some(g => g.backend === 'vulkan')) {
+      return { primary: `win-vulkan-${arch}`, fallbacks: [`win-cpu-${arch}`], needsCudart: false }
     }
     const cpuVariant = arch === 'arm64' ? 'win-cpu-arm64' : 'win-cpu-x64'
     return { primary: cpuVariant, fallbacks: [], needsCudart: false }
   }
 
   // Prefer CUDA on NVIDIA; keep Vulkan and CPU as portable fallbacks.
-  if (hasNvidia && arch === 'x64') {
+  if (hasNvidia) {
     const major = cudaVersion && parseFloat(cudaVersion) >= 13 ? 13 : 12
-    return { primary: `ubuntu-cuda-${major}-x64`, fallbacks: [`ubuntu-cuda-${major === 13 ? 12 : 13}-x64`, 'ubuntu-vulkan-x64', 'ubuntu-x64'], needsCudart: true }
+    return { primary: `ubuntu-cuda-${major}-${arch}`, fallbacks: [`ubuntu-cuda-${major === 13 ? 12 : 13}-${arch}`, `ubuntu-vulkan-${arch}`, `ubuntu-${arch}`], needsCudart: true }
   }
-  if (hasNvidia || hasAmdGpu) {
-    return { primary: 'ubuntu-vulkan-x64', fallbacks: ['ubuntu-x64'], needsCudart: false }
+  if (hasAmdGpu || res.hasVulkanGpu || gpus.some(g=>g.backend==='vulkan')) {
+    return { primary: `ubuntu-vulkan-${arch}`, fallbacks: [`ubuntu-${arch}`], needsCudart: false }
   }
 
-  return { primary: 'ubuntu-x64', fallbacks: [], needsCudart: false }
+  return { primary: `ubuntu-${arch}`, fallbacks: [], needsCudart: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -225,7 +281,7 @@ export const MODEL_FAMILIES: ModelFamily[] = [
   {
     id: FAMILY_QWEN38_27B,
     label: 'Qwen3.8-27B',
-    description: 'Dense 27B — рекомендуется по умолчанию для нормальных систем',
+    description: 'Dense 27B — больше памяти; выбор зависит от доступной RAM/VRAM',
     repoId: REPO_27B,
     defaultQuant: '27-UD-Q4_K_XL',
     filenameTag: '3.8-27b',
@@ -247,7 +303,7 @@ export const MODEL_VARIANTS: ModelVariant[] = [
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-IQ2_M',    bits: 2, label: '9B  IQ2_M',                 sizeMb: 3738,  quality: 2,  repoId: REPO_9B },
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-IQ3_XXS',  bits: 3, label: '9B  IQ3_XXS',              sizeMb: 4116,  quality: 3,  repoId: REPO_9B },
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q2_K_XL',  bits: 2, label: '9B  Q2_K_XL',              sizeMb: 4219,  quality: 3,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q3_K_XL',  bits: 3, label: '9B  Q3_K_XL — рекоменд.',  sizeMb: 5171,  quality: 5,  repoId: REPO_9B },
+  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q3_K_XL',  bits: 3, label: '9B  Q3_K_XL',  sizeMb: 5171,  quality: 5,  repoId: REPO_9B },
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q4_K_XL',  bits: 4, label: '9B  Q4_K_XL',              sizeMb: 6113,  quality: 7,  repoId: REPO_9B },
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q5_K_XL',  bits: 5, label: '9B  Q5_K_XL',              sizeMb: 6902,  quality: 8,  repoId: REPO_9B },
   { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q6_K_XL',  bits: 6, label: '9B  Q6_K_XL — высокое',    sizeMb: 8971,  quality: 9,  repoId: REPO_9B },
@@ -284,7 +340,7 @@ export const MODEL_VARIANTS: ModelVariant[] = [
   { family: FAMILY_QWEN38_27B, quant: '27-UD-Q2_K_XL',  bits: 2, label: '27B Q2_K_XL',                  sizeMb: 10182, quality: 24, repoId: REPO_27B },
   { family: FAMILY_QWEN38_27B, quant: '27-UD-IQ3_XXS',  bits: 3, label: '27B IQ3_XXS',                  sizeMb: 11362, quality: 25, repoId: REPO_27B },
   { family: FAMILY_QWEN38_27B, quant: '27-UD-Q3_K_XL',  bits: 3, label: '27B Q3_K_XL',                  sizeMb: 12818, quality: 26, repoId: REPO_27B },
-  { family: FAMILY_QWEN38_27B, quant: '27-UD-Q4_K_XL',  bits: 4, label: '27B Q4_K_XL — рекоменд.',      sizeMb: 17093, quality: 27, repoId: REPO_27B },
+  { family: FAMILY_QWEN38_27B, quant: '27-UD-Q4_K_XL',  bits: 4, label: '27B Q4_K_XL',      sizeMb: 17093, quality: 27, repoId: REPO_27B },
   { family: FAMILY_QWEN38_27B, quant: '27-UD-Q5_K_XL',  bits: 5, label: '27B Q5_K_XL — высокое',        sizeMb: 19282, quality: 28, repoId: REPO_27B },
   { family: FAMILY_QWEN38_27B, quant: '27-UD-Q6_K_XL',  bits: 6, label: '27B Q6_K_XL',                  sizeMb: 24723, quality: 29, repoId: REPO_27B },
   { family: FAMILY_QWEN38_27B, quant: '27-UD-Q8_K_XL',  bits: 8, label: '27B Q8_K_XL — максимум',       sizeMb: 30001, quality: 30, repoId: REPO_27B },
@@ -306,24 +362,32 @@ function layerVramMb(variant: ModelVariant): number {
   return Math.ceil(modelMemoryMb(variant) * 0.9 / getArch(variant.family).blockCount)
 }
 
-export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
-  const freeVram = Math.max(0, res.gpus.reduce((s, g) => s + g.vramFreeMb, 0) - Math.max(0, res.gpus.length - 1) * 2000)
-  const isLaptop = res.gpus.some((g) => /laptop|mobile/i.test(g.name))
-  const totalMem = Math.min(res.ramAvailableMb, res.ramTotalMb) + freeVram
-  const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
+export function memoryBudgets(res: SystemResources) {
+  const ram = Math.max(0, Math.min(res.ramAvailableMb, res.ramTotalMb))
+  const shared = res.gpus.some(g => g.sharedMemory)
+  if (shared) return { shared, ramMb: RAM_OVERHEAD_MB, gpuMb: Math.max(0,Math.min(res.gpus.filter(g=>g.sharedMemory).reduce((sum,g)=>sum+Math.max(0,g.vramFreeMb),0),ram-Math.max(0,RAM_OVERHEAD_MB-SAFE_CALC_OPTIONS.gpuReserveMb))), capacityMb: ram }
+  const gpu = Math.max(0,res.gpus.reduce((sum,g) => sum + Math.max(0,Math.min(g.vramFreeMb,g.vramTotalMb)),0)-Math.max(0,res.gpus.length-1)*2000)
+  return { shared, ramMb: ram, gpuMb: gpu, capacityMb: ram+gpu }
+}
 
-  let bestFittingIdx = -1
+export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
+  const budget = memoryBudgets(res)
+  const freeVram = budget.gpuMb
+  const isLaptop = res.gpus.some((g) => /laptop|mobile/i.test(g.name))
+  const totalMem = budget.capacityMb
+  const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
 
   const results = MODEL_VARIANTS.map((v) => {
     const arch = getArch(v.family)
     const memMb = modelMemoryMb(v)
     const gpuMb = gpuMemoryMb(v)
+    const gpuBudgetMb = Math.max(0,freeVram-(budget.shared ? Math.max(0,memMb-gpuMb) : 0))
     const layerMb = layerVramMb(v)
 
     // Budget all weights for sustained serving, rather than assuming a fixed
     // fraction can be evicted without affecting speed. Lazy PLE can use less.
     const minRequired = memMb + RAM_OVERHEAD_MB
-    const fits = totalMem >= minRequired
+    let fits = totalMem >= minRequired && (budget.shared || budget.ramMb >= Math.max(0,memMb-gpuMb)+RAM_OVERHEAD_MB)
 
     let mode: 'cpu' | 'hybrid' | 'full_gpu' = 'cpu'
     let maxCtx = 4096
@@ -331,11 +395,12 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
     let fullGpuMaxCtx = 0
 
     if (fits) {
-      fullGpuMaxCtx = selectFullGpuPreset(freeVram, gpuMb, arch, kvType, SAFE_CALC_OPTIONS)?.ctxSize ?? 0
-      const preset = selectPresetForSize(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop, memMb, gpuMb, layerMb, SAFE_CALC_OPTIONS, arch)
+      fullGpuMaxCtx = selectFullGpuPreset(gpuBudgetMb, gpuMb, arch, kvType, SAFE_CALC_OPTIONS)?.ctxSize ?? 0
+      let preset = selectPresetForSize(budget.ramMb, gpuBudgetMb, isLaptop, memMb, gpuMb, layerMb, SAFE_CALC_OPTIONS, arch)
+      if(budget.shared && preset.ctxSize<4096) preset=selectPresetForSize(Math.min(res.ramAvailableMb,res.ramTotalMb),0,isLaptop,memMb,gpuMb,layerMb,SAFE_CALC_OPTIONS,arch)
       const selectablePreset = selectPresetForTargetCtx(
-        Math.min(res.ramAvailableMb, res.ramTotalMb),
-        freeVram,
+        budget.ramMb,
+        gpuBudgetMb,
         isLaptop,
         memMb,
         gpuMb,
@@ -346,46 +411,29 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
       )
       maxCtx = preset.ctxSize
       selectableMaxCtx = Math.max(maxCtx, selectablePreset.ctxSize)
+      fits = preset.ctxSize >= 4096
       if (fullGpuMaxCtx > 0 && maxCtx <= fullGpuMaxCtx) mode = 'full_gpu'
-      else if (freeVram >= 500) mode = 'hybrid'
+      else if (preset.nGpuLayers > 0) mode = 'hybrid'
     }
 
     return { ...v, fits, maxCtx, selectableMaxCtx, fullGpuMaxCtx, mode, recommended: false }
   })
 
-  // On small systems (RAM ≤ 16 GB and VRAM < 16 GB), prefer 9B-UD-Q3_K_XL
-  const smallSystem = res.ramTotalMb <= 17408 && freeVram < 16384
-  if (smallSystem) {
-    const idx9b = results.findIndex((r) => r.quant === '9B-UD-Q3_K_XL' && r.fits)
-    if (idx9b >= 0) { bestFittingIdx = idx9b }
+  // Prefer a usable 3+ bit model that stays on the accelerator. Catalogue
+  // quality tiers are preferences, not measured benchmark scores.
+  const usable = results.filter(v => v.fits && v.bits >= 3 && v.maxCtx >= 16384)
+  let choice: ModelVariantInfo | undefined = usable.filter(v => v.mode === 'full_gpu').sort((a,b) => b.quality-a.quality)[0]
+  const balanced9b=usable.find(v=>v.quant==='9B-UD-Q3_K_XL')
+  if(choice?.family===FAMILY_QWEN35_9B && balanced9b && choice.quality<balanced9b.quality){
+    const layers=computeOptimalArgs(res,balanced9b.quant).nGpuLayers
+    if(layers>=getArch(balanced9b.family).blockCount*.8)choice=balanced9b
   }
-
-  // Capable ("normal") systems default to Qwen3.8-27B — the recommended model.
-  // Prefer a 4+ bit 27B that remains fully on GPU with at least 32K context.
-  if (bestFittingIdx === -1) {
-    for (let i = results.length - 1; i >= 0; i--) {
-      if (results[i].family === FAMILY_QWEN38_27B && results[i].bits >= 4 && results[i].mode === 'full_gpu' && results[i].maxCtx >= 32768) {
-        bestFittingIdx = i
-        break
-      }
-    }
-  }
-
-  // Otherwise pick the highest quality that gives >= 16K context
-  if (bestFittingIdx === -1) {
-    for (let i = results.length - 1; i >= 0; i--) {
-      if (results[i].fits && results[i].maxCtx >= 16384) {
-        bestFittingIdx = i
-        break
-      }
-    }
-  }
-  // Fallback: any fitting variant
-  if (bestFittingIdx === -1) {
-    for (let i = results.length - 1; i >= 0; i--) {
-      if (results[i].fits) { bestFittingIdx = i; break }
-    }
-  }
+  // Avoid a CPU-spilled dense 27B just because a laptop has abundant host RAM.
+  if (!choice) choice = usable.find(v => v.quant === '9B-UD-Q3_K_XL')
+  if (!choice) choice = usable.filter(v => v.family === FAMILY_QWEN35_9B).sort((a,b) => b.quality-a.quality)[0]
+  if (!choice) choice = results.filter(v => v.fits && v.family === FAMILY_QWEN35_9B).sort((a,b) => b.quality-a.quality)[0]
+  if (!choice) choice = results.filter(v => v.fits).sort((a,b) => a.sizeMb-b.sizeMb)[0]
+  const bestFittingIdx = choice ? results.indexOf(choice) : -1
   if (bestFittingIdx >= 0) results[bestFittingIdx].recommended = true
 
   return results
@@ -436,13 +484,13 @@ function calcContextFromMemory(
   let maxTokens = Infinity
 
   if (kvOnGpu > 0) {
-    if (vramForKvMb <= 0) return 4096
+    if (vramForKvMb <= 0) return 0
     const vramBytes = vramForKvMb * 1024 * 1024 * kvSafetyFactor
     maxTokens = Math.min(maxTokens, Math.floor(vramBytes / (kvOnGpu * bytesPerLayer)))
   }
 
   if (kvOnCpu > 0) {
-    if (ramForKvMb <= 0) return 4096
+    if (ramForKvMb <= 0) return 0
     const ramBytes = ramForKvMb * 1024 * 1024 * kvSafetyFactor
     maxTokens = Math.min(maxTokens, Math.floor(ramBytes / (kvOnCpu * bytesPerLayer)))
   }
@@ -452,7 +500,7 @@ function calcContextFromMemory(
   for (const s of CTX_SNAP_TARGETS) {
     if (maxTokens >= s) return s
   }
-  return 4096
+  return 0
 }
 
 interface Preset {
@@ -475,6 +523,7 @@ function selectFullGpuPreset(
 
   const vramForKv = freeVramMb - modelVramMb - options.gpuReserveMb
   const ctx = calcContextFromMemory(vramForKv, arch.kvLayers, 0, 0, true, arch, options.kvSafetyFactor)
+  if (ctx < 4096) return null
   return { nGpuLayers: 999, ctxSize: ctx, flashAttn: true, ...kvType }
 }
 
@@ -489,7 +538,7 @@ function selectPresetForSize(
   arch: ModelArchInfo = getArch(),
 ): Preset {
   // q8_0 KV cache: good balance of memory vs speed; recommended for long context (less VRAM/RAM for cache, still accurate)
-  const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
+  const kvType = freeVramMb < 500 ? {cacheTypeK:'f16',cacheTypeV:'f16'} : { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
   // mmap avoids eager copies; it does not make hot CPU weights smaller. Reserve
   // their full storage so sustained serving does not depend on paging experts.
   const perLayerCpuMb = perLayerVramMb
@@ -504,10 +553,10 @@ function selectPresetForSize(
     const mmapModelMb = modelRamMb
     const ramForModel = ramTotalMb - RAM_OVERHEAD_MB
     if (ramForModel < mmapModelMb) {
-      return { nGpuLayers: 0, ctxSize: 4096, flashAttn: false, ...kvType }
+      return { nGpuLayers: 0, ctxSize: 0, flashAttn: false, ...kvType }
     }
     const ramForKv = ramForModel - mmapModelMb
-    const ctx = calcContextFromMemory(0, 0, ramForKv, arch.kvLayers, true, arch, options.kvSafetyFactor)
+    const ctx = calcContextFromMemory(0, 0, ramForKv, arch.kvLayers, false, arch, options.kvSafetyFactor)
     return { nGpuLayers: 0, ctxSize: ctx, flashAttn: false, ...kvType }
   }
 
@@ -515,11 +564,8 @@ function selectPresetForSize(
   if (fullGpuPreset) return fullGpuPreset
 
   // Hybrid: search for optimal GPU layer count that maximizes context.
-  let maxLayersOnGpu = Math.min(arch.blockCount, Math.max(0, Math.floor((freeVramMb - options.gpuReserveMb) / perLayerVramMb)))
+  const maxLayersOnGpu = Math.min(arch.blockCount, Math.max(0, Math.floor((freeVramMb - options.gpuReserveMb) / perLayerVramMb)))
 
-  if (isLaptop) {
-    maxLayersOnGpu = Math.min(maxLayersOnGpu, Math.max(0, Math.floor((freeVramMb - (options.gpuReserveMb + 1500)) / (perLayerVramMb * 1.2))))
-  }
 
   const layerStep = Math.max(1, Math.floor(arch.blockCount / arch.kvLayers))
   let bestCtx = 0
@@ -530,7 +576,7 @@ function selectPresetForSize(
     const cpuL = arch.blockCount - gpuCapped
     const { kvOnGpu, kvOnCpu } = kvLayersSplit(gpuCapped, arch)
 
-    const cpuModelRam = Math.max(0, modelRamMb - modelVramMb) + cpuL * perLayerCpuMb
+    const cpuModelRam = Math.max(0, modelRamMb - modelVramMb) + cpuL * perLayerCpuMb + (gpuCapped === 0 ? staticGpuOverheadMb : 0)
     const ramKv = ramTotalMb - RAM_OVERHEAD_MB - cpuModelRam
     const gpuModelMb = gpuCapped * perLayerVramMb + (gpuCapped > 0 ? staticGpuOverheadMb : 0)
     const vramKv = freeVramMb - gpuModelMb - options.gpuReserveMb
@@ -538,7 +584,7 @@ function selectPresetForSize(
     const ctx = calcContextFromMemory(
       Math.max(0, vramKv), kvOnGpu,
       Math.max(0, ramKv), kvOnCpu,
-      true, arch, options.kvSafetyFactor,
+      gpuCapped > 0, arch, options.kvSafetyFactor,
     )
 
     // Keep decode on as many GPU layers as possible once a useful context fits.
@@ -558,7 +604,7 @@ function selectPresetForSize(
     nGpuLayers: bestNGpu,
     ctxSize: bestCtx,
     flashAttn: bestNGpu > 0,
-    ...kvType,
+    ...(bestNGpu>0?kvType:{cacheTypeK:'f16',cacheTypeV:'f16'}),
   }
 }
 
@@ -582,10 +628,7 @@ function selectPresetForTargetCtx(
 
   const perLayerCpuMb = perLayerVramMb
   const staticGpuOverheadMb = Math.max(0, modelVramMb - perLayerVramMb * arch.blockCount)
-  let maxLayersOnGpu = Math.min(arch.blockCount, Math.max(0, Math.floor((freeVramMb - options.gpuReserveMb) / perLayerVramMb)))
-  if (isLaptop) {
-    maxLayersOnGpu = Math.min(maxLayersOnGpu, Math.max(0, Math.floor((freeVramMb - (options.gpuReserveMb + 1500)) / (perLayerVramMb * 1.2))))
-  }
+  const maxLayersOnGpu = Math.min(arch.blockCount, Math.max(0, Math.floor((freeVramMb - options.gpuReserveMb) / perLayerVramMb)))
 
   const layerStep = Math.max(1, Math.floor(arch.blockCount / arch.kvLayers))
   for (let nGpu = maxLayersOnGpu; nGpu >= 0; nGpu -= layerStep) {
@@ -593,7 +636,7 @@ function selectPresetForTargetCtx(
     const cpuL = arch.blockCount - gpuCapped
     const { kvOnGpu, kvOnCpu } = kvLayersSplit(gpuCapped, arch)
 
-    const cpuModelRam = Math.max(0, modelRamMb - modelVramMb) + cpuL * perLayerCpuMb
+    const cpuModelRam = Math.max(0, modelRamMb - modelVramMb) + cpuL * perLayerCpuMb + (gpuCapped === 0 ? staticGpuOverheadMb : 0)
     const ramKv = ramTotalMb - RAM_OVERHEAD_MB - cpuModelRam
     const gpuModelMb = gpuCapped * perLayerVramMb + (gpuCapped > 0 ? staticGpuOverheadMb : 0)
     const vramKv = freeVramMb - gpuModelMb - options.gpuReserveMb
@@ -601,7 +644,7 @@ function selectPresetForTargetCtx(
     const ctx = calcContextFromMemory(
       Math.max(0, vramKv), kvOnGpu,
       Math.max(0, ramKv), kvOnCpu,
-      true, arch, options.kvSafetyFactor,
+      gpuCapped > 0, arch, options.kvSafetyFactor,
     )
 
     if (ctx >= clampedTarget) {
@@ -609,7 +652,7 @@ function selectPresetForTargetCtx(
         nGpuLayers: gpuCapped,
         ctxSize: clampedTarget,
         flashAttn: gpuCapped > 0,
-        ...kvType,
+        ...(gpuCapped>0?kvType:{cacheTypeK:'f16',cacheTypeV:'f16'}),
       }
     }
   }
@@ -633,7 +676,8 @@ export function computeOptimalArgs(
   userCtxSize?: number | null,
 ): ServerLaunchArgs {
   const threads = Math.max(1, Math.floor(res.cpuThreads / 2))
-  const freeVram = Math.max(0, res.gpus.reduce((s, g) => s + g.vramFreeMb, 0) - Math.max(0, res.gpus.length - 1) * 2000)
+  const budget = memoryBudgets(res)
+  let freeVram = budget.gpuMb
   const isLaptop = res.gpus.some((g) => /laptop|mobile/i.test(g.name))
 
   let tensorSplit: string | null = null
@@ -649,22 +693,33 @@ export function computeOptimalArgs(
     const variant = MODEL_VARIANTS.find((v) => v.quant === quant)
     if (variant) {
       const memMb = modelMemoryMb(variant)
+      if (budget.shared) freeVram = Math.max(0,freeVram-Math.max(0,memMb-gpuMemoryMb(variant)))
       const layMb = layerVramMb(variant)
       preset = (userCtxSize && userCtxSize > 0)
-        ? selectPresetForTargetCtx(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, userCtxSize, SELECTABLE_CALC_OPTIONS, getArch(variant.family))
-        : selectPresetForSize(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, SAFE_CALC_OPTIONS, getArch(variant.family))
+        ? selectPresetForTargetCtx(budget.ramMb, freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, userCtxSize, SELECTABLE_CALC_OPTIONS, getArch(variant.family))
+        : selectPresetForSize(budget.ramMb, freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, SAFE_CALC_OPTIONS, getArch(variant.family))
     } else {
-      preset = selectPreset(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop)
+      preset = selectPreset(budget.ramMb, freeVram, isLaptop)
     }
   } else {
-    preset = selectPreset(Math.min(res.ramAvailableMb, res.ramTotalMb), freeVram, isLaptop)
+    preset = selectPreset(budget.ramMb, freeVram, isLaptop)
   }
 
   // Respect user's explicit choice when we can fit it by offloading more to CPU/RAM.
   // If the server still can't handle it, queryActualCtxSize() will detect the real n_ctx.
+  if(budget.shared && preset.ctxSize<4096 && quant){
+    const variant=MODEL_VARIANTS.find(v=>v.quant===quant)
+    if(variant){
+      const ram=Math.min(res.ramAvailableMb,res.ramTotalMb),arch=getArch(variant.family)
+      preset=userCtxSize && userCtxSize>0
+        ? selectPresetForTargetCtx(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),userCtxSize,SELECTABLE_CALC_OPTIONS,arch)
+        : selectPresetForSize(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),SAFE_CALC_OPTIONS,arch)
+    }
+  }
+  if (preset.ctxSize < 4096) throw new Error('Insufficient available memory for this model and a 4K context')
   const ctxSize = (userCtxSize && userCtxSize > 0)
     ? Math.min(userCtxSize, preset.ctxSize)
-    : preset.ctxSize
+    : Math.min(32768, preset.ctxSize)
 
   return {
     nGpuLayers: preset.nGpuLayers,
