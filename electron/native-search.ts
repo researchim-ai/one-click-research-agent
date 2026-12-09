@@ -2,6 +2,7 @@ import { serviceFetch } from './service-http'
 import fs from 'node:fs'
 import path from 'node:path'
 import net from 'node:net'
+import os from 'node:os'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appDataRoot } from './data-dir'
@@ -14,8 +15,19 @@ export type NativeSearchPhase='not-installed'|'installing-python'|'installing-pa
 export interface NativeSearchState { phase:NativeSearchPhase; installed:boolean; pythonVersion:string; url:string|null; error?:string; revision:string }
 const lockHash=createHash('sha256').update(NATIVE_SEARCH_LOCK).digest('hex')
 const revision=SEARXNG_SOURCE.commit.slice(0,12)+'-'+lockHash.slice(0,10)+'-'+PYTHON_VERSION+'-'+NATIVE_SEARCH_COMPAT_VERSION
+/** Some wheel DLL loaders still have MAX_PATH limits even with long paths enabled.
+ * Keep diagnostics with the project, but put deep Windows installs in a short,
+ * per-user cache. Hash the absolute owner root so projects never share mutable envs.
+ */
+export function nativeSearchInstallPath(root:string,platform:NodeJS.Platform=process.platform,home=os.homedir()):string{
+ const paths=platform==='win32'?path.win32:path.posix
+ const normal=paths.join(root,'search','native',revision)
+ if(platform!=='win32'||normal.length<=140)return normal
+ const owner=createHash('sha256').update(paths.resolve(root).toLowerCase()).digest('hex').slice(0,20)
+ return paths.join(home,'.oca','s',owner,revision)
+}
 export function nativeSearchPaths(root=appDataRoot()){
- const service=path.join(root,'search','native'),install=path.join(service,revision)
+ const service=path.join(root,'search','native'),install=nativeSearchInstallPath(root)
  return{service,install,python:path.join(install,'env',process.platform==='win32'?'Scripts/python.exe':'bin/python'),marker:path.join(install,'installed.json'),receipt:path.join(service,'service.json'),log:path.join(service,'server.log')}
 }
 const UNZIP_SCRIPT=`import pathlib,sys,zipfile,stat

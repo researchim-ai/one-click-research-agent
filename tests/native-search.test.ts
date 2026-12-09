@@ -6,12 +6,26 @@ import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import JSZip from 'jszip'
 import { uvTarget,privatePythonEnv,verifiedDownload,withRuntimeLock,runRuntimeProgram,extractWindowsUv,setRuntimeDownloadFetch } from '../electron/managed-python'
-import { NativeSearchService,nativeSearchPaths } from '../electron/native-search'
+import { NativeSearchService,nativeSearchPaths,nativeSearchInstallPath } from '../electron/native-search'
 import { shouldEnableWebSearchTool,loadWebSearchConfig } from '../electron/searxng'
 import { load,withRunConfig } from '../electron/config'
 import { portableValkeySource,NATIVE_SEARCH_COMPAT_VERSION,frozenSearxngVersion } from '../electron/native-search-compat'
 const directory=()=>fs.mkdtempSync(path.join(os.tmpdir(),'native-search-test-'))
 const env=()=>({...privatePythonEnv(os.tmpdir()),...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})})
+it('keeps Windows wheel DLLs below MAX_PATH for deep Unicode project roots without sharing environments',()=>{
+ const root='D:\\a\\one-click-research-agent\\one-click-research-agent\\.research\\native-search-electron-ci\\Поиск с пробелами',home='C:\\Users\\runneradmin'
+ const install=nativeSearchInstallPath(root,'win32',home)
+ expect(install.startsWith(home+'\\.oca\\s\\')).toBe(true)
+ const wheelDll='\\env\\Lib\\site-packages\\curl_cffi.libs\\libcurl-impersonate-ae864b926b0a86bfa3b18a664407a1ab.dll'
+ expect((install+wheelDll).length).toBeLessThan(240)
+ expect((path.win32.join(root,'search','native',path.win32.basename(install))+wheelDll).length).toBeGreaterThan(240)
+ expect((nativeSearchInstallPath(root+'\\Ещё одна вложенная папка','win32',home)+wheelDll).length).toBeLessThan(240)
+ expect(nativeSearchInstallPath(root.toUpperCase(),'win32',home)).toBe(install)
+ expect(nativeSearchInstallPath(root+'-other','win32',home)).not.toBe(install)
+ expect(nativeSearchInstallPath('C:\\oca','win32',home)).toContain('C:\\oca\\search\\native\\')
+ expect(nativeSearchInstallPath('/deep/project','linux',home)).toContain('/deep/project/search/native/')
+ expect(nativeSearchInstallPath('/deep/project','darwin',home)).toContain('/deep/project/search/native/')
+})
 it('freezes pinned archive provenance without invoking a system Git installation',()=>{
  const commit='8db8dcca1d56edcc537a5094384b6d32fa264ae4',source=frozenSearxngVersion(commit)
  expect(source).toContain('VERSION_TAG = "0+oca.8db8dcca1d56"')

@@ -73,7 +73,13 @@ const cancel=()=>{canceled=true;void service.stop()};process.once('SIGINT',cance
   // Reuse must not run pip installation or redownload source archives.
   const phases=[];const second=await service.ensure(phase=>phases.push(phase));assert.equal(await service.probe(),true);assert.ok(!phases.includes('installing-packages'))
   await service.stop();assert.equal(await service.probe(),false)
-  const summary={platform:process.platform,arch:process.arch,electron:process.versions.electron??null,downloadTransport:electron?'chromium':'node',python:service.snapshot().pythonVersion,systemPythonUsed:false,dockerUsed:false,withoutPosixAccountModule:'ok',withoutSystemGit:'ok',jsonApi:'ok',liveSearch,productionTool,restartFromInstalledEnvironment:'ok',ownedServerStopped:true,canceled,root}
+  if(process.platform==='win32'){
+   const libraries=path.join(paths.install,'env','Lib','site-packages','curl_cffi.libs')
+   const dlls=fs.readdirSync(libraries).filter(name=>name.endsWith('.dll'))
+   assert.ok(dlls.length>0,'Missing curl_cffi DLL dependencies')
+   for(const name of dlls)assert.ok(path.join(libraries,name).length<240,'Windows DLL path has insufficient MAX_PATH headroom: '+name)
+  }
+  const summary={platform:process.platform,arch:process.arch,electron:process.versions.electron??null,downloadTransport:electron?'chromium':'node',python:service.snapshot().pythonVersion,installPath:paths.install,systemPythonUsed:false,dockerUsed:false,withoutPosixAccountModule:'ok',withoutSystemGit:'ok',jsonApi:'ok',liveSearch,productionTool,restartFromInstalledEnvironment:'ok',ownedServerStopped:true,canceled,root}
   fs.writeFileSync(path.join(root,'native-search-check.json'),JSON.stringify(summary,null,2));process.stdout.write(JSON.stringify(summary)+'\n')
  }finally{await service.stop();process.removeListener('SIGINT',cancel);process.removeListener('SIGTERM',cancel);fs.rmSync(temp,{recursive:true,force:true});if(rootIndex<0&&!electron)fs.rmSync(root,{recursive:true,force:true})}
 })().catch(error=>{console.error(error.message);process.exitCode=1}).finally(()=>{if(electron)electron.app.exit(process.exitCode||0)})

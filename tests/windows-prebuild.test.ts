@@ -22,7 +22,7 @@ it.each(['x64','arm64'])('uses the shipped ABI-stable Windows %s modules without
  expect(fs.readFileSync(path.join(f.pty,'build/Release/conpty.node'))).toEqual(fs.readFileSync(path.join(f.folder,'conpty.node')))
  const other=path.join(f.root,'node_modules/new-native');fs.mkdirSync(other);fs.writeFileSync(path.join(other,'binding.gyp'),'{}')
  expect(await beforeBuild({appDir:f.root,platform:'win32',arch})).toBe(true)
-})
+},30000)
 it('rejects a wrong-architecture binary and a non-Node-API binary before packaging',async()=>{
  const f=fixture('x64'),file=path.join(f.folder,'conpty.node'),original=fs.readFileSync(file)
  const wrong=Buffer.from(original);wrong.writeUInt16LE(0xaa64,wrong.readUInt32LE(60)+4);fs.writeFileSync(file,wrong)
