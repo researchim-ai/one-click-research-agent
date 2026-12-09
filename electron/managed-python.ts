@@ -7,6 +7,22 @@ import { UV_VERSION, UV_ASSETS, PYTHON_VERSION } from './runtime-pins'
 import { writeFileAtomic } from './atomic-file'
 import { terminateCommandTree } from './command-runner'
 export type RuntimeProgress = (phase: string, detail?: string) => void
+type DownloadFetch = (url:string, init:RequestInit) => Promise<Response>
+let downloadFetch:DownloadFetch|undefined
+/** The desktop injects Chromium networking; CLI checks retain Node networking. */
+export function setRuntimeDownloadFetch(fetcher?:DownloadFetch):void { downloadFetch=fetcher }
+export function runtimeErrorDetail(error:unknown):string {
+ const parts:string[]=[],seen=new Set<unknown>()
+ const visit=(value:any)=>{
+  if(!value||seen.has(value)||seen.size>=8)return
+  seen.add(value)
+  const text=[value.code,value.message??String(value)].filter(Boolean).join(': ')
+  if(text&&!parts.includes(text))parts.push(text)
+  visit(value.cause)
+  if(Array.isArray(value.errors))value.errors.slice(0,4).forEach(visit)
+ }
+ visit(error);return parts.join(' → ').slice(0,2000)
+}
 export function uvTarget(platform:NodeJS.Platform=process.platform,arch:string=process.arch):keyof typeof UV_ASSETS {
  const cpu=arch==='x64'?'x86_64':arch==='arm64'?'aarch64':null
  const suffix=platform==='linux'?'unknown-linux-gnu':platform==='darwin'?'apple-darwin':platform==='win32'?'pc-windows-msvc':null
@@ -16,7 +32,7 @@ export function uvTarget(platform:NodeJS.Platform=process.platform,arch:string=p
 }
 export function privatePythonEnv(root:string,extra:NodeJS.ProcessEnv={}):NodeJS.ProcessEnv{
  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(?:PYTHON|PIP_|UV_|SEARXNG_|GRANIAN_|VIRTUAL_ENV$|CONDA_|ELECTRON_RUN_AS_NODE$)/i.test(key)))
- return {...env,UV_CACHE_DIR:path.join(root,'cache'),UV_PYTHON_INSTALL_DIR:path.join(root,'python'),UV_PYTHON_BIN_DIR:path.join(root,'python-bin'),UV_NO_CONFIG:'1',UV_NO_PROGRESS:'1',UV_NO_MODIFY_PATH:'1',XDG_CACHE_HOME:path.join(root,'cache'),PYTHONNOUSERSITE:'1',PYTHONUTF8:'1',FORCE_COLOR:'0',...extra}
+ return {...env,UV_CACHE_DIR:path.join(root,'cache'),UV_PYTHON_INSTALL_DIR:path.join(root,'python'),UV_PYTHON_BIN_DIR:path.join(root,'python-bin'),UV_NO_CONFIG:'1',UV_NO_PROGRESS:'1',UV_NO_MODIFY_PATH:'1',UV_SYSTEM_CERTS:'true',XDG_CACHE_HOME:path.join(root,'cache'),PYTHONNOUSERSITE:'1',PYTHONUTF8:'1',FORCE_COLOR:'0',...extra}
 }
 export async function stopOwnedChild(child:ChildProcess):Promise<void>{
  if(!child.pid||child.exitCode!==null||child.signalCode!==null)return
@@ -51,14 +67,16 @@ export async function runRuntimeProgram(executable:string,args:string[],options:
 export async function verifiedDownload(url:string,file:string,sha256:string,signal?:AbortSignal,progress?:RuntimeProgress,maxBytes=128*1024*1024):Promise<void>{
  if(fs.existsSync(file)){const bytes=fs.readFileSync(file);if(createHash('sha256').update(bytes).digest('hex')===sha256)return;fs.unlinkSync(file)}
  fs.mkdirSync(path.dirname(file),{recursive:true});const temporary=file+'.'+randomUUID()+'.part'
- const response=await fetch(url,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)})
- if(!response.ok||!response.body)throw new Error(`Download failed: HTTP ${response.status}`)
- const handle=await fs.promises.open(temporary,'wx',0o600),hash=createHash('sha256');let bytes=0,last=0
+ let handle:fs.promises.FileHandle|undefined
  try{
+  const response=await (downloadFetch??fetch)(url,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)})
+  if(!response.ok||!response.body){await response.body?.cancel();throw new Error(`HTTP ${response.status}`)}
+  handle=await fs.promises.open(temporary,'wx',0o600)
+  const hash=createHash('sha256');let bytes=0,last=0
   for await(const chunk of response.body as any){if(signal?.aborted)throw new Error('Download canceled');bytes+=chunk.length;if(bytes>maxBytes)throw new Error('Download size limit exceeded');hash.update(chunk);await handle.writeFile(chunk);if(Date.now()-last>1000){last=Date.now();progress?.('downloading',String(bytes))}}
   if(hash.digest('hex')!==sha256)throw new Error('Downloaded archive SHA256 mismatch')
   await handle.sync();await handle.close();fs.renameSync(temporary,file)
- }catch(error){await handle.close().catch(()=>{});fs.rmSync(temporary,{force:true});throw error}
+ }catch(error){await handle?.close().catch(()=>{});fs.rmSync(temporary,{force:true});throw new Error(`Download ${new URL(url).origin}${new URL(url).pathname}: ${runtimeErrorDetail(error)}`,{cause:error})}
 }
 /** Cross-process installer lock. Only stale locks from exited owners are removed;
  * no external process is ever killed to acquire it. */

@@ -26,6 +26,7 @@ extraResources:
       - "**/*.md"
 
 asar: true
+beforeBuild: build/beforeBuild.cjs
 asarUnpack:
   # The agent worker runs as a worker_thread loaded from app.asar.unpacked. Its module
   # resolution walks the REAL filesystem and never descends into app.asar, so any package it

@@ -21,7 +21,7 @@ it('lists actual new files and preserves renamed Unicode names for the changes U
     expect(status.branch).toBe('feature/test.ui')
     expect(status.files.map(f=>f.path).sort()).toEqual(['новая папка/result.txt','новая папка/данные.csv',renamed].sort())
     expect(status.files.find(f=>f.path===renamed)).toMatchObject({status:expect.stringContaining('R'),previousPath:'before.md'})
-  } finally { fs.rmSync(workspace,{recursive:true,force:true}) }
+  } finally { fs.rmSync(workspace,{recursive:true,force:true,maxRetries:5,retryDelay:100}) }
 })
 
 it('parses literal arrows and newlines without splitting rename paths on any host', () => {

@@ -93,6 +93,19 @@ jobs:
         run: npx electron-builder --win nsis portable --x64 --publish never
       - name: Check Windows x64 Electron worker and terminal
         run: npm run check:electron -- --native --resources release/win-unpacked/resources
+      - name: Verify Windows desktop search installation and restart
+        run: npm run check:native-search -- --electron --root .research/native-search-release
+      - name: Preserve Windows search diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-search-diagnostics
+          path: |
+            .research/native-search-release/native-search-check.json
+            .research/native-search-release/search/native/service.json
+            .research/native-search-release/search/native/server.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Windows ARM64 setup
         run: npx electron-builder --win nsis --arm64 --publish never
       - uses: actions/upload-artifact@v4

@@ -76,3 +76,16 @@ it('reads research artifacts through the same legacy run alias as research tools
     expect(fs.existsSync(path.join(ws,canonical,'outside.md'))).toBe(false)
   }finally{fs.rmSync(ws,{recursive:true,force:true})}
 })
+
+it('searches source content without an installed ripgrep and bounds regex execution',async()=>{
+ const {findFileContentsFallback}=await import('../electron/file-search')
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'content-fallback-'))
+ try{
+  const file=path.join(root,'Источник с пробелами.md');fs.writeFileSync(file,'Первая строка\nObserved benchmark result: 42\nLast line')
+  const result=findFileContentsFallback(file,'benchmark result: [0-9]+')
+  expect(result).toContain(':2:Observed benchmark result: 42')
+  expect(findFileContentsFallback(file,'[invalid')).toContain('Invalid content regex')
+  fs.writeFileSync(file,'a'.repeat(100000)+'!')
+  expect(findFileContentsFallback(file,'(a+)+$',1000)).toContain('timed out')
+ }finally{fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100})}
+},15000)

@@ -1,6 +1,6 @@
 {
   "name": "one-click-research-agent",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Fully local research agent powered by open-source models via llama.cpp",
   "author": {
     "name": "researchim-ai",
@@ -78,5 +78,10 @@
     "vite-plugin-electron": "^0.28.0",
     "vite-plugin-electron-renderer": "^0.14.0",
     "vitest": "^4.1.8"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true,
+    "esbuild@0.25.12": true,
+    "electron-winstaller@5.4.0": true
   }
 }

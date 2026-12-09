@@ -53,7 +53,7 @@ export function normalizeAllowedSearchTools(list?: readonly string[] | null): st
 
 /**
  * Remove search tools not permitted by `policy` (null = allow all). Also drops the
- * multi-engine router under a restriction. Non-search tool names pass through untouched.
+ * multi-engine router under a restriction. Direct web fetching requires Web when a restriction is active; other non-search tools pass through.
  */
 export function filterToolNamesByPolicy(names: string[], policy?: readonly string[] | null): string[] {
   const p = normalizeAllowedSearchTools(policy)
@@ -61,7 +61,14 @@ export function filterToolNamesByPolicy(names: string[], policy?: readonly strin
   const allow = new Set(p)
   return names.filter((n) => {
     if (n === ROUTER_SEARCH_TOOL) return false
+    if (n === 'fetch_url') return allow.has('search_web')
     if (isSearchSourceTool(n)) return allow.has(n)
     return true
   })
+}
+
+/** Direct document reads remain web provenance, not a forged search-engine hit. */
+export function isAllowedDiscoverySource(source: string | undefined, policy?: readonly string[] | null): boolean {
+  const allowed=normalizeAllowedSearchTools(policy)
+  return !allowed || Boolean(source && (allowed.includes(source) || source==='fetch_url' && allowed.includes('search_web')))
 }

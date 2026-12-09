@@ -1,8 +1,9 @@
+import { serviceFetch } from './service-http'
 /** One small inference validates the chat path after loading. It is not a
  * throughput benchmark, quality evaluation, or permission to enlarge context. */
 export async function checkServingResponse(baseUrl:string,signal?:AbortSignal) {
   const started=Date.now()
-  const response=await fetch(baseUrl.replace(/\/$/,'')+'/v1/chat/completions',{
+  const response=await serviceFetch(baseUrl.replace(/\/$/,'')+'/v1/chat/completions',{
     method:'POST',headers:{'Content-Type':'application/json'},
     signal:signal?AbortSignal.any([signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000),
     body:JSON.stringify({messages:[{role:'user',content:'Reply briefly: OK.'}],max_tokens:8,temperature:0,stream:false,chat_template_kwargs:{enable_thinking:false}}),

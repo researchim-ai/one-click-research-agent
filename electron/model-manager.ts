@@ -26,7 +26,7 @@ function findInstalledModelFile(files: string[], quant: string): string | null {
 
 function getRepoId(quant: string): string {
   const variant = findVariant(quant)
-  if (!variant) throw new Error('Эта модель больше не входит в каталог. Выберите Qwen4, Qwen3.8-27B или Qwen 9B в настройках.')
+  if (!variant) throw new Error('Эта модель больше не входит в каталог. Выберите Qwen4 или Qwen3.8-27B в настройках.')
   return variant.repoId ?? getModelFamily(variant.family)!.repoId
 }
 

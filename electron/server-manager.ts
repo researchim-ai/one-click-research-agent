@@ -1,3 +1,4 @@
+import { serviceFetch } from './service-http'
 import { execSync, execFileSync, spawn, ChildProcess } from 'child_process'
 import { BrowserWindow } from 'electron'
 import fs from 'fs'
@@ -6,7 +7,7 @@ import https from 'https'
 import { dataDir } from './model-manager'
 import * as config from './config'
 import { detect, computeOptimalArgs, pickBinaryVariant, applyGpuPreferences, MODEL_VARIANTS } from './resources'
-import { inferenceFlags, physicalBatchSize, validateDflashMetadata } from './inference-options'
+import { inferenceFlags, physicalBatchSize, validateDflashMetadata, hostPromptCacheMb } from './inference-options'
 import { readGGUFMetadata } from './gguf'
 import { isKnownUnsupportedQwen4Backend } from '../backend-compatibility'
 import { activateInstall, findExtractedServer, findInstalledServer, readActiveInstall } from './llama-install'
@@ -15,6 +16,7 @@ import type { ServerLaunchArgs } from './types'
 import { appendGpuTelemetry, assertStableGpuLaunch, classifyGpuFault, FailedLaunches, launchFingerprint, readGpuSamples, watchGpuSafety, type ServerFault, type GpuSample } from './gpu-safety'
 import { MEMORY_PRESSURE_BLOCKED, MEMORY_RECOVERY_NOT_READY } from '../gpu-launch-errors'
 import { checkServingResponse } from './serving-check'
+import { runtimeErrorDetail } from './managed-python'
 
 let lastServerLog: string[] = []
 let activeCtxSize = 0
@@ -465,7 +467,7 @@ export function setCtxSize(size: number): void {
 
 export async function queryActualCtxSize(): Promise<number | null> {
   try {
-    const r = await fetch(`${llamaApiUrl()}/props`, { signal: AbortSignal.timeout(5000) })
+    const r = await serviceFetch(`${llamaApiUrl()}/props`, { signal: AbortSignal.timeout(5000) })
     if (!r.ok) return null
     const json = await r.json() as any
     const realCtx = json.default_generation_settings?.n_ctx
@@ -628,6 +630,9 @@ export function start(
   }
 
   const spawnEnv: NodeJS.ProcessEnv = { ...process.env }
+  // Bound CPU prefix snapshots explicitly; keep normal in-slot prompt/KV reuse.
+  spawnEnv.LLAMA_ARG_CACHE_RAM = String(hostPromptCacheMb(effectiveResources.ramAvailableMb))
+  appendServerDebug(`host prompt cache: ${spawnEnv.LLAMA_ARG_CACHE_RAM} MiB`)
   if (disableGraphs) spawnEnv.GGML_CUDA_DISABLE_GRAPHS = '1'
   else delete spawnEnv.GGML_CUDA_DISABLE_GRAPHS
   if (cfg.gpuMode === 'single' && selectedGpu) {
@@ -742,6 +747,7 @@ export async function stop(): Promise<void> {
 export async function waitReady(timeoutSecs = 300, win?: BrowserWindow): Promise<boolean> {
   const deadline = Date.now() + timeoutSecs * 1000
   let lastReport = 0
+  let lastProbe = 'Проверка ещё не выполнена'
   while (Date.now() < deadline) {
     if (!serverProcess || serverProcess.exitCode !== null) {
       const code = serverProcess?.exitCode ?? 'unknown'
@@ -752,9 +758,10 @@ export async function waitReady(timeoutSecs = 300, win?: BrowserWindow): Promise
     }
 
     try {
-      const r = await fetch(`${llamaApiUrl()}/health`, { signal: AbortSignal.timeout(3000) })
+      const r = await serviceFetch(`${llamaApiUrl()}/health`, { signal: AbortSignal.timeout(3000) })
       const body = await r.json() as any
-      if (body.status === 'ok') {
+      lastProbe = `HTTP ${r.status}: ${JSON.stringify(body).slice(0,500)}`
+      if (r.ok && body.status === 'ok') {
         await queryActualCtxSize()
         return true
       }
@@ -766,18 +773,18 @@ export async function waitReady(timeoutSecs = 300, win?: BrowserWindow): Promise
           lastReport = now
         }
       }
-    } catch {}
+    } catch (error) { lastProbe = runtimeErrorDetail(error) }
     await new Promise((r) => setTimeout(r, 1500))
   }
   const tail = lastServerLog.slice(-10).join('\n')
   throw new Error(
-    `Сервер не ответил за ${timeoutSecs} секунд.\nПоследний вывод:\n${tail}`
+    `Не удалось подтвердить готовность сервера за ${timeoutSecs} секунд.\nПроверка ${llamaApiUrl()}/health: ${lastProbe}\nПоследний вывод:\n${tail}`
   )
 }
 
 export async function health(): Promise<{ status: string }> {
   try {
-    const r = await fetch(`${llamaApiUrl()}/health`, { signal: AbortSignal.timeout(5000) })
+    const r = await serviceFetch(`${llamaApiUrl()}/health`, { signal: AbortSignal.timeout(5000) })
     const state=await r.json() as { status: string }
     return state.status==='ok' && !servingValidated ? {status:'checking model'} : state
   } catch {

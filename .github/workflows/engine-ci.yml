@@ -79,6 +79,14 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Install private Python and verify real SearXNG JSON API, restart and cleanup
         run: npm run check:native-search -- --root .research/native-search-ci
+      - name: Install Electron for desktop search verification
+        run: node node_modules/electron/install.js
+      - name: Verify cold search installation through Electron networking (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run check:native-search -- --electron --root .research/native-search-electron-ci
+      - name: Verify cold search installation through Electron networking (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: npm run check:native-search -- --electron --root ".research/native-search-electron-ci/Поиск с пробелами"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -88,5 +96,8 @@ jobs:
             .research/native-search-ci/search/native/service.json
             .research/native-search-ci/search/native/server.log
             .research/native-search-ci/search/native/*/installed.json
+            .research/native-search-electron-ci/**/native-search-check.json
+            .research/native-search-electron-ci/**/search/native/service.json
+            .research/native-search-electron-ci/**/search/native/server.log
           if-no-files-found: warn
           retention-days: 7

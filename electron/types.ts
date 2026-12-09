@@ -153,7 +153,9 @@ export interface ModelFamily {
 
 export interface ModelVariantInfo extends ModelVariant {
   fits: boolean
+  /** Maximum automatic context with serving memory reserves, including offload. */
   maxCtx: number
+  /** Maximum offered by the context selector; uses the same memory reserves. */
   selectableMaxCtx: number
   fullGpuMaxCtx: number
   mode: 'cpu' | 'hybrid' | 'full_gpu'

@@ -466,6 +466,9 @@ describe('screen_corpus day-precise window + source preference', () => {
     const sel = loadCorpus(ws, OUT).filter((e) => e.screeningStatus === 'selected')
     // All five high-semantic surveys should be selected despite max_selected=2.
     expect(sel.length).toBeGreaterThanOrEqual(5)
+    fs.writeFileSync(path.join(ws,OUT,'run.json'),JSON.stringify({requestedScreenParams:{maxSelected:2}}))
+    screenCorpus(ws,{question,researchKind:'academic',maxSelected:100},OUT)
+    expect(loadCorpus(ws,OUT).filter(e=>e.screeningStatus==='selected')).toHaveLength(2)
   })
 
   it('ranks non-scholarly web pages below a real scholarly review in academic runs (soft preference, never excludes)', () => {

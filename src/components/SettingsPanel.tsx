@@ -1,4 +1,4 @@
-import {resolveModelSelection, automaticContext, type SelectionMode} from '../../model-selection'
+import {resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
 import {ModelSelectionControls} from './ModelSelectionControls'
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 import type { ModelVariantInfo, ModelFamily, ToolInfo, SystemResources, GpuMode, WebSearchStatus } from '../../electron/types'
@@ -29,6 +29,7 @@ const CTX_OPTIONS = [
   { value: 16384,  label: '16K' },
   { value: 12288,  label: '12K' },
   { value: 8192,   label: '8K' },
+  { value: 6144, label: '6K' },
   { value: 4096,   label: '4K' },
 ]
 
@@ -109,7 +110,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
   const [selectedQuant, setSelectedQuant] = useState('')
   const [modelMode,setModelMode]=useState<SelectionMode>('auto')
   const [contextMode,setContextMode]=useState<SelectionMode>('auto')
-  const [selectedCtx, setSelectedCtx] = useState<number>(32768)
+  const [selectedCtx, setSelectedCtx] = useState<number>(AUTOMATIC_CONTEXT_TARGET)
   const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>('single')
   const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0)
   const [modelIsRunning,setModelIsRunning]=useState(false)
@@ -492,9 +493,8 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
           <p className="mb-4 text-xs leading-relaxed text-zinc-500">{tab === 'research' || tab === 'tools' ? (appLanguage === 'ru' ? 'Изменения в этом разделе сохраняются сразу.' : 'Changes in this section are saved immediately.') : (appLanguage === 'ru' ? 'Измените нужные параметры и сохраните их кнопкой внизу.' : 'Adjust parameters, then save them below.')}</p>
           {tab === 'model' && (
             <>
-            <ModelSelectionControls unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage} modelMode={modelMode} contextMode={contextMode}
-              problem={(!modelIsRunning||dirty)&&variants.length>0&&!resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'}).canLaunch}
-              onChange={(m,c)=>{const next=resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:m,contextSelectionMode:c});setModelMode(m);setContextMode(c);setSelectedQuant(next.quant);setSelectedCtx(next.context);if(next.variant)setSelectedFamilyId(next.variant.family);setDirty(true)}}/>
+            <ModelSelectionControls unavailableModel={variants.length>0&&!variants.some(v=>v.quant===selectedQuant)} unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage}
+              problem={(!modelIsRunning||dirty)&&variants.length>0&&!resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'}).canLaunch}/>
             <ModelTab
               appLanguage={appLanguage}
               variants={variants}

@@ -1,3 +1,5 @@
+import { serviceFetch } from './service-http'
+import { effectiveContextSize } from './context-limit'
 import { loadProjectContract } from './project-contract'
 import { commandDirectory } from './project-command-checks'
 export { validateTaskLanguage, taskAnswerLanguageIssue } from './task-language'
@@ -34,6 +36,8 @@ export function runHeadlessTool(name: string, args: Record<string, any>, workspa
 }
 
 export interface HeadlessOptions {
+  /** Optional lower context budget for matched training/evaluation rollouts. */
+  contextLimit?: number
   protocol?: 'auto' | 'general' | 'research'
   workspace: string
   message: string
@@ -44,6 +48,7 @@ export interface HeadlessOptions {
   allowFileWrites?: boolean
   allowCommands?: boolean
   allowProjectCommands?: boolean
+  allowWebSearch?: boolean
   sessionPath?: string
 }
 
@@ -55,14 +60,14 @@ export async function runHeadless(options: HeadlessOptions) {
   const output = path.resolve(options.outputDir)
   fs.mkdirSync(output, { recursive: true })
   const apiUrl = options.apiUrl.replace(/\/$/, '')
-  const propsResponse = await fetch(`${apiUrl}/props`, { signal: AbortSignal.timeout(10000) })
+  const propsResponse = await serviceFetch(`${apiUrl}/props`, { signal: AbortSignal.timeout(10000) })
   if (!propsResponse.ok) throw new Error(`llama-server /props: HTTP ${propsResponse.status}`)
   const props: any = await propsResponse.json()
-  let ctxSize = props.default_generation_settings?.n_ctx ?? props.n_ctx
-  if (!Number.isInteger(ctxSize) || ctxSize <= 0) throw new Error('Server did not report a valid context size')
+  let ctxSize = effectiveContextSize(props.default_generation_settings?.n_ctx ?? props.n_ctx, options.contextLimit)
   const config: AppConfig = { ...load(), ...options.config,
     approvalForFileOps: true, approvalForCommands: true, customTools: [],
-    webSearchProvider: 'disabled', searxngBaseUrl: null,
+    webSearchProvider: options.allowWebSearch ? (options.config?.webSearchProvider ?? 'native-searxng') : 'disabled',
+    searxngBaseUrl: options.allowWebSearch ? (options.config?.searxngBaseUrl ?? null) : null,
   }
   let session: Session = { id: `headless-${Date.now()}`, title: 'Новый чат', messages: [], uiMessages: [],
     projectContextAdded: false, createdAt: Date.now(), updatedAt: Date.now(), researchOutputDir: null }
@@ -101,13 +106,13 @@ export async function runHeadless(options: HeadlessOptions) {
     },
     getApiUrl: () => apiUrl,
     getCtxSize: () => ctxSize,
-    setCtxSize: (n) => { ctxSize = n },
+    setCtxSize: (n) => { ctxSize = effectiveContextSize(n, options.contextLimit) },
     async queryActualCtxSize() {
-      const r = await fetch(`${apiUrl}/props`, { signal: AbortSignal.timeout(5000) })
+      const r = await serviceFetch(`${apiUrl}/props`, { signal: AbortSignal.timeout(5000) })
       if (!r.ok) throw new Error(`props: HTTP ${r.status}`)
       const p: any = await r.json()
       const n = p.default_generation_settings?.n_ctx ?? p.n_ctx
-      if (Number.isInteger(n) && n > 0) ctxSize = n
+      if (Number.isInteger(n) && n > 0) ctxSize = effectiveContextSize(n, options.contextLimit)
     },
     isCancelRequested: () => canceled,
     notifyWorkspaceChanged() {},

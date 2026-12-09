@@ -80,3 +80,12 @@ describe('run spec persists allowedSearchTools across updates', () => {
     expect(spec?.allowedSearchTools).toEqual(['search_arxiv'])
   })
 })
+
+it('allows direct page reading only inside the Web discovery scope',async()=>{
+ const {isAllowedDiscoverySource}=await import('../search-sources')
+ expect(filterToolNamesByPolicy(['fetch_url','read_corpus_item'],['search_web'])).toEqual(['fetch_url','read_corpus_item'])
+ expect(filterToolNamesByPolicy(['fetch_url','read_corpus_item'],['search_arxiv'])).toEqual(['read_corpus_item'])
+ expect(isAllowedDiscoverySource('fetch_url',['search_web'])).toBe(true)
+ expect(isAllowedDiscoverySource('fetch_url',['search_arxiv'])).toBe(false)
+ expect(isAllowedDiscoverySource('search_openalex',['search_web'])).toBe(false)
+})

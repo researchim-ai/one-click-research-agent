@@ -10,7 +10,7 @@ Windows · Linux · macOS · Local models · Open source
 
 [Download](https://github.com/researchim-ai/one-click-research-agent/releases) · [Русский](README.md) · [Capabilities](#what-you-can-delegate) · [Build from source](#for-developers)
 
-Version **0.1.13** · [Apache 2.0](LICENSE)
+Version **0.1.14** · [Apache 2.0](LICENSE)
 
 </div>
 
@@ -87,8 +87,8 @@ Download the appropriate file from [Releases](https://github.com/researchim-ai/o
 If needed, make the Linux AppImage executable:
 
 ```bash
-chmod +x one-click-research-agent-0.1.13-x86_64.AppImage
-./one-click-research-agent-0.1.13-x86_64.AppImage
+chmod +x one-click-research-agent-0.1.14-x86_64.AppImage
+./one-click-research-agent-0.1.14-x86_64.AppImage
 ```
 
 ### First launch
@@ -103,7 +103,7 @@ chmod +x one-click-research-agent-0.1.13-x86_64.AppImage
 
 ### Models and memory
 
-The catalog includes **Qwen4-35B-A3B**, **Qwen3.8-27B**, and **Qwen3.5-9B**. Several GGUF quantizations are available; the interface estimates placement based on hardware and context length.
+The catalog includes **Qwen4-35B-A3B** and **Qwen3.8-27B**. Several GGUF quantizations are available; the interface estimates placement based on hardware and context length. The default context is 128K when available memory permits, otherwise a smaller window is selected. Larger contexts can be selected manually.
 
 Different CPU/GPU configurations are supported, including partial weight placement in RAM. Speed, usable context, and quality depend on the model, quantization, backend, VRAM, and RAM. A model's maximum context does not imply it will fit or run quickly on every computer. The smaller 9B model provides an entry point for less powerful hardware; larger models and longer contexts require more memory.
 
@@ -162,7 +162,13 @@ npm run engine -- --workspace /path/to/project \
 
 The run saves its result, events, and session. File-tool writes require `--allow-file-writes`; shell commands are disabled by default. `--allow-project-commands` permits only project verification commands; `--allow-commands` permits arbitrary shell commands. Authorized shell commands can themselves modify files with the process's permissions.
 
+For web research, add `--allow-web-search` to authorize the configured search backend, defaulting to private SearXNG without API keys. Without this flag the CLI disables general SearXNG web search even when configured. The first request may install private Python/SearXNG; the production engine releases its owned search service when the run finishes.
+
 Additional checks: `npm run check:electron`, `npm run check:browser`, and `npm run check:native-search`. The latter two test an actual browser and local-search installation. Search validation needs network access; browser validation on Linux needs a graphical session or Xvfb.
+
+To check search inside real Electron, run `npm run check:native-search -- --electron --root .research/search-desktop-check`. It installs private Python/SearXNG and verifies the JSON API, shutdown, and restart without a model or GPU. Use a new empty directory for a cold installation. On headless Linux, prefix the command with `xvfb-run -a`. This check gates Windows release builds; platform checks can also run via Actions → Engine compatibility → Run workflow without creating a release. Wine can provide an additional compatibility check, but cannot replace testing Windows system proxies, certificates, and antivirus behavior on Windows itself.
+
+Add `--live-query "SearXNG official documentation"` for a real external query, or `--tool-query "SearXNG official documentation"` to exercise the agent's production tool and its separate process. Results and engine failures are recorded in `native-search-check.json` under the selected root. These checks require no API key; external results depend on providers and network access. Windows CI also exercises Cyrillic characters and spaces in the installation path, operation without Git, and CA loading with TLS verification enabled.
 
 ## Documentation and contributions
 

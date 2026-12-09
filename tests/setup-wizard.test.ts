@@ -258,44 +258,59 @@ it('preserves an explicitly configured Docker backend',async()=>{
  expect(api.ensureWebSearch).toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'managed-searxng'}))
 })
 
-it('uses automatic recommendation instead of a fitting historical default and does not maximize context',async()=>{
- const variants=MODEL_VARIANTS.filter(v=>['9B-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:true,maxCtx:65536,selectableMaxCtx:262144,fullGpuMaxCtx:65536,mode:'full_gpu',recommended:v.family==='qwen3.5-9b'}))
+it.each([65536,262144,1048576])('defaults to 128K or the smaller available context (%i), without automation switches',async maxCtx=>{
+ const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:true,maxCtx,selectableMaxCtx:maxCtx,fullGpuMaxCtx:maxCtx,mode:'full_gpu',recommended:v.quant==='27-UD-Q3_K_XL'}))
  const {api}=await mount({config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'},variants})
- expect(api.selectModelVariant).toHaveBeenLastCalledWith('9B-UD-Q3_K_XL')
- const context=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='262144'))!
- expect(context.value).toBe('32768')
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q3_K_XL')
+ expect(container.textContent).not.toContain('Подбирать модель автоматически')
+ expect(container.textContent).not.toContain('Стартовый контекст автоматически')
+ const context=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='32768'))!
+ expect(context.value).toBe(String(Math.min(131072,maxCtx)))
  await flush(()=>button('Запустить агента').click())
- expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({lastQuant:'9B-UD-Q3_K_XL',ctxSize:32768,modelSelectionMode:'auto',contextSelectionMode:'auto'}))
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({lastQuant:'27-UD-Q3_K_XL',ctxSize:Math.min(131072,maxCtx),modelSelectionMode:'auto',contextSelectionMode:'auto'}))
 })
-it('keeps an unavailable manual choice visible and blocks launch until the user enables auto mode',async()=>{
- const variants=MODEL_VARIANTS.filter(v=>['9B-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.family==='qwen3.5-9b',maxCtx:32768,selectableMaxCtx:65536,fullGpuMaxCtx:32768,mode:'full_gpu',recommended:v.family==='qwen3.5-9b'}))
+it('explains a retired 9B selection, hides it from choices and requires choosing a supported model',async()=>{
+ const {api}=await mount({tag:'b13026',config:{lastQuant:'9B-UD-Q3_K_XL',ctxSize:null,modelSelectionMode:'manual',contextSelectionMode:'auto'}})
+ expect(button('Запустить агента').disabled).toBe(true)
+ expect(container.querySelector('[role="alert"]')?.textContent).toContain('больше не входит в каталог')
+ expect(container.textContent).not.toContain('Qwen3.5-9B')
+ expect([...container.querySelectorAll('option')].some(o=>o.value.startsWith('9B-'))).toBe(false)
+ await flush(()=>([...container.querySelectorAll<HTMLButtonElement>('.setup-model')].find(b=>b.querySelector('strong')?.textContent==='Qwen3.8-27B')!).click())
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q4_K_XL')
+ expect(button('Запустить агента').disabled).toBe(false)
+ expect(api.downloadModel).not.toHaveBeenCalled()
+})
+it('keeps an unavailable manual choice visible until the user changes quantization and context directly',async()=>{
+ const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.quant==='27-UD-Q3_K_XL',maxCtx:32768,selectableMaxCtx:65536,fullGpuMaxCtx:32768,mode:'full_gpu',recommended:v.quant==='27-UD-Q3_K_XL'}))
  const {api}=await mount({config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:131072,modelSelectionMode:'manual',contextSelectionMode:'manual'},variants})
  expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q4_K_XL')
  expect(button('Запустить агента').disabled).toBe(true)
- expect(container.querySelector('[role="alert"]')?.textContent).toContain('не помещаются')
- const checkboxes=[...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
- await flush(()=>checkboxes[0].click());await flush(()=>checkboxes[1].click())
- expect(api.selectModelVariant).toHaveBeenLastCalledWith('9B-UD-Q3_K_XL')
+ expect(container.querySelector('[role="alert"]')?.textContent).toContain('недостаточно доступной памяти')
+ const quant=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='27-UD-Q3_K_XL'))!
+ await flush(()=>{quant.value='27-UD-Q3_K_XL';quant.dispatchEvent(new Event('change',{bubbles:true}))})
+ const context=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='32768'))!
+ await flush(()=>{context.value='32768';context.dispatchEvent(new Event('change',{bubbles:true}))})
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q3_K_XL')
  expect(button('Запустить агента').disabled).toBe(false)
- expect(api.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({modelSelectionMode:'auto',contextSelectionMode:'auto',ctxSize:32768}))
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({modelSelectionMode:'manual',lastQuant:'27-UD-Q3_K_XL'}))
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({contextSelectionMode:'manual',ctxSize:32768}))
 })
 it('can install the backend before deciding on an unmeasured AMD GPU, then rechecks selection before any model download',async()=>{
- const unavailable=MODEL_VARIANTS.filter(v=>v.quant==='9B-UD-Q3_K_XL').map(v=>({...v,fits:false,recommended:false,maxCtx:0,selectableMaxCtx:0,fullGpuMaxCtx:0,mode:'cpu'}))
+ const unavailable=MODEL_VARIANTS.filter(v=>v.quant==='27-UD-Q3_K_XL').map(v=>({...v,fits:false,recommended:false,maxCtx:0,selectableMaxCtx:0,fullGpuMaxCtx:0,mode:'cpu'}))
  const {api}=await mount({llamaReady:false,config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'},resources:{ramTotalMb:16384,ramAvailableMb:6000,gpus:[],hasAmdGpu:true,hasVulkanGpu:true},variants:unavailable})
  expect(button('Запустить агента').disabled).toBe(false)
  api.getModelVariants.mockResolvedValue(unavailable.map(v=>({...v,fits:true,recommended:true,maxCtx:32768,selectableMaxCtx:65536,fullGpuMaxCtx:32768,mode:'full_gpu'})))
  await flush(()=>button('Запустить агента').click())
  expect(api.ensureLlama).toHaveBeenCalledOnce()
  expect(api.getModelVariants).toHaveBeenCalledTimes(2)
- expect(api.selectModelVariant).toHaveBeenLastCalledWith('9B-UD-Q3_K_XL')
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q3_K_XL')
  expect(api.startServer).toHaveBeenCalledOnce()
- expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({lastQuant:'9B-UD-Q3_K_XL',ctxSize:32768,modelSelectionMode:'auto'}))
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({lastQuant:'27-UD-Q3_K_XL',ctxSize:32768,modelSelectionMode:'auto'}))
 })
 it('reports a preference-save failure instead of silently losing the selected automatic/manual mode',async()=>{
  const {api}=await mount({tag:'b13026'})
  api.saveConfig.mockRejectedValueOnce(new Error('Не удалось сохранить выбор'))
- const checkbox=container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
- await flush(()=>checkbox.click())
+ await flush(()=>([...container.querySelectorAll<HTMLButtonElement>('.setup-model')].find(b=>b.querySelector('strong')?.textContent==='Qwen3.8-27B')!).click())
  expect(container.textContent).toContain('Не удалось сохранить выбор')
  expect(api.startServer).not.toHaveBeenCalled()
 })

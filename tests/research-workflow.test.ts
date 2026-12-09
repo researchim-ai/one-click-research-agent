@@ -292,3 +292,8 @@ describe('detectDataGatheringStall', () => {
     expect(academic).not.toMatch(/snippet-based/i)
   })
 })
+
+it('keeps direct web document reads available when discovery is short on sources',()=>{
+ for(const state of ['PLANNED','CORPUS_READY','READING','GATES_FAILED']as const)expect(allowedActionsForState(state)).toContain('fetch_url')
+ expect(repairToolsForGate('selected_corpus_minimum')).toContain('fetch_url')
+})

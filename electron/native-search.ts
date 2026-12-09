@@ -1,3 +1,4 @@
+import { serviceFetch } from './service-http'
 import fs from 'node:fs'
 import path from 'node:path'
 import net from 'node:net'
@@ -8,7 +9,7 @@ import { writeFileAtomic } from './atomic-file'
 import { ensureManagedPython, privatePythonEnv, runRuntimeProgram, stopOwnedChild, verifiedDownload, withRuntimeLock, type RuntimeProgress } from './managed-python'
 import { PYTHON_VERSION, SEARXNG_SOURCE } from './runtime-pins'
 import { NATIVE_SEARCH_LOCK } from './native-search-lock'
-import { NATIVE_SEARCH_COMPAT_VERSION, portableValkeySource } from './native-search-compat'
+import { NATIVE_SEARCH_COMPAT_VERSION, portableValkeySource, frozenSearxngVersion } from './native-search-compat'
 export type NativeSearchPhase='not-installed'|'installing-python'|'installing-packages'|'starting'|'ready'|'stopped'|'error'
 export interface NativeSearchState { phase:NativeSearchPhase; installed:boolean; pythonVersion:string; url:string|null; error?:string; revision:string }
 const lockHash=createHash('sha256').update(NATIVE_SEARCH_LOCK).digest('hex')
@@ -46,9 +47,21 @@ def application(environ,start_response):
   start_response('200 OK',[('Content-Type','application/json'),('Content-Length',str(len(payload)))]);return [payload]
  return app(environ,start_response)
 `
-const RUNNER_SCRIPT=`import pathlib,sys
+const RUNNER_SCRIPT=`import pathlib,sys,os
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
 if __name__=='__main__':
+ # libcurl on Windows encodes CA file paths using the ANSI code page. A user
+ # profile may contain characters outside it. Read with Python's Unicode file
+ # APIs and give curl an ASCII relative name in this private, fixed cwd.
+ if os.name=='nt':
+  import ssl,certifi
+  candidates=[os.environ.get(key) for key in ('SSL_CERT_FILE','CURL_CA_BUNDLE','REQUESTS_CA_BUNDLE')]
+  candidates.extend([ssl.get_default_verify_paths().cafile,certifi.where()])
+  source=next(pathlib.Path(value) for value in candidates if value and pathlib.Path(value).is_file())
+  target=pathlib.Path('oca-ca-bundle.pem')
+  if source.resolve()!=target.resolve(): target.write_bytes(source.read_bytes())
+  os.environ['SSL_CERT_FILE']=str(target)
+  os.environ['CURL_CA_BUNDLE']=str(target)
  from granian import Granian
  from granian.constants import Interfaces
  Granian('oca_wsgi:application',interface=Interfaces.WSGI,address='127.0.0.1',port=int(sys.argv[1]),workers=1,log_access=False).serve()
@@ -79,6 +92,7 @@ export async function installNativeSearch(root:string,signal:AbortSignal,progres
   const requirements=path.join(paths.install,'requirements.lock');writeFileAtomic(requirements,NATIVE_SEARCH_LOCK)
   await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--require-hashes','--only-binary',':all:','--index-url','https://pypi.org/simple','-r',requirements],{cwd:paths.install,env:runtime.env,signal,timeoutMs:600000,progress:()=>progress?.('installing-packages')})
   const source=path.join(paths.install,'source','searxng-'+SEARXNG_SOURCE.commit)
+  writeFileAtomic(path.join(source,'searx','version_frozen.py'),frozenSearxngVersion(SEARXNG_SOURCE.commit))
   const valkeySource=path.join(source,'searx','valkeydb.py')
   fs.writeFileSync(valkeySource,portableValkeySource(fs.readFileSync(valkeySource,'utf8')))
   await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--no-deps','--no-build-isolation',source],{cwd:paths.install,env:runtime.env,signal,timeoutMs:180000,progress:()=>progress?.('installing-packages')})
@@ -102,7 +116,7 @@ export class NativeSearchService{
  }
  async probe():Promise<boolean>{
   if(!this.child||this.child.exitCode!==null||!this.current.url)return false
-  try{const response=await fetch(this.current.url+'/__oca_health__',{headers:{'X-OCA-Instance':this.token},signal:AbortSignal.timeout(2500)});if(!response.ok)return false;const body=await response.json();return body.service==='oca-searxng'&&body.instance===this.token&&body.json_api===true}catch{return false}
+  try{const response=await serviceFetch(this.current.url+'/__oca_health__',{headers:{'X-OCA-Instance':this.token},signal:AbortSignal.timeout(2500)});if(!response.ok)return false;const body=await response.json();return body.service==='oca-searxng'&&body.instance===this.token&&body.json_api===true}catch{return false}
  }
  ensure(progress?:RuntimeProgress):Promise<string>{
   if(this.pending)return this.pending
@@ -141,7 +155,12 @@ export class NativeSearchService{
     await new Promise(r=>setTimeout(r,250))
    }
    throw new Error('Local search did not become ready. '+tail.slice(-2000))
-  }catch(error:any){if(this.child){await stopOwnedChild(this.child);this.child=null};this.update('error',progress,String(error.message??error));throw error}
+  }catch(error:any){
+   const failedPhase=this.current.phase
+   if(this.child){await stopOwnedChild(this.child);this.child=null}
+   const message=`Local search [${failedPhase}]: ${String(error.message??error)}. Diagnostics: ${nativeSearchPaths(this.root).receipt}`
+   this.update('error',progress,message);throw new Error(message,{cause:error})
+  }
  }
  async stop():Promise<void>{
   this.controller?.abort();const child=this.child;this.child=null

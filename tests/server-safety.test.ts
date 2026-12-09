@@ -187,3 +187,12 @@ it('keeps GUI health pending until the first generated response passes, then rec
   expect(JSON.parse(fs.readFileSync(path.join(state.dir,'model-startup-check.json'),'utf8'))).toMatchObject({status:'passed',outputTokens:2,context:state.ctx})
  }finally{vi.unstubAllGlobals()}
 })
+it('bounds server host prompt snapshots instead of inheriting an unbounded environment cache',async()=>{
+ vi.stubEnv('LLAMA_ARG_CACHE_RAM','-1')
+ try{
+  const server=await import('../electron/server-manager')
+  server.start('/model.gguf')
+  expect(state.spawn.mock.calls[0][2].env.LLAMA_ARG_CACHE_RAM).toBe('1024')
+  state.children[0].finish(0,null)
+ }finally{vi.unstubAllEnvs()}
+})

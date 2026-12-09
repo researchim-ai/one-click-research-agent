@@ -67,7 +67,9 @@ describe('portable inference planning', () => {
     expect(split.ctxSize).toBe(262144)
     expect(split.tensorSplit).toBe('0.50,0.50')
     const single = computeOptimalArgs(applyGpuPreferences(dual, 'single', 1), '27-UD-Q4_K_XL')
-    expect(single.nGpuLayers).toBe(999)
+    expect(single.nGpuLayers).toBeGreaterThan(0)
+    expect(single.nGpuLayers).toBeLessThan(999)
+    expect(single.ctxSize).toBe(131072)
     expect(single.ctxSize).toBeLessThan(split.ctxSize)
     expect(single.tensorSplit).toBeNull()
   })
@@ -83,7 +85,7 @@ describe('portable inference planning', () => {
     const variants = evaluateVariants(applyGpuPreferences(dual, 'single', 0))
     const recommended = variants.find((v) => v.recommended)!
     expect(recommended.family).toBe('qwen3.8-27b')
-    expect(recommended.mode).toBe('full_gpu')
+    expect(recommended.fullGpuMaxCtx).toBeGreaterThanOrEqual(16384)
     expect(recommended.bits).toBeGreaterThanOrEqual(4)
   })
 

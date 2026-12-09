@@ -230,3 +230,14 @@ it('reassesses legacy semantic decisions when the effective screening prompt has
     expect(requests).toBe(1)
   }finally{vi.unstubAllEnvs();vi.unstubAllGlobals()}
 })
+
+it('keeps a non-retriable failure after queueing and rebuilding the corpus',async()=>{
+ writeCorpus([corpusEntry({readStatus:'failed',readReason:'Error: fetch_url failed - HTTP403'})])
+ const sessionId='failed-requeue-'+ws
+ getSourceTracker(sessionId).add({title:'Paper under test',url:'https://example.invalid/paper',sourceTool:'search_web'})
+ for(const tool of ['queue_full_text','build_corpus']){
+  executeTool(tool,{output_dir:OUT,queue_full_text:true,session_id:sessionId},ws)
+  expect(loadCorpus(ws,OUT)[0].readStatus).toBe('failed')
+  expect(await executeToolAsync('read_corpus_item',{id:'item1',output_dir:OUT},ws)).toContain('already failed')
+ }
+})

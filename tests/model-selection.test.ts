@@ -8,13 +8,13 @@ import {checkServingResponse} from '../electron/serving-check'
 import type {SystemResources} from '../electron/types'
 const laptop: SystemResources={gpus:[{index:0,name:'RTX Laptop GPU',vramTotalMb:8192,vramFreeMb:8192}],cpuModel:'fixture',cpuCores:8,cpuThreads:16,ramTotalMb:16384,ramAvailableMb:14336,cudaAvailable:true,cudaVersion:'12.8',hasAmdGpu:false,totalVramMb:8192,platform:'win32',arch:'x64'}
 afterEach(()=>{loadModelArch('/nonexistent/clear-model-memory-cache.gguf');vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
-it.each(['win32','linux'] as const)('automatically chooses a GPU-resident 9B and bounded context rather than a barely fitting default 27B on %s',platform=>{
+it.each(['win32','linux'] as const)('chooses only a supported model with a bounded hybrid profile on %s',platform=>{
  const resources={...laptop,platform},variants=evaluateVariants(resources)
  const selection=resolveModelSelection(variants,{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'})
- expect(selection.variant?.family).toBe('qwen3.5-9b');expect(selection.variant?.mode).toBe('full_gpu')
- expect(selection.context).toBe(32768);expect(selection.canLaunch).toBe(true)
+ expect(selection.variant?.family).toBe('qwen3.8-27b');expect(selection.variant?.mode).toBe('hybrid')
+ expect(selection.context).toBe(Math.min(131072,selection.variant!.maxCtx));expect(selection.context).toBeGreaterThan(32768);expect(selection.canLaunch).toBe(true)
  const args=computeOptimalArgs(resources,selection.quant)
- expect(args.ctxSize).toBe(selection.context);expect(args.nGpuLayers).toBe(999)
+ expect(args.ctxSize).toBe(selection.context);expect(args.nGpuLayers).toBeGreaterThan(0);expect(args.nGpuLayers).toBeLessThan(999)
 })
 it('does not silently replace a manual model or shrink an explicit context after memory changes',()=>{
  const variants=evaluateVariants({...laptop,ramAvailableMb:4096,gpus:[]})
@@ -22,14 +22,33 @@ it('does not silently replace a manual model or shrink an explicit context after
  expect(result.quant).toBe('27-UD-Q4_K_XL');expect(result.context).toBe(262144);expect(result.canLaunch).toBe(false)
  expect(resolveModelSelection(variants,{lastQuant:'retired-model',ctxSize:null,modelSelectionMode:'manual'})).toMatchObject({quant:'retired-model',canLaunch:false})
 })
+it.each(['win32','linux','darwin'] as const)('uses the same 128K-or-smaller default in the selector and server launch on %s',platform=>{
+ const shared=platform==='darwin'
+ const resources:SystemResources={...laptop,platform,arch:shared?'arm64':'x64',ramTotalMb:65536,ramAvailableMb:48000,cudaAvailable:!shared,
+  gpus:[{...laptop.gpus[0],name:shared?'Apple M4':'RTX 3090',backend:shared?'metal':'cuda',sharedMemory:shared,vramTotalMb:shared?65536:24576,vramFreeMb:shared?48000:23552}]}
+ const variants=evaluateVariants(resources)
+ for(const variant of variants.filter(v=>v.fits)){
+  const selection=resolveModelSelection(variants,{lastQuant:variant.quant,ctxSize:32768,modelSelectionMode:'manual',contextSelectionMode:'auto'})
+  const args=computeOptimalArgs(resources,variant.quant)
+  expect(selection.context,variant.quant).toBe(Math.min(131072,variant.maxCtx))
+  expect(args.ctxSize,variant.quant).toBe(selection.context)
+  expect(variant.selectableMaxCtx).toBe(variant.maxCtx)
+  expect(selection.canLaunch).toBe(true)
+ }
+ const large=variants.find(v=>v.quant==='27-UD-Q4_K_XL')!
+ expect(large.maxCtx).toBeGreaterThan(32768)
+ const occupied=evaluateVariants({...resources,ramAvailableMb:4096,gpus:[]}).find(v=>v.quant===large.quant)!
+ expect(occupied.fits).toBe(false)
+})
 it('does not offer a fake 4K profile or recommend any model when available memory cannot hold weights and overhead',()=>{
  const resources={...laptop,gpus:[],ramAvailableMb:2048}
  expect(evaluateVariants(resources).some(v=>v.fits||v.recommended)).toBe(false)
- expect(()=>computeOptimalArgs(resources,'9B-UD-Q3_K_XL')).toThrow('Insufficient available memory')
+ expect(()=>computeOptimalArgs(resources,'27-UD-Q3_K_XL')).toThrow('Insufficient available memory')
 })
-it('does not select a CPU-spilled dense 27B merely because host RAM is abundant',()=>{
+it('never resurrects retired 9B variants even when host RAM is abundant',()=>{
  const variants=evaluateVariants({...laptop,ramTotalMb:65536,ramAvailableMb:50000})
- expect(variants.find(v=>v.recommended)?.family).toBe('qwen3.5-9b')
+ expect(variants.some(v=>v.family==='qwen3.5-9b'||v.quant.startsWith('9B-'))).toBe(false)
+ expect(variants.find(v=>v.recommended)?.fits).toBe(true)
 })
 it('budgets Apple Silicon as one pool and enables Metal without pretending CUDA is available',()=>{
  const resources={...laptop,platform:'darwin' as const,arch:'arm64',cudaAvailable:false,gpus:[{index:0,name:'Apple M2',backend:'metal' as const,sharedMemory:true,vramTotalMb:16384,vramFreeMb:14336}]}
@@ -37,7 +56,7 @@ it('budgets Apple Silicon as one pool and enables Metal without pretending CUDA 
  expect(applyGpuPreferences(resources).cudaAvailable).toBe(false)
  expect(pickBinaryVariant(resources).primary).toBe('macos-arm64')
  const variants=evaluateVariants(resources),choice=variants.find(v=>v.recommended)!
- expect(choice.family).toBe('qwen3.5-9b');expect(choice.mode).toBe('full_gpu')
+ expect(choice.family).toBe('qwen3.8-27b');expect(choice.mode).toBe('full_gpu')
  expect(variants.find(v=>v.quant==='27-UD-Q4_K_XL')?.fits).toBe(false)
  expect(computeOptimalArgs(resources,choice.quant).nGpuLayers).toBe(999)
 })

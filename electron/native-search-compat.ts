@@ -2,7 +2,21 @@
  * pwd is used only to add POSIX account details to a failed Valkey connection
  * log. Keep that diagnostic on POSIX; Windows must not require a fake pwd module.
  * Bump this revision whenever the installed source transformation changes. */
-export const NATIVE_SEARCH_COMPAT_VERSION = 'compat1'
+export const NATIVE_SEARCH_COMPAT_VERSION = 'compat2'
+
+/** Official source archives have no .git directory. Freeze provenance before
+ * setup.py imports searx.version; end users must not need Git installed. */
+export function frozenSearxngVersion(commit:string):string {
+  if(!/^[a-f0-9]{40}$/.test(commit))throw new Error('Invalid pinned SearXNG commit')
+  return `# SPDX-License-Identifier: AGPL-3.0-or-later
+# Frozen from the hash-verified source archive by the private runtime installer.
+VERSION_STRING = ${JSON.stringify('oca-'+commit.slice(0,12))}
+VERSION_TAG = ${JSON.stringify('0+oca.'+commit.slice(0,12))}
+DOCKER_TAG = ${JSON.stringify('oca-'+commit.slice(0,12))}
+GIT_URL = "https://github.com/searxng/searxng"
+GIT_BRANCH = ${JSON.stringify(commit)}
+`
+}
 
 export function portableValkeySource(source: string): string {
   const marker = '# OCA: optional POSIX account diagnostics'

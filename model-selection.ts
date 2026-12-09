@@ -1,5 +1,7 @@
 import type { ModelVariantInfo } from './electron/types'
 
+export const AUTOMATIC_CONTEXT_TARGET = 131072
+
 export type SelectionMode = 'auto' | 'manual'
 export interface ModelSelectionPreferences {
   lastQuant: string
@@ -7,9 +9,9 @@ export interface ModelSelectionPreferences {
   modelSelectionMode?: SelectionMode
   contextSelectionMode?: SelectionMode
 }
-/** A conservative starting point, not a measured performance optimum. */
+/** Prefer 128K; smaller machines use their largest safe context. */
 export function automaticContext(variant?: ModelVariantInfo): number {
-  return Math.min(32768, variant?.maxCtx ?? 4096)
+  return Math.min(AUTOMATIC_CONTEXT_TARGET, variant?.maxCtx ?? 4096)
 }
 export function resolveModelSelection(variants: ModelVariantInfo[], preferences: ModelSelectionPreferences) {
   const modelMode = preferences.modelSelectionMode ?? 'manual'

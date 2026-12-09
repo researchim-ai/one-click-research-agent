@@ -1,4 +1,4 @@
-import {resolveModelSelection, automaticContext, type SelectionMode} from '../../model-selection'
+import {resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
 import {ModelSelectionControls} from './ModelSelectionControls'
 import { useState, useEffect, useRef } from "react";
 import type {
@@ -46,8 +46,11 @@ const CTX_OPTIONS = [
   { value: 131072, label: "131K" },
   { value: 65536, label: "65K" },
   { value: 32768, label: "32K" },
+  { value: 24576, label: "24K" },
   { value: 16384, label: "16K" },
+  { value: 12288, label: "12K" },
   { value: 8192, label: "8K" },
+  { value: 6144, label: "6K" },
   { value: 4096, label: "4K" },
 ];
 
@@ -118,7 +121,7 @@ export function SetupWizard({
   const [selectedFamilyId, setSelectedFamilyId] = useState<string>("");
   const [resources, setResources] = useState<SystemResources | null>(null);
   const [selectedQuant, setSelectedQuant] = useState(DEFAULT_QUANT);
-  const [selectedCtx, setSelectedCtx] = useState<number>(32768);
+  const [selectedCtx, setSelectedCtx] = useState<number>(AUTOMATIC_CONTEXT_TARGET);
   const [modelMode,setModelMode] = useState<SelectionMode>('auto');
   const [contextMode,setContextMode] = useState<SelectionMode>('auto');
   const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>("single");
@@ -256,12 +259,6 @@ export function SetupWizard({
   };
 
   const selection = resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'});
-  const changeSelectionModes = async (model:SelectionMode, context:SelectionMode) => {
-    const next=resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:model,contextSelectionMode:context});
-    setModelMode(model);setContextMode(context);setSelectedQuant(next.quant);setSelectedCtx(next.context);
-    if(next.variant)setSelectedFamilyId(next.variant.family);
-    await persistSelection({lastQuant:next.quant,ctxSize:next.context,modelSelectionMode:model,contextSelectionMode:context},next.quant);
-  };
 
   useEffect(() => {
     if (phase !== "search") return;
@@ -458,12 +455,11 @@ export function SetupWizard({
   const modelDescriptions: Record<string, string> = {
     "qwen4-35b-a3b": L ? "35B · 3B активных · MoE" : "35B · 3B active · MoE",
     "qwen3.8-27b": L ? "27B · плотная модель" : "27B · dense model",
-    "qwen3.5-9b": L ? "9B · меньше ресурсов" : "9B · lighter footprint",
   };
   const orderedFamilies = [...families].sort(
     (a, b) =>
-      ["qwen4-35b-a3b", "qwen3.8-27b", "qwen3.5-9b"].indexOf(a.id) -
-      ["qwen4-35b-a3b", "qwen3.8-27b", "qwen3.5-9b"].indexOf(b.id),
+      ["qwen4-35b-a3b", "qwen3.8-27b"].indexOf(a.id) -
+      ["qwen4-35b-a3b", "qwen3.8-27b"].indexOf(b.id),
   );
   const currentStep =
     phase === "downloading"
@@ -595,7 +591,7 @@ export function SetupWizard({
                   </div>
                   <SetupIcon name="chip" />
                 </div>
-                <ModelSelectionControls unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage} modelMode={modelMode} contextMode={contextMode} onChange={(m,c)=>void changeSelectionModes(m,c)} problem={variants.length>0&&!selection.canLaunch&&!needsDeviceDetection}/>
+                <ModelSelectionControls unavailableModel={variants.length>0&&!variants.some(v=>v.quant===selectedQuant)} unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage} problem={variants.length>0&&!selection.canLaunch&&!needsDeviceDetection}/>
                 <div
                   className="setup-models"
                   role="group"
@@ -612,7 +608,7 @@ export function SetupWizard({
                       <div className="setup-model-top">
                         <span className="setup-model-glyph">
                           <SetupIcon
-                            name={f.id.includes("9b") ? "spark" : "chip"}
+                            name="chip"
                           />
                         </span>
                         <span className="setup-radio">

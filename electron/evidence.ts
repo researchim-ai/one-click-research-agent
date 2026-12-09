@@ -372,10 +372,20 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
   // apostrophes/quotes. Treat those glyph variants as equivalent, preserving every
   // word, number and interior ellipsis so fabricated/stitched passages still fail.
   const normalized = (s: string) => s.normalize('NFKC').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
+  const visible = (s:string) => {
+    const code:string[]=[]
+    // Protect literal code before stripping prose emphasis: __init__ and
+    // wildcard operators inside code are contents, not Markdown formatting.
+    const text=s.replace(/(`+)([\s\S]*?)\1/g,(_match,_delimiter,body)=>`\u0000${code.push(body)-1}\u0000`)
+      .replace(/\[([^\]\n]+)\]\([^\s)]+(?:\s+"[^"\n]*")?\)/g, '$1')
+      .replace(/(^|[\s([{])([*_]{1,2})(?=\S)([^\n]*?\S)\2(?=$|[\s)\]},.;:!?])/g, '$1$3')
+      .replace(/\u0000(\d+)\u0000/g,(_match,index)=>code[Number(index)])
+    return normalized(text)
+  }
   if (row.quote?.trim()) {
-    const quote = normalized(row.quote).replace(/(?:\.\.\.|…)$/, '').trim()
+    const quotes=[normalized(row.quote),visible(row.quote)].map(q=>q.replace(/(?:\.\.\.|…)$/, '').trim()).filter(Boolean)
     const texts = linked.flatMap(e => [readLocalText(workspace, e.localPath), e.snippet ?? '']).filter(Boolean)
-    if (!quote || !texts.some(text => normalized(text).includes(quote))) issues.push('Quotation not found in the linked local source text or abstract; re-read and copy a real passage.')
+    if (!quotes.length || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text).includes(quote)))) issues.push('Quotation not found in the linked local source text or abstract; re-read and copy a real passage.')
   } else if (!(row.notes?.toLowerCase().includes('abstract') && linked.some(e => (e.snippet?.trim().length ?? 0) > 20))) {
     issues.push('No verifiable quotation or accessible abstract with an explicit abstract-only caveat.')
   }

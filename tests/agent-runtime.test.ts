@@ -67,6 +67,45 @@ function transport(action: (url: string, body: any, signal: AbortSignal) => Resp
   })
 }
 
+it('retains the freshly read file through first-tier compression on a 16K context',async()=>{
+ const f=fixture('fresh-read-compression')
+ f.bridge.getCtxSize=()=>16384
+ Object.assign(f.cfg,{lastQuant:'9B-UD-Q3_K_XL',phaseToolLoadouts:true,systemPrompt:'Policy '+ 'p'.repeat(18000)})
+ const text=Array.from({length:28},(_,i)=>`line ${i+1}: ${'x'.repeat(35)}`).join('\n')+'\nEVIDENCE_LAST_LINE'
+ fs.writeFileSync(path.join(f.ws,'source.txt'),text)
+ let turns=0,observed=''
+ transport((_url,body)=>{
+  if(turns++===0)return stream({tool_calls:[call('read_file',{path:'source.txt'})]},'tool_calls')
+  observed=body.messages.filter((m:any)=>m.role==='tool').at(-1)?.content??''
+  return stream({content:'Read complete.'})
+ })
+ await f.engine.run('Read source.txt and summarize it.',f.ws,{protocol:'general'})
+ expect(turns).toBe(2)
+ expect(observed).toContain('EVIDENCE_LAST_LINE')
+ expect(observed).not.toContain('Read truncated')
+ expect(f.events.some(e=>e.type==='agent_activity'&&e.activity?.phase==='context_compress')).toBe(true)
+})
+
+it('completes separate output criteria after the same real command is rerun with a different activity description',async()=>{
+ const f=fixture('rerun-two-criteria');f.cfg.maxIterations=8
+ fs.writeFileSync(path.join(f.ws,'verify.cjs'),"console.log('PASS_A PASS_B')")
+ const command=`"${process.execPath}" verify.cjs`;let turn=0
+ transport(()=>{
+  turn++
+  if(turn===1)return stream({tool_calls:[call('update_task',{criteria:[{id:'a',title:'Output contains PASS_A'},{id:'b',title:'Output contains PASS_B'}]})]},'tool_calls')
+  if(turn===2||turn===4)return stream({tool_calls:[call('execute_command',{command,description:turn===2?'Initial check':'Confirm second output'},'exec-'+turn)]},'tool_calls')
+  if(turn===3||turn===5)return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:turn===3?'a':'b',kind:'tool_succeeded',target:f.session.task!.observations.at(-1)!.id,expected:turn===3?'PASS_A':'PASS_B'}]},'verify-'+turn)]},'tool_calls')
+  return stream({content:'Both outputs confirmed.'})
+ })
+ const answer=await f.engine.run('Run verify.cjs and verify that output contains both PASS_A and PASS_B.',f.ws,{protocol:'general'})
+ expect(answer).toBe('Both outputs confirmed.')
+ expect(turn).toBe(6)
+ expect(f.events.filter(e=>e.type==='tool_result'&&e.name==='execute_command')).toHaveLength(2)
+ expect(f.session.task?.checks).toHaveLength(2)
+ expect(f.session.task?.checks.every(c=>c.passed)).toBe(true)
+ expect(f.session.task?.status).toBe('completed')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
 it('does not prune history or retry a grammar failure and projects bounded schemas before sending', async () => {
   const f=fixture('grammar-failure');f.cfg.appLanguage='ru'
   f.session.messages=[{role:'system',content:f.cfg.systemPrompt},{role:'user',content:'Сохрани важное ограничение проекта.'},{role:'assistant',content:'Историческое наблюдение NONCE_PRESERVED.'}]
@@ -1523,3 +1562,112 @@ it.each([32768,65536])('bounds a Russian file-read batch at ctx=%i and accuratel
   expect(savedResults.length).toBeGreaterThan(0)
   expect(f.events.filter(e=>e.type==='tool_result'&&e.name==='read_file')).toHaveLength(5)
 },REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('does not let 9B finish file changes without declaring and verifying acceptance criteria',async()=>{
+ const f=fixture('9b-unverified');f.cfg.lastQuant='9B-Q3_K_XL' as any
+ let turn=0
+ transport(()=>turn++===0?stream({tool_calls:[call('write_file',{path:'result.txt',content:'PARTIAL'})]},'tool_calls'):stream({content:'I will add tests and documentation next.'}))
+ await f.engine.run('Implement the result with tests and documentation.',f.ws)
+ expect(f.session.task).toMatchObject({status:'blocked',completion:'partial',reasonCode:'criteria_incomplete'})
+ expect(f.session.task!.reason).toContain('acceptance criteria')
+ expect(fs.readFileSync(path.join(f.ws,'result.txt'),'utf8')).toBe('PARTIAL')
+ expect(turn).toBe(4)
+})
+it('allows 9B to recover from missing criteria using actual artifact verification',async()=>{
+ const f=fixture('9b-verified');f.cfg.lastQuant='9B-Q3_K_XL' as any
+ let turn=0
+ transport(()=>{
+  switch(turn++){
+   case 0:return stream({tool_calls:[call('write_file',{path:'result.txt',content:'RESULT'})]},'tool_calls')
+   case 1:return stream({content:'Finished.'})
+   case 2:return stream({tool_calls:[call('update_task',{criteria:[{id:'result',title:'Result content'}]})]},'tool_calls')
+   case 3:return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'result',kind:'text_contains',target:'result.txt',expected:'RESULT'}]})]},'tool_calls')
+   default:return stream({content:'Verified result saved.'})
+  }
+ })
+ await f.engine.run('Create a result file.',f.ws)
+ expect(f.session.task).toMatchObject({status:'completed',completion:'checks_passed'})
+})
+it('keeps 9B simple conversation free of planning requirements',async()=>{
+ const f=fixture('9b-simple');f.cfg.lastQuant='9B-Q3_K_XL' as any
+ let requests=0;transport(()=>{requests++;return stream({content:'Four.'})})
+ await f.engine.run('What is two plus two?',f.ws)
+ expect(requests).toBe(1)
+ expect(f.session.task).toMatchObject({status:'completed',completion:'answered'})
+})
+it('uses the Qwen 9B thinking coding preset without changing instruct mode',async()=>{
+ const f=fixture('9b-sampling');f.cfg.lastQuant='9B-UD-Q3_K_XL' as any
+ f.cfg.generationMode='thinking' as any
+ transport((_url,body)=>{expect(body.temperature).toBe(0.6);expect(body.presence_penalty).toBe(0);return stream({content:'No changes needed.'})})
+ await f.engine.run('Fix the Python script.',f.ws)
+ f.cfg.generationMode='instruct'
+ transport((_url,body)=>{expect(body.temperature).toBe(0.7);expect(body.chat_template_kwargs.enable_thinking).toBe(false);return stream({content:'No changes needed.'})})
+ await f.engine.run('Implement the utility.',f.ws)
+})
+it('stops recurring failed commands across file edits and allows a steered retry',async()=>{
+ const f=fixture('command-recurrence');f.cfg.maxIterations=16
+ const command=`"${process.execPath}" -e "process.stderr.write('CONTRACT_FAILURE');process.exit(1)"`
+ let turn=0
+ transport(()=>{
+  const n=turn++
+  return stream({tool_calls:[n%2===0?call('execute_command',{command}):call('write_file',{path:'attempt.txt',content:String(n)})]},'tool_calls')
+ })
+ await f.engine.run('Reproduce the command failure.',f.ws)
+ expect(f.session.task).toMatchObject({status:'blocked',reasonCode:'command_loop',completion:'partial'})
+ expect(turn).toBeLessThan(12)
+ transport(()=>stream({content:'The failure needs a different approach.'}))
+ await f.engine.run('Continue: explain the blocker.',f.ws)
+ expect(f.session.task!.status).toBe('completed')
+})
+it('puts a concrete planning next action beside the current 9B task state',async()=>{
+ const f=fixture('9b-working-state');f.cfg.lastQuant='9B-UD-Q3_K_XL' as any
+ transport((_url,body)=>{
+  const tail=body.messages.at(-1).content
+  expect(tail).toContain('[Next action] Call update_task now')
+  expect(tail).toContain('"criteria"')
+  expect(tail).toContain('Do not call verify_task before declaring')
+  return stream({content:'The implementation requires inspection.'})
+ })
+ await f.engine.run('Implement the CLI with tests.',f.ws)
+})
+
+it('requires an evidence note after eight full-text inspections before the first gate, without inventing evidence',async()=>{
+ const f=fixture('research-reading-without-notes'),out='.research/reading-budget'
+ Object.assign(f.cfg,{phaseToolLoadouts:true,maxIterations:15,appLanguage:'ru'})
+ f.bridge.getCtxSize=()=>131072
+ f.session.researchOutputDir=out
+ fs.mkdirSync(path.join(f.ws,out,'fulltext'),{recursive:true})
+ fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Вопрос\n- [ ] Q1 Проверить исходное наблюдение')
+ const localPath=out+'/fulltext/source.md';fs.writeFileSync(path.join(f.ws,localPath),'Наблюдаемый фрагмент источника.\n'.repeat(100))
+ fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'),JSON.stringify({id:'source',title:'Observed survey',url:'https://example.invalid/source',publicationType:'survey',screeningStatus:'selected',readStatus:'read',status:'read',textKind:'fulltext',textVersion:2,localPath,score:80,topicalPrecisionScore:80,subQuestions:['Q1'],tags:[],addedAt:0,updatedAt:0})+'\n')
+ let reads=0,focused=false
+ transport((_url,body)=>{
+  const names=body.tools.map((t:any)=>t.function.name)
+  if(names.includes('read_file')){reads++;return stream({tool_calls:[call('read_file',{path:localPath,offset:reads,limit:8})]},'tool_calls')}
+  focused=true;expect(names).toContain('record_evidence');expect(names).toContain('extract_evidence_from_corpus_item')
+  return stream({tool_calls:[call('update_task',{status:'blocked',reason:'Тестовая остановка: независимое подтверждение не предоставлено.'})]},'tool_calls')
+ })
+ await f.engine.run('Продолжи исследование из сохранённых источников.',f.ws,{protocol:'research'})
+ expect(reads).toBe(8);expect(focused).toBe(true)
+ expect(f.session.task?.status).toBe('blocked')
+ expect(fs.existsSync(path.join(f.ws,out,'evidence.jsonl'))).toBe(false)
+ expect(fs.existsSync(path.join(f.ws,out,'report.md'))).toBe(false)
+})
+
+it('restores reading and clears the transient focus after a real quoted evidence note is saved',async()=>{
+ const f=fixture('research-reading-note-commit'),out='.research/reading-budget'
+ Object.assign(f.cfg,{phaseToolLoadouts:true,maxIterations:15,appLanguage:'ru'});f.bridge.getCtxSize=()=>131072;f.session.researchOutputDir=out
+ fs.mkdirSync(path.join(f.ws,out,'fulltext'),{recursive:true});fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Вопрос\n- [ ] Q1 Проверить исходное наблюдение')
+ const localPath=out+'/fulltext/source.md';fs.writeFileSync(path.join(f.ws,localPath),'Наблюдаемый фрагмент источника.\n'.repeat(100))
+ fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'),JSON.stringify({id:'source',title:'Observed survey',url:'https://example.invalid/source',publicationType:'survey',screeningStatus:'selected',readStatus:'read',status:'read',textKind:'fulltext',textVersion:2,localPath,score:80,topicalPrecisionScore:80,subQuestions:['Q1'],tags:[],addedAt:0,updatedAt:0})+'\n')
+ let reads=0,committed=false,restored=false
+ transport((_url,body)=>{
+  const names=body.tools.map((t:any)=>t.function.name)
+  if(committed){restored=names.includes('read_file');expect(body.messages.some((m:any)=>m.role==='user'&&m.content?.startsWith('[Runtime research focus]'))).toBe(false);return stream({tool_calls:[call('update_task',{status:'blocked',reason:'Тестовое независимое подтверждение не предоставлено.'})]},'tool_calls')}
+  if(names.includes('read_file')){reads++;return stream({tool_calls:[call('read_file',{path:localPath,offset:reads,limit:8})]},'tool_calls')}
+  committed=true;return stream({tool_calls:[call('extract_evidence_from_corpus_item',{corpus_id:'source',claim:'В сохранённом источнике содержится наблюдаемый фрагмент.',quote:'Наблюдаемый фрагмент источника.',plan_item_id:'Q1',output_dir:out})]},'tool_calls')
+ })
+ await f.engine.run('Продолжи исследование из сохранённых источников.',f.ws,{protocol:'research'})
+ expect(reads).toBe(8);expect(restored).toBe(true)
+ expect(fs.readFileSync(path.join(f.ws,out,'evidence.jsonl'),'utf8')).toContain('Наблюдаемый фрагмент источника.')
+})

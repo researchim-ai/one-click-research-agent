@@ -53,6 +53,7 @@ export const RESEARCH_CONTEXT_TOOLS = new Set([
   'search_openalex',
   'search_huggingface_papers',
   'search_web',
+  'fetch_url',
 ])
 
 const RESEARCH_STATE_MARKER = '\n\n## Research state (authoritative — reload detail via tools)\n'
@@ -244,6 +245,7 @@ export function primaryNextAction(a: {
     return 'The run is complete — report.md exists and gates are satisfied. Give the user a short final summary and stop; do not call more tools.'
   }
   if (a.blockers) {
+    if (a.researchKind === 'general' && /Only \d+ selected corpus item|selected_corpus_minimum/i.test(a.blockers)) return 'The selected web corpus is below the requested minimum. Repeating unchanged quality gates cannot fix it. Inspect the already known official page with read_corpus_item/read_file, then follow relevant hyperlinks actually observed there using fetch_url. Resolve relative links against that page URL; never invent document URLs. Then build_corpus and screen_corpus to add the new documents, read them and extract evidence. Use only permitted discovery tools and source domains; academic-only restrictions do not allow arbitrary web fetching. If no eligible pages exist, disclose the shortfall instead of inventing sources.'
     if (/stored full-text artifact is truncated/i.test(a.blockers)) return 'Upgrade the truncated full-text artifacts listed below: call read_corpus_item with each exact id and refresh:true once. It saves the complete source using current extraction. Then inspect the refreshed local files, repair affected claims with claim_id and rerun run_quality_gates. Do not treat previews as full text.'
     if (/Review candidate already in corpus:/i.test(a.blockers)) {
       const candidates = a.blockers.split('\n').filter(line => /Review candidate already in corpus:/.test(line))

@@ -3,6 +3,13 @@ import type { GGUFMetadata } from './gguf'
 
 export type ReasoningEffort = 'default' | 'low' | 'medium' | 'xhigh'
 
+/** Host-side prefix snapshots are additional to the live GPU KV cache. Recent
+ * servers default to 8 GiB here, which can exhaust a 16 GiB laptop over turns. */
+export function hostPromptCacheMb(availableRamMb:number):number {
+  if(!Number.isFinite(availableRamMb)||availableRamMb<=0)return 0
+  return Math.min(1024,Math.floor(availableRamMb*0.05/128)*128)
+}
+
 export function physicalBatchSize(backend: string, override?: number | null): number {
   if (override == null) return backend === 'vulkan' ? 128 : 512
   if (![128, 256, 512, 1024].includes(override)) throw new Error('Для рабочего буфера укажите 128, 256, 512 или 1024.')

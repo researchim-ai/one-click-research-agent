@@ -279,3 +279,8 @@ it('drops superseded drafts only from completion requests while retaining user s
   expect(history).toHaveLength(7)
   expect(history[2].content).toBe('REMOVED_SOURCE_FINDING')
 })
+
+it('repairs web discovery gaps by following observed source links instead of unchanged gates',()=>{
+ const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,blockers:'Only 1 selected corpus item(s); target is at least 3.',selectedRead:1,unreadSelected:0,failedSelected:0,evidenceSupported:3,stalled:false,researchKind:'general',corpusTotal:10,gatheredSources:10})
+ expect(action).toContain('fetch_url');expect(action).toContain('never invent document URLs');expect(action).toContain('Repeating unchanged quality gates cannot fix it')
+})

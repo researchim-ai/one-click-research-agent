@@ -224,8 +224,26 @@ export function loadCorpus(workspace: string, outputDir?: string): CorpusEntry[]
     return fs.readFileSync(p, 'utf-8')
       .split('\n')
       .filter(Boolean)
-      .map((line) => normalizeEntry(JSON.parse(line) as CorpusEntry))
+      .map((line) => classifyReadReview(workspace, normalizeEntry(JSON.parse(line) as CorpusEntry)))
   } catch { return [] }
+}
+
+/** Discovery snippets may stop before the abstract says "This survey".
+ * Reassess only explicit self-description in the opening of a saved full text;
+ * mentions of surveys in related work or references do not classify the paper. */
+function classifyReadReview(workspace: string, entry: CorpusEntry): CorpusEntry {
+  if (isReviewLike(entry) || !isFullTextRead(entry) || !entry.localPath) return entry
+  let fd: number | undefined
+  try {
+    fd = fs.openSync(path.resolve(workspace, entry.localPath), 'r')
+    const buffer = Buffer.alloc(16000)
+    const opening = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8')
+      .split(/(?:^|\n)#{1,6}\s*(?:\d+[.\s]*)?(?:related work|references|bibliography)\b/i)[0]
+    const selfDescription = opening.match(/\b(?:this|our|the present)\s+(?:(?:paper|work|article)\s+(?:presents?|provides?|offers?|is)\s+(?:a\s+)?(?:(?:comprehensive|systematic|critical|scoping)\s+)*)?(survey|review|overview)\b/i)
+    if (selfDescription) return { ...entry, publicationType: /survey/i.test(selfDescription[1]) ? 'survey' : 'review' }
+  } catch { /* Missing/unreadable artifacts are handled by integrity gates. */ }
+  finally { if (fd !== undefined) fs.closeSync(fd) }
+  return entry
 }
 
 function normalizeEntry(entry: CorpusEntry): CorpusEntry {
@@ -420,7 +438,9 @@ export function queueFullText(workspace: string, ids?: string[], outputDir?: str
   let changed = 0
   for (const e of entries) {
     if (wanted.size === 0 || wanted.has(e.id)) {
-      if (e.status === 'candidate') {
+      // Rebuilding/queueing must not erase a known failed read and bypass the
+      // non-retriable HTTP guard. Explicit retries use read_corpus_item refresh.
+      if (e.status === 'candidate' && e.readStatus !== 'failed') {
         e.status = 'queued_full_text'
         e.readStatus = 'queued'
         e.updatedAt = Date.now()
@@ -834,7 +854,12 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
   const minSelected = opts.minSelected && opts.minSelected > 0 ? Math.min(200, Math.trunc(opts.minSelected)) : 0
   // The requested floor must be able to raise the cap: if the user asked for ≥50 but
   // max_selected defaulted to 30, the cap would otherwise silently limit selection.
-  const maxSelected = Math.max(Math.max(1, Math.min(200, Number(opts.maxSelected) || 30)), minSelected)
+  let requestedMax: number | undefined
+  try {
+    const value = Number(JSON.parse(fs.readFileSync(path.join(path.dirname(corpusPath(workspace, outputDir)), 'run.json'), 'utf8')).requestedScreenParams?.maxSelected)
+    if (Number.isInteger(value) && value > 0 && value <= 200) requestedMax = value
+  } catch { /* An ordinary tool call may have no managed kickoff policy. */ }
+  const maxSelected = Math.max(Math.max(1, Math.min(200, requestedMax ?? (Number(opts.maxSelected) || 30))), minSelected)
   const screened = entries.map((entry) => {
     const rel = relevanceFor(entry, terms, opts.subQuestions || [], queryText, opts.researchKind, semanticFor(entry), opts.question, semanticSubQFor(entry))
     const recency = recencyFor(entry, opts.yearFrom, opts.yearTo)
@@ -946,7 +971,10 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
   const isHighSemanticSurvey = (e: CorpusEntry) => (semanticFor(e) ?? -1) >= HIGH_SEMANTIC_SELECT
   const isExpandable = (e: CorpusEntry) => isStrongSurvey(e) || isHighSemanticSurvey(e)
   const strongCount = pool.filter(isExpandable).length
-  const effectiveMax = Math.min(STRONG_SELECT_CEILING, Math.max(maxSelected, Math.min(strongCount, STRONG_SELECT_CEILING)))
+  // A model's guessed cap may expand for strong sources, but the user's
+  // explicit kickoff budget must not turn six requested sources into sixteen.
+  const effectiveMax = requestedMax !== undefined ? maxSelected
+    : Math.max(minSelected, Math.min(STRONG_SELECT_CEILING, Math.max(maxSelected, strongCount)))
   const keep = new Set<string>()
   // Manually pinned selections always survive the cap.
   for (const e of screened) if (e.pinnedStatus === 'selected' && e.screeningStatus === 'selected') keep.add(e.id)

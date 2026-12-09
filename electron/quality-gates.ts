@@ -6,7 +6,7 @@ import { evidenceStats, loadEvidence, loadActiveEvidence, verifyClaims, reconcil
 import { getSourceTracker } from './sources'
 import { parsePlan, planProgress, updatePlanItem, type PlanItem } from './planner'
 import { resolveResearchDir } from '../research-paths'
-import { normalizeAllowedSearchTools } from '../search-sources'
+import { normalizeAllowedSearchTools, isAllowedDiscoverySource } from '../search-sources'
 
 export interface GateResult {
   gate: string
@@ -198,7 +198,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
     const run = JSON.parse(fs.readFileSync(path.join(researchDir(workspace, opts?.outputDir), 'run.json'), 'utf8'))
     const allowed = normalizeAllowedSearchTools(run.allowedSearchTools)
     if (allowed) {
-      const outside = selected.filter(e => !e.sourceTool || !allowed.includes(e.sourceTool))
+      const outside = selected.filter(e => !isAllowedDiscoverySource(e.sourceTool, allowed))
       results.push(outside.length
         ? fail('allowed_search_sources', outside.map(e => `${e.id}: discovery source ${e.sourceTool || 'unknown'} is outside the configured whitelist. Replace or reject this source.`))
         : pass('allowed_search_sources', 100))

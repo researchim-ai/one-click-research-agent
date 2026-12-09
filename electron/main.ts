@@ -1,3 +1,4 @@
+import { serviceFetch } from './service-http'
 import { stopNativeSearch, nativeSearchActive, nativeSearchService, nativeSearchDetail } from './native-search'
 import { AgentBrowser } from './agent-browser'
 import { writeFileAtomic } from './atomic-file'
@@ -6,7 +7,8 @@ import { prepareChatAttachments } from './chat-attachments'
 import { startDesktopAgentWorker, desktopRunSnapshot, pendingQueueRequests, type DesktopRun } from './desktop-agent-worker'
 import { projectSettings, saveProjectSettings } from './project-contract'
 import { ProjectRuns } from './project-runs'
-import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, nativeTheme, globalShortcut } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, nativeTheme, globalShortcut, net } from 'electron'
+import { setRuntimeDownloadFetch } from './managed-python'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
@@ -162,7 +164,7 @@ async function inferResearchRequest(payload: any): Promise<{ patch?: Record<stri
   const ctrl = new AbortController()
   const timeout = setTimeout(() => ctrl.abort(), 30000)
   try {
-    const res = await fetch(`${serverManager.llamaApiUrl()}/v1/chat/completions`, {
+    const res = await serviceFetch(`${serverManager.llamaApiUrl()}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: ctrl.signal,
@@ -458,6 +460,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  setRuntimeDownloadFetch((url,init)=>net.fetch(url,init))
   // Tell the prompt registry where the shipped default prompts live. In dev they
   // sit next to the repo (dist-electron/../prompts); packaged they are copied via
   // electron-builder `extraResources` to <resources>/prompts. Exporting it on the

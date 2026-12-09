@@ -43,8 +43,8 @@ it('downloads every shard from one pinned revision and only then considers the m
   expect(model.isDownloaded()).toBe(true)
 })
 
-it('does not silently launch another family for a retired selection',async()=>{
-  state.quant='36-UD-Q3_K_XL'
+it.each(['36-UD-Q3_K_XL','9B-UD-Q3_K_XL'])('does not launch or download another family for retired selection %s',async quant=>{
+  state.quant=quant
   const model=await import('../electron/model-manager')
   fs.mkdirSync(model.modelsDir(),{recursive:true})
   fs.writeFileSync(path.join(model.modelsDir(),'Qwen3.8-27B-UD-Q3_K_XL.gguf'),'existing unrelated model')

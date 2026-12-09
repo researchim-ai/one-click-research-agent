@@ -99,6 +99,44 @@ it('refreshes an assertion only from the latest actual execution of exactly the 
   expect(recheckTask(state,ws).checks[0].passed).toBe(false)
 })
 
+it('explains an obsolete timing assertion without silently weakening the criterion',()=>{
+ const ws=workspace(),args={command:'python3 -m unittest -v'}
+ let state=updateTask(planned(),{criteria:[{id:'valid',title:'All project tests pass '+ 'long description '.repeat(20)}]})
+ state=addTaskObservation(state,'execute_command','Exit code: 0\nRan 16 tests in 0.043s\nOK',true,args)
+ state=verifyTask(state,[{criterion_id:'valid',kind:'tool_succeeded',observation_id:state.observations.at(-1)!.id,text:'Ran 16 tests in 0.043s'}],ws)
+ state=addTaskObservation(state,'write_file','Updated README',true,{path:'README.md'})
+ state=recheckTask(state,ws)
+ state=addTaskObservation(state,'execute_command','Exit code: 0\nRan 16 tests in 0.035s\nOK',true,args)
+ state=verifyTask(state,[{criterion_id:'valid',kind:'tool_succeeded',observation_id:state.observations.at(-1)!.id,text:'Ran 16 tests in 0.035s'}],ws)
+ const context=JSON.parse(taskContext(state).split('\n').slice(1).join('\n'))
+ expect(context.next).toContain('replace_existing=true')
+ expect(context.next).toContain('retaining all independent requirements')
+ expect(context.gaps.find((x:string)=>x.startsWith('Criterion valid:'))).toContain('A later action')
+ expect(taskGaps(state)).not.toEqual([])
+ expect(state.checks).toHaveLength(2)
+ const corrected=verifyTask(state,[{criterion_id:'valid',kind:'tool_succeeded',observation_id:state.observations.at(-1)!.id,text:'OK'}],ws,{replaceExisting:true,reason:'Elapsed time changes on every run; keep the same all-tests-pass criterion and verify stable OK after exit 0.'})
+ expect(taskGaps(corrected).filter(x=>x.startsWith('Criterion'))).toEqual([])
+ expect(corrected.checkHistory).toHaveLength(2)
+})
+
+it('refreshes every unchanged command assertion despite activity labels, while retaining execution identity and failed results',()=>{
+ const ws=workspace()
+ let state=updateTask(planned(),{criteria:[{id:'other',title:'Second output requirement'}]})
+ const args={command:'test',working_directory:'.',timeout_ms:120000}
+ state=addTaskObservation(state,'execute_command','Exit code: 0\nPASS_A PASS_B',true,{...args,description:'Initial run'})
+ state=verifyTask(state,[{criterion_id:'valid',kind:'tool_succeeded',observation_id:state.observations.at(-1)!.id,text:'PASS_A'}],ws)
+ state=addTaskObservation(state,'execute_command','Exit code: 0\nPASS_A PASS_B',true,{...args,description:'Confirm second criterion'})
+ state=verifyTask(state,[{criterion_id:'other',kind:'tool_succeeded',observation_id:state.observations.at(-1)!.id,text:'PASS_B'}],ws)
+ state=recheckTask(state,ws)
+ expect(state.checks).toHaveLength(2)
+ expect(state.checks.every(c=>c.passed)).toBe(true)
+ expect(new Set(state.checks.map(c=>c.check.observation_id)).size).toBe(1)
+ const changed=addTaskObservation(state,'execute_command','Exit code: 0\nPASS_A PASS_B',true,{...args,working_directory:'different',description:'Different directory'})
+ expect(recheckTask(changed,ws).checks.every(c=>!c.passed)).toBe(true)
+ const failed=addTaskObservation(state,'execute_command','Exit code: 1\nPASS_A PASS_B',false,{...args,description:'Failed rerun'})
+ expect(recheckTask(failed,ws).checks.every(c=>!c.passed)).toBe(true)
+})
+
 it('keeps bounded head and tail evidence without allowing a fabricated quote across the omitted middle', () => {
   const ws=workspace(),content='HEAD_OK\n'+'a'.repeat(9000)+'MIDDLE'+'b'.repeat(9000)+'\nFINAL_METRIC=42'
   const state=addTaskObservation(planned(),'execute_command',content,true,{command:'long-test'})

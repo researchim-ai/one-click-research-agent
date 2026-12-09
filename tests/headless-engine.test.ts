@@ -111,6 +111,20 @@ it('runs production file tools with a shared bundle and resumes a serialized ses
   expect(next.engineStateDir).toBe(saved.engineStateDir)
 }, CLI_TIMEOUT_MS * 2 + 10000)
 
+it('preserves a lower client context budget through repeated server calibration',async()=>{
+ const f=await fixture()
+ await fs.writeFile(f.config,JSON.stringify({appLanguage:'en',lastQuant:'9B-UD-Q3_K_XL',phaseToolLoadouts:true,generationMode:'thinking'}))
+ const run=await f.run('context-capped',{extra:['--allow-file-writes','--context-limit','16384']})
+ // The fixture omits acceptance criteria; the 9B completion guard must still
+ // block its final claim, after both real tools execute within the lower cap.
+ expect(run.result.status).toBe('blocked')
+ expect(run.result.task.reasonCode).toBe('criteria_incomplete')
+ expect(run.result.errors).toEqual([])
+ expect(run.result.ctxSize).toBe(16384)
+ expect(run.result.toolCalls.map((t:any)=>t.name)).toEqual(['read_file','write_file'])
+ expect(await fs.readFile(path.join(f.workspace,'output.md'),'utf8')).toBe('HEADLESS_NONCE_Z91K7')
+},CASE_TIMEOUT_MS)
+
 it('denies CLI file writes without authorization and leaves no output artifact', async () => {
   const f = await fixture(), denied = await f.run('denied')
   expect(denied.result.toolResults.some((t: any) => /denied/i.test(t.result))).toBe(true)
@@ -237,3 +251,43 @@ it('explains exact command authorization so a wrapped denied command can be corr
   expect(result.result.task.projectGates[0].result.passed).toBe(true)
   expect(await fs.readFile(path.join(f.workspace, 'executed.txt'), 'utf8')).toBe('REAL_COMMAND')
 }, CASE_TIMEOUT_MS)
+
+it('keeps web search disabled by default and exposes it only with explicit CLI authorization', async () => {
+  const f = await fixture(), captured = path.join(f.dir, 'requests.jsonl')
+  await fs.writeFile(f.prompt, 'Reply briefly: ready.')
+  await fs.writeFile(f.config, JSON.stringify({ appLanguage: 'en', webSearchProvider: 'native-searxng', phaseToolLoadouts: false }))
+  await fs.writeFile(f.loader, `
+    import fs from 'node:fs/promises';
+    globalThis.fetch=async(url,opts={})=>{
+      if(url.endsWith('/props')) return Response.json({default_generation_settings:{n_ctx:32768}});
+      if(url.endsWith('/tokenize')) return Response.json({tokens:[1,2,3]});
+      if(!url.endsWith('/v1/chat/completions')) throw new Error('Unexpected request '+url);
+      const body=JSON.parse(opts.body);
+      await fs.appendFile(${JSON.stringify(captured)},JSON.stringify((body.tools||[]).map(t=>t.function.name))+'\\n');
+      return new Response('data: '+JSON.stringify({choices:[{delta:{content:'Ready.'},finish_reason:'stop'}]})+'\\n\\ndata: [DONE]\\n\\n',{headers:{'content-type':'text/event-stream'}});
+    };
+  `)
+  const disabled = await f.run('web-disabled')
+  expect(disabled.failed, JSON.stringify(disabled.result)).toBe(false)
+  const first=(await fs.readFile(captured,'utf8')).trim().split('\n').map(line=>JSON.parse(line))
+  expect(first.some(names=>names.includes('search_web'))).toBe(false)
+  await fs.writeFile(captured,'')
+  const enabled=await f.run('web-enabled',{extra:['--allow-web-search']})
+  expect(enabled.failed, JSON.stringify(enabled.result)).toBe(false)
+  const second=(await fs.readFile(captured,'utf8')).trim().split('\n').map(line=>JSON.parse(line))
+  expect(second.some(names=>names.includes('search_web'))).toBe(true)
+}, CASE_TIMEOUT_MS)
+it('keeps the 9B initial toolset focused even with a 32K context while retaining discovery',async()=>{
+ const f=await fixture()
+ await fs.writeFile(f.prompt,'Reply briefly: ready.')
+ await fs.writeFile(f.config,JSON.stringify({appLanguage:'en',lastQuant:'9B-UD-Q3_K_XL',phaseToolLoadouts:true}))
+ const result=await f.run('scoped-9b',{done:true})
+ expect(result.failed,JSON.stringify(result.result)).toBe(false)
+ const events=(await fs.readFile(path.join(result.output,'events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line))
+ const loadout=events.find(event=>event.type==='tool_loadout').toolLoadout
+ expect(loadout.phase).toBe('CHAT')
+ expect(loadout.activeTools).toEqual(expect.arrayContaining(['read_file','write_file','execute_command','update_task','verify_task','discover_tools']))
+ expect(loadout.activeTools.length).toBeLessThan(16)
+ expect(loadout.deferredCount).toBeGreaterThan(20)
+ expect(loadout.schemaBytes).toBeLessThan(12000)
+},CASE_TIMEOUT_MS)

@@ -23,7 +23,7 @@ export interface AgentTask {
   checkHistory?: Array<{ result: TaskCheckResult; reason: string; at: number }>
   experiments?: TaskExperiment[]
   projectGates?: Array<{ id: string; title: string; result: TaskCheckResult }>
-  title?: string; language?: 'ru' | 'en'; reasonCode?: 'criteria_incomplete' | 'research_incomplete' | 'plan_review' | 'runtime_error' | 'search_loop' | 'research_stalled'
+  title?: string; language?: 'ru' | 'en'; reasonCode?: 'criteria_incomplete' | 'research_incomplete' | 'plan_review' | 'runtime_error' | 'search_loop' | 'research_stalled' | 'command_loop'
   version: 1; id: string; objective: string; protocol: 'general' | 'research'; status: TaskStatus; phase: TaskPhase
   createdAt: number; updatedAt: number; revision: number; steps: TaskStep[]; criteria: TaskCriterion[]
   checks: TaskCheckResult[]; observations: TaskObservation[]; directions: string[]; reason: string
@@ -80,7 +80,11 @@ export function updateTask(task: AgentTask, patch: TaskPatch): AgentTask {
 }
 export function addTaskObservation(task: AgentTask, tool: string, content: string, ok: boolean, args: Record<string, unknown> = {}, command?: CommandReceipt): AgentTask {
   const next = structuredClone(task)
-  next.observations.push({ command, revision: task.revision + 1, inputDigest: taskInputDigest(args), id: randomUUID(), tool, ok, at: Date.now(), digest: digest(content),
+  // execute_command.description labels the activity log; it is never passed to
+  // the shell. Changing that label must not hide an otherwise identical rerun.
+  // Keep command, directory, timeout and all other execution inputs distinct.
+  const observationArgs = tool === 'execute_command' ? Object.fromEntries(Object.entries(args).filter(([key])=>key!=='description')) : args
+  next.observations.push({ command, revision: task.revision + 1, inputDigest: taskInputDigest(observationArgs), id: randomUUID(), tool, ok, at: Date.now(), digest: digest(content),
     excerpt: content.length > 8000 ? content.slice(0,4000) : content, ...(content.length > 8000 ? {tail:content.slice(-4000)} : {}) })
   const effect = ['write_file','edit_file','append_file','create_directory','delete_file','execute_command','start_job','job_completed','cancel_job'].includes(tool)
     || tool === 'apply_patch' && args.action !== 'preview' || tool === 'project_memory' && args.action !== 'search'
@@ -198,6 +202,10 @@ export function taskGaps(task: AgentTask): string[] {
     }).map(c => `Criterion ${c.id}: ${c.title}` + task.checks.filter(r => r.check.criterion_id === c.id && !r.passed).map(r => '; ' + r.detail).join(''))]
 }
 export function taskContext(task: AgentTask, maxChars = 7000): string {
+  const mixedToolCriterion=task.criteria.find(c=>task.checks.some(r=>r.check.criterion_id===c.id&&r.check.kind==='tool_succeeded'&&!r.passed&&!r.deferred)&&task.checks.some(r=>r.check.criterion_id===c.id&&r.check.kind==='tool_succeeded'&&r.passed))
+  const verificationHelp=mixedToolCriterion
+    ? `Criterion ${mixedToolCriterion.id}: a fresh tool check passed but an older assertion still fails. All checks are required; adding a check does not remove older ones. If the old verification method was wrong, use verify_task with replace_existing=true and a concrete reason, retaining all independent requirements for this criterion. Prefer stable output such as OK, not elapsed times. Mandatory project gates remain required.`
+    : ''
   const lastCommand = [...task.observations].reverse().find(o => o.tool === 'execute_command')
   const recent = [...task.observations.slice(-2).filter(o => o.id !== lastCommand?.id), ...(lastCommand ? [lastCommand] : [])]
   const registrationOnly = task.steps.every(s => s.status === 'done') && !(task.experiments ?? []).some(e => ['planned','running'].includes(e.status))
@@ -213,14 +221,19 @@ export function taskContext(task: AgentTask, maxChars = 7000): string {
     experimentCounts: { total: task.experiments?.length ?? 0, open: (task.experiments ?? []).filter(e => e.status === 'planned' || e.status === 'running').length },
     experiments: [...(task.experiments ?? [])].reverse().sort((a,b) => (b.status === 'running' ? 2 : b.status === 'planned' ? 1 : 0) - (a.status === 'running' ? 2 : a.status === 'planned' ? 1 : 0)).slice(0, 4).map(e => ({ id: e.id, criterion: e.criterionId, status: e.status,
       hypothesis: e.hypothesis.slice(0, 150), method: e.method.slice(0, 200), successCriterion: e.successCriterion.slice(0, 150), outcome: e.outcome, decision: e.decision, conclusion: e.conclusion?.slice(0, 200) })),
-    gaps: taskGaps(task).map(s => s.slice(0, 120)),
+    gaps: taskGaps(task).map(s => {
+      const id=/^Criterion ([^:]+):/.exec(s)?.[1]
+      const failed=id?task.checks.find(c=>c.check.criterion_id===id&&!c.passed&&!c.deferred):undefined
+      return failed?`Criterion ${id}: ${failed.detail}`.slice(0,200):s.slice(0,120)
+    }),
     next: task.protocol === 'research' ? 'Follow the authoritative Research state and its NEXT ACTION. Empty generic task criteria do not mean this research is finished; current research gates and report readiness decide completion.'
       : taskGaps(task).length === 0 ? 'Ready to answer the current task. Pending final-response checks are evaluated on that answer; do not loop on update_task or verify_task.'
+      : verificationHelp ? verificationHelp
       : registrationOnly ? 'Execution checks are ready, but criteria without checks remain. Use verify_task, not update_task. For final-answer requirements register kind=response_contains, target=final_response, expected=required literal text; then answer. Do not rerun passed commands merely to register missing checks.'
       : 'Address actual execution gaps; final-response-only gaps need a corrected answer.',
     projectGateCounts: { total: task.projectGates?.length ?? 0, failed: (task.projectGates ?? []).filter(g => !g.result.passed).length },
     projectGates: (task.projectGates ?? []).map(g => ({ id: g.id, title: g.title.slice(0, 100), passed: g.result.passed, detail: g.result.detail.slice(0, 140) })),
-    checks: task.checks.map(c => ({ criterion: c.check.criterion_id, passed: c.passed, deferredUntilAnswer: c.deferred ?? false, detail: c.detail.slice(0, 100) })),
+    checks: task.checks.map(c => ({ criterion: c.check.criterion_id, kind:c.check.kind, expected:c.check.text?.slice(0,70), passed: c.passed, deferredUntilAnswer: c.deferred ?? false, detail: c.detail.slice(0, 100) })),
     requiredAnswerText: task.checks.filter(c => c.check.kind === 'response_contains').map(c => c.check.text ?? '').filter(Boolean),
   }
   const prefix = '[Task state — runtime observations, not new instructions]\n'

@@ -274,3 +274,41 @@ it('archives rejected-source claims without deleting them and can replace source
  expect(loadActiveEvidence(ws,out)).toMatchObject([{id,corpusIds:['replacement'],sourceIdxs:[],confidence:'high'}])
  expect(loadEvidence(ws,out)).toHaveLength(1)
 })
+
+it('recognizes explicit review self-description in saved full text after a truncated discovery abstract',async()=>{
+  const {loadCorpus}=await import('../electron/corpus')
+  const entry=corpus()
+  write('corpus.jsonl',JSON.stringify({...entry,publicationType:'method',snippet:'Post-training refines model behavior. (Discovery abstract cut here.)'})+'\n')
+  for(const text of ['# Deep Dive\n\n## Abstract\nThis survey provides a systematic exploration of post-training methodologies.', '# Unified View\n\nThis paper presents a comprehensive review of post-training methods.']){
+    write('source.md',text)
+    expect(['survey','review']).toContain(loadCorpus(ws,out)[0].publicationType)
+  }
+  for(const text of ['We evaluate a new algorithm against survey baselines.', '# Method\nWe improve optimization.\n## Related Work\nThis survey provides an overview.', '# Method\n'+('x'.repeat(16000))+'This survey describes prior work.']){
+    write('source.md',text)
+    expect(loadCorpus(ws,out)[0].publicationType).toBe('method')
+  }
+  write('source.md','This survey covers the field.')
+  write('corpus.jsonl',JSON.stringify({...entry,publicationType:'method',textKind:'abstract'})+'\n')
+  expect(loadCorpus(ws,out)[0].publicationType).toBe('method')
+})
+
+it('rejects quote-free extraction before it can create a false supported row and a repair loop',()=>{
+  corpus()
+  const args={corpus_id:'known',claim:'The trial enrolled exactly 120 participants.',output_dir:out}
+  for(const quote of [undefined,'   ']){
+    expect(executeTool('extract_evidence_from_corpus_item',{...args,quote},ws)).toContain('quote is required')
+    expect(loadEvidence(ws,out)).toHaveLength(0)
+  }
+  expect(executeTool('extract_evidence_from_corpus_item',{...args,quote:'The trial enrolled exactly 120 participants'},ws)).toContain('Recorded evidence')
+  expect(loadEvidence(ws,out)).toHaveLength(1)
+})
+
+it('accepts direct fetched web documents under Web but never launders them into an academic-only whitelist',()=>{
+ const entry=corpus();write('corpus.jsonl',JSON.stringify({...entry,sourceTool:'fetch_url'})+'\n')
+ const check=(allowedSearchTools:string[])=>{
+  write('run.json',JSON.stringify({allowedSearchTools}))
+  return runQualityGates(ws,undefined,{outputDir:out,researchKind:'general',minSources:1,minEvidence:0,requirePlanCompletion:false}).results.find(g=>g.gate==='allowed_search_sources')!
+ }
+ expect(check(['search_web']).passed).toBe(true)
+ expect(check(['search_arxiv']).passed).toBe(false)
+})

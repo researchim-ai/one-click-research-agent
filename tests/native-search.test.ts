@@ -5,14 +5,21 @@ import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import JSZip from 'jszip'
-import { uvTarget,privatePythonEnv,verifiedDownload,withRuntimeLock,runRuntimeProgram,extractWindowsUv } from '../electron/managed-python'
+import { uvTarget,privatePythonEnv,verifiedDownload,withRuntimeLock,runRuntimeProgram,extractWindowsUv,setRuntimeDownloadFetch } from '../electron/managed-python'
 import { NativeSearchService,nativeSearchPaths } from '../electron/native-search'
 import { shouldEnableWebSearchTool,loadWebSearchConfig } from '../electron/searxng'
 import { load,withRunConfig } from '../electron/config'
-import { portableValkeySource,NATIVE_SEARCH_COMPAT_VERSION } from '../electron/native-search-compat'
+import { portableValkeySource,NATIVE_SEARCH_COMPAT_VERSION,frozenSearxngVersion } from '../electron/native-search-compat'
 const directory=()=>fs.mkdtempSync(path.join(os.tmpdir(),'native-search-test-'))
 const env=()=>({...privatePythonEnv(os.tmpdir()),...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})})
-afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
+it('freezes pinned archive provenance without invoking a system Git installation',()=>{
+ const commit='8db8dcca1d56edcc537a5094384b6d32fa264ae4',source=frozenSearxngVersion(commit)
+ expect(source).toContain('VERSION_TAG = "0+oca.8db8dcca1d56"')
+ expect(source).toContain(`GIT_BRANCH = "${commit}"`)
+ expect(source).not.toContain('subprocess')
+ expect(()=>frozenSearxngVersion('invalid')).toThrow('Invalid')
+})
+afterEach(()=>{setRuntimeDownloadFetch();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
 it('guards the pinned POSIX-only Valkey diagnostics and invalidates older installed environments',()=>{
  const source=`import os
 import pwd
@@ -72,6 +79,33 @@ it('verifies download hashes, reuses the cached archive without fetching and rem
   await expect(verifiedDownload('https://example.invalid/archive',path.join(root,'wrong'),'0'.repeat(64))).rejects.toThrow('SHA256 mismatch')
   expect(fs.readdirSync(root)).toEqual(['archive'])
  }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+it('uses the injected desktop transport and retains URL, network causes and failed stream cleanup',async()=>{
+ const root=directory(),file=path.join(root,'archive'),body=Buffer.from('DESKTOP_DOWNLOAD'),sha=createHash('sha256').update(body).digest('hex')
+ const nodeFetch=vi.fn(()=>{throw new Error('Node transport must not run')});vi.stubGlobal('fetch',nodeFetch)
+ const desktopFetch=vi.fn(async()=>new Response(body));setRuntimeDownloadFetch(desktopFetch)
+ try{
+  await verifiedDownload('https://example.invalid/desktop',file,sha)
+  expect(fs.readFileSync(file)).toEqual(body);expect(desktopFetch).toHaveBeenCalledTimes(1);expect(nodeFetch).not.toHaveBeenCalled()
+  fs.unlinkSync(file)
+  setRuntimeDownloadFetch(async()=>{throw new TypeError('fetch failed',{cause:Object.assign(new Error('DNS unavailable'),{code:'ENOTFOUND'})})})
+  await expect(verifiedDownload('https://example.invalid/runtime',file,sha)).rejects.toThrow(/example.invalid\/runtime.*ENOTFOUND.*DNS unavailable/)
+  expect(fs.readdirSync(root)).toEqual([])
+  setRuntimeDownloadFetch(async()=>new Response(new ReadableStream({start(controller){controller.enqueue(body);controller.error(new Error('STREAM_RESET'))}})))
+  await expect(verifiedDownload('https://example.invalid/runtime',file,sha)).rejects.toThrow('STREAM_RESET')
+  expect(fs.readdirSync(root)).toEqual([])
+  expect(privatePythonEnv(root).UV_SYSTEM_CERTS).toBe('true')
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+it('preserves the failing preparation phase and diagnostics path instead of a bare fetch failure',async()=>{
+ const root=directory(),service=new NativeSearchService(root,async(_root,_signal,progress)=>{
+  progress?.('installing-python');throw new Error('Download https://example.invalid/uv.zip: ENOTFOUND')
+ })
+ try{
+  await expect(service.ensure()).rejects.toThrow(/\[installing-python\].*ENOTFOUND.*Diagnostics:/)
+  const receipt=JSON.parse(fs.readFileSync(nativeSearchPaths(root).receipt,'utf8'))
+  expect(receipt.phase).toBe('error');expect(receipt.error).toContain('[installing-python]');expect(receipt.error).toContain(nativeSearchPaths(root).receipt)
+ }finally{await service.stop();fs.rmSync(root,{recursive:true,force:true})}
 })
 it('serializes installers, cancels waiters without stealing a live lock and recovers only an exited owner',async()=>{
  const root=directory();let release!:()=>void

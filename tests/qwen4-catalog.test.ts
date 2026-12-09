@@ -3,9 +3,10 @@ import { MODEL_FAMILIES, MODEL_VARIANTS, FAMILY_QWEN4_35B, getArch } from '../el
 import { resolveModelFiles } from '../electron/model-files'
 
 const name=(part:number)=>`UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-${String(part).padStart(5,'0')}-of-00002.gguf`
-it('exposes exactly the requested three families with complete Qwen4 weight sizes',()=>{
-  expect(MODEL_FAMILIES.map(f=>f.id).sort()).toEqual(['qwen3.5-9b','qwen3.8-27b','qwen4-35b-a3b'])
+it('exposes exactly the two supported families with complete Qwen4 weight sizes',()=>{
+  expect(MODEL_FAMILIES.map(f=>f.id).sort()).toEqual(['qwen3.8-27b','qwen4-35b-a3b'])
   expect(MODEL_VARIANTS.some(v=>v.quant.startsWith('36-')||v.family==='qwen3.5-35b')).toBe(false)
+  expect(MODEL_VARIANTS.some(v=>v.quant.startsWith('9B-')||v.family==='qwen3.5-9b')).toBe(false)
   const q=MODEL_VARIANTS.find(v=>v.quant==='4-UD-Q3_K_XL')!
   expect(q.repoId).toBe('unsloth/Qwen4-35B-A3B-GGUF')
   expect(q.sizeMb).toBe(Math.ceil((19360743520+11520258240)/1048576))

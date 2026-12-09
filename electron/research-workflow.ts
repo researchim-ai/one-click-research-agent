@@ -221,21 +221,21 @@ export function registerResearchSearch(
 
 const ALLOWED_ACTIONS: Record<ResearchWorkflowState, string[]> = {
   INIT: ['plan_research'],
-  PLANNED: ['search_arxiv', 'search_openalex', 'search_huggingface_papers', 'search_web', 'build_corpus', 'screen_corpus', 'assign_corpus_to_plan'],
+  PLANNED: ['search_arxiv', 'search_openalex', 'search_huggingface_papers', 'search_web', 'fetch_url', 'build_corpus', 'screen_corpus', 'assign_corpus_to_plan'],
   // screen_corpus FIRST: right after build_corpus the corpus may hold unscreened raw
   // items; screening (not reading raw noise) is the correct next step.
   // Search remains available here because screening can legitimately collapse the selected
   // set to zero. Persistent search-signature dedup prevents re-running exhausted batches,
   // while fresh targeted queries are the only valid recovery in that case.
-  CORPUS_READY: ['screen_corpus', 'search_arxiv', 'search_openalex', 'search_huggingface_papers', 'search_web', 'build_corpus', 'read_full_text_batch', 'read_corpus_item', 'full_text_status', 'queue_full_text', 'assign_corpus_to_plan'],
+  CORPUS_READY: ['screen_corpus', 'search_arxiv', 'search_openalex', 'search_huggingface_papers', 'search_web', 'fetch_url', 'build_corpus', 'read_full_text_batch', 'read_corpus_item', 'full_text_status', 'queue_full_text', 'assign_corpus_to_plan'],
   // READING must allow evidence extraction: otherwise the run cannot bootstrap from
   // READING to EVIDENCE (EVIDENCE is only inferred once evidence exists, but the tools
   // that create evidence were not listed here — a deadlock that made the model deliberate
   // in circles after finishing its reads).
-  READING: ['read_full_text_batch', 'read_corpus_item', 'full_text_status', 'assign_corpus_to_plan', 'extract_evidence_batch', 'extract_evidence_from_corpus_item', 'record_evidence', 'run_quality_gates'],
+  READING: ['fetch_url', 'read_full_text_batch', 'read_corpus_item', 'full_text_status', 'assign_corpus_to_plan', 'extract_evidence_batch', 'extract_evidence_from_corpus_item', 'record_evidence', 'run_quality_gates'],
   EVIDENCE: ['record_evidence', 'extract_evidence_from_corpus_item', 'repair_evidence_quotes', 'verify_claims', 'audit_research_run', 'run_quality_gates'],
   GATES_PENDING: ['run_quality_gates', 'audit_research_run'],
-  GATES_FAILED: ['search_openalex', 'search_arxiv', 'repair_evidence_quotes', 'read_full_text_batch', 'read_corpus_item', 'screen_corpus', 'build_corpus', 'assign_corpus_to_plan', 'record_evidence', 'verify_claims', 'update_plan_status', 'run_quality_gates'],
+  GATES_FAILED: ['fetch_url', 'search_openalex', 'search_arxiv', 'repair_evidence_quotes', 'read_full_text_batch', 'read_corpus_item', 'screen_corpus', 'build_corpus', 'assign_corpus_to_plan', 'record_evidence', 'verify_claims', 'update_plan_status', 'run_quality_gates'],
   GATES_PASSED: ['generate_evidence_report'],
   REPORT_READY: ['generate_evidence_report', 'export_report', 'scout_ideas', 'prioritize_ideas', 'save_idea'],
   BLOCKED: ['gate_report', 'list_evidence', 'list_selected_corpus', 'full_text_status', 'verify_claims'],
@@ -265,7 +265,7 @@ export function repairToolsForGate(gate: string): string[] {
       // keep the full search/gather toolset available so that once screening is exhausted the
       // agent can go find MORE with different queries and a shifted date window. The
       // context-aware blocker message decides which of these to lead with.
-      return ['read_corpus_item', 'screen_corpus', 'build_corpus', 'search_openalex', 'search_arxiv', 'search_web', 'read_full_text_batch', 'run_quality_gates']
+      return ['fetch_url', 'read_corpus_item', 'screen_corpus', 'build_corpus', 'search_openalex', 'search_arxiv', 'search_web', 'read_full_text_batch', 'run_quality_gates']
     case 'topical_precision':
       // The blocker lists the exact off-topic IDs. Reject them (sticky) or re-screen to
       // demote them — both now permanently clear the gate.

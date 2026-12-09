@@ -1,7 +1,7 @@
 import { CAPABILITY_TOOLS, CAPABILITY_NAMES, executeCapability } from './agent-capabilities'
 import { researchCheckLabel } from '../research-check-labels'
 import { runShellCommand, formatCommandResult, CommandCleanupError } from './command-runner'
-import { findFileNames } from './file-search'
+import { findFileNames, findFileContentsFallback } from './file-search'
 import { projectToolError } from './project-tool-policy'
 import { durableToolSync, durableToolAsync } from './durable-run'
 import { execFileSync } from 'child_process'
@@ -12,6 +12,8 @@ import { createHash } from 'node:crypto'
 import { getLlmBase, normalizeLlmBase } from './llm-endpoint'
 import type { AppConfig, CustomTool } from './config'
 import { getWebSearchStatus, prepareWebSearchAsync, loadWebSearchConfig, resolveWebSearchBaseUrl, shouldEnableWebSearchTool } from './searxng'
+import { normalizeSearxngResults } from './web-search-results'
+import { localHttpGetSnippet } from './service-http'
 import { saveFinding, recallFindings } from './memory'
 import { getSourceTracker, extractSourcesFromToolResult } from './sources'
 import * as searchCache from './search-cache'
@@ -665,8 +667,8 @@ export const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'extract_evidence_from_corpus_item',
-      description: 'Create corpus-linked evidence rows from a read corpus item using a provided claim/quote. Use after reading full text.',
-      parameters: { type: 'object', properties: { corpus_id: { type: 'string' }, claim: { type: 'string' }, quote: { type: 'string' }, plan_item_id: { type: 'string' }, evidence_type: { type: 'string', enum: ['primary_result', 'survey_statement', 'benchmark', 'safety_claim', 'background'] }, confidence: { type: 'string', enum: ['high', 'medium', 'low', 'speculative'] }, output_dir: { type: 'string' }, session_id: { type: 'string' } }, required: ['corpus_id', 'claim'] },
+      description: 'Create corpus-linked evidence after reading a source. Provide a real verbatim quote from its saved text; a claim without a quote is rejected before recording.',
+      parameters: { type: 'object', properties: { corpus_id: { type: 'string' }, claim: { type: 'string' }, quote: { type: 'string' }, plan_item_id: { type: 'string' }, evidence_type: { type: 'string', enum: ['primary_result', 'survey_statement', 'benchmark', 'safety_claim', 'background'] }, confidence: { type: 'string', enum: ['high', 'medium', 'low', 'speculative'] }, output_dir: { type: 'string' }, session_id: { type: 'string' } }, required: ['corpus_id', 'claim', 'quote'] },
     },
   },
   {
@@ -1712,6 +1714,7 @@ function extractEvidenceFromCorpusItemTool(workspace: string, args: Record<strin
   if (!corpusId) return 'Error: corpus_id is required.'
   const item = loadCorpus(workspace, args.output_dir).find((e) => e.id === corpusId)
   if (!item) return `Error: corpus item not found: ${corpusId}`
+  if (typeof args.quote !== 'string' || !args.quote.trim()) return `Error: quote is required. Read ${item.localPath || item.url} and copy an actual supporting passage; no evidence was recorded. Do not invent a quotation or repeat this call without one.`
   return recordEvidence(workspace, args.claim, args.sources, {
     quote: args.quote,
     confidence: args.confidence || 'medium',
@@ -2968,7 +2971,8 @@ function fetchRetrySnippet(): string {
  * which otherwise have no timeout and no retry. opts: { retries, baseDelayMs, timeoutMs }.
  */
 function httpGetSnippet(): string {
-  return `async function __httpGet(url, init, opts) {
+  return `${localHttpGetSnippet()}
+async function __httpGet(url, init, opts) {
   const o = opts || {}
   const retries = o.retries == null ? 3 : o.retries
   const baseDelayMs = o.baseDelayMs == null ? 1500 : o.baseDelayMs
@@ -2978,7 +2982,7 @@ function httpGetSnippet(): string {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), timeoutMs)
     try {
-      const res = await fetch(url, Object.assign({}, init || {}, { signal: ctrl.signal }))
+      const res = await __serviceGet(url, Object.assign({}, init || {}, { signal: ctrl.signal }))
       if ((res.status >= 500 || res.status === 429) && attempt < retries) {
         await new Promise((r) => setTimeout(r, baseDelayMs * Math.pow(2, attempt)))
         continue
@@ -3593,7 +3597,7 @@ const queryString = process.argv[2]
   const unresponsive: string[] = Array.isArray(payload?.unresponsive_engines)
     ? payload.unresponsive_engines.map((u: any) => (Array.isArray(u) ? String(u[0]) : String(u))).filter(Boolean)
     : []
-  const results = Array.isArray(payload?.results) ? payload.results.slice(0, limit) : []
+  const results = normalizeSearxngResults(payload?.results,limit)
   if (results.length === 0) {
     // Distinguish "genuinely nothing" from "engines were throttled/unreachable" so the
     // model retries or switches tools instead of concluding the topic has no sources.
@@ -4130,6 +4134,7 @@ function findFiles(pattern: string, type: string, searchPath: string | undefined
       return `Found ${matchCount} matches for '${pattern}':\n${result}`
     } catch (error: any) {
       if (error.status === 1) return `No matches for '${pattern}'`
+      if (error.code === 'ENOENT') return findFileContentsFallback(p, pattern)
       return `Error: content search failed: ${error.code === 'ENOENT' ? 'ripgrep (rg) is not installed or is not on PATH' : String(error.stderr || error.message).slice(0, 1000)}`
     }
   }

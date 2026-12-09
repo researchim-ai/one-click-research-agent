@@ -8,17 +8,18 @@ export class ResearchStagnationGuard {
   private unchanged = 0
   private inspections = new Set<string>()
   constructor(private readonly limit=6) {}
-  noteInspection(workspace: string, outputDir: string, result: string): void {
+  noteInspection(workspace: string, outputDir: string, result: string): boolean {
     const file = result.match(/^\[([^\]\n]+)\]/)?.[1]
-    if (!file) return
+    if (!file) return false
     const resolved = path.resolve(workspace,file)
     const fulltext = path.join(resolveResearchDir(workspace,outputDir),'fulltext')
-    if (!resolved.startsWith(fulltext+path.sep)) return
+    if (!resolved.startsWith(fulltext+path.sep)) return false
     const body = result.split('\n').filter(line => /^\s*\d+\|.*\S/.test(line)).map(line => line.replace(/^\s*\d+\|/,'')).join('\n')
-    if (!body.trim()) return
+    if (!body.trim()) return false
     // The observation ID/header changes on every call; only new source content
     // counts. Re-reading the same range cannot keep a broken run alive forever.
     if(this.inspections.size<512)this.inspections.add(resolved+'\0'+createHash('sha256').update(body).digest('hex'))
+    return true
   }
   observe(workspace: string, outputDir: string, blockers: string, discovery = ''): boolean {
     if (!blockers) { this.last=''; this.unchanged=0; return false }

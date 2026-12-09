@@ -1,3 +1,4 @@
+import { AUTOMATIC_CONTEXT_TARGET } from '../model-selection'
 import { execSync, execFileSync } from 'child_process'
 import os from 'os'
 import fs from 'fs'
@@ -251,23 +252,13 @@ export function getArch(family?: string): ModelArchInfo {
 // Model variant catalog
 // ---------------------------------------------------------------------------
 
-const REPO_9B   = 'unsloth/Qwen3.5-9B-GGUF'
 const REPO_27B  = 'unsloth/Qwen3.8-27B-GGUF'
 const REPO_4_35B = 'unsloth/Qwen4-35B-A3B-GGUF'
 
-export const FAMILY_QWEN35_9B  = 'qwen3.5-9b'
 export const FAMILY_QWEN38_27B = 'qwen3.8-27b'
 export const FAMILY_QWEN4_35B = 'qwen4-35b-a3b'
 
 export const MODEL_FAMILIES: ModelFamily[] = [
-  {
-    id: FAMILY_QWEN35_9B,
-    label: 'Qwen3.5-9B',
-    description: 'Dense 9B — быстрый, помещается в 16 GB VRAM',
-    repoId: REPO_9B,
-    defaultQuant: '9B-UD-Q3_K_XL',
-    filenameTag: '9b',
-  },
   {
     id: FAMILY_QWEN4_35B,
     label: 'Qwen4-35B-A3B',
@@ -298,17 +289,6 @@ export function getModelFamilyForVariant(variant: ModelVariant): ModelFamily | n
 }
 
 export const MODEL_VARIANTS: ModelVariant[] = [
-  // --- Qwen3.5-9B (dense, fast, fits on 16 GB) ---
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-IQ2_XXS',  bits: 2, label: '9B  IQ2_XXS — минимальный', sizeMb: 3266,  quality: 1,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-IQ2_M',    bits: 2, label: '9B  IQ2_M',                 sizeMb: 3738,  quality: 2,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-IQ3_XXS',  bits: 3, label: '9B  IQ3_XXS',              sizeMb: 4116,  quality: 3,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q2_K_XL',  bits: 2, label: '9B  Q2_K_XL',              sizeMb: 4219,  quality: 3,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q3_K_XL',  bits: 3, label: '9B  Q3_K_XL',  sizeMb: 5171,  quality: 5,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q4_K_XL',  bits: 4, label: '9B  Q4_K_XL',              sizeMb: 6113,  quality: 7,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q5_K_XL',  bits: 5, label: '9B  Q5_K_XL',              sizeMb: 6902,  quality: 8,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q6_K_XL',  bits: 6, label: '9B  Q6_K_XL — высокое',    sizeMb: 8971,  quality: 9,  repoId: REPO_9B },
-  { family: FAMILY_QWEN35_9B, quant: '9B-UD-Q8_K_XL',  bits: 8, label: '9B  Q8_K_XL — максимум',   sizeMb: 11500, quality: 10, repoId: REPO_9B },
-
   // Qwen4: exact aggregate shard sizes, HF revision 85a51187d937d87d799be9a10fa30732ee31432c.
   { family: FAMILY_QWEN4_35B, quant: '4-Q8_0', bits: 8, label: '35B A3B Q8_0', sizeMb: 57215, quality: 18, repoId: REPO_4_35B },
   { family: FAMILY_QWEN4_35B, quant: '4-UD-IQ1_M', bits: 1, label: '35B A3B IQ1_M', sizeMb: 21311, quality: 11, repoId: REPO_4_35B },
@@ -396,21 +376,10 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
 
     if (fits) {
       fullGpuMaxCtx = selectFullGpuPreset(gpuBudgetMb, gpuMb, arch, kvType, SAFE_CALC_OPTIONS)?.ctxSize ?? 0
-      let preset = selectPresetForSize(budget.ramMb, gpuBudgetMb, isLaptop, memMb, gpuMb, layerMb, SAFE_CALC_OPTIONS, arch)
-      if(budget.shared && preset.ctxSize<4096) preset=selectPresetForSize(Math.min(res.ramAvailableMb,res.ramTotalMb),0,isLaptop,memMb,gpuMb,layerMb,SAFE_CALC_OPTIONS,arch)
-      const selectablePreset = selectPresetForTargetCtx(
-        budget.ramMb,
-        gpuBudgetMb,
-        isLaptop,
-        memMb,
-        gpuMb,
-        layerMb,
-        arch.contextLength,
-        SELECTABLE_CALC_OPTIONS,
-        arch,
-      )
+      let preset = selectMaximumContextPreset(budget.ramMb, gpuBudgetMb, isLaptop, memMb, gpuMb, layerMb, SAFE_CALC_OPTIONS, arch)
+      if(budget.shared && preset.ctxSize<4096) preset=selectMaximumContextPreset(Math.min(res.ramAvailableMb,res.ramTotalMb),0,isLaptop,memMb,gpuMb,layerMb,SAFE_CALC_OPTIONS,arch)
       maxCtx = preset.ctxSize
-      selectableMaxCtx = Math.max(maxCtx, selectablePreset.ctxSize)
+      selectableMaxCtx = maxCtx
       fits = preset.ctxSize >= 4096
       if (fullGpuMaxCtx > 0 && maxCtx <= fullGpuMaxCtx) mode = 'full_gpu'
       else if (preset.nGpuLayers > 0) mode = 'hybrid'
@@ -419,19 +388,12 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
     return { ...v, fits, maxCtx, selectableMaxCtx, fullGpuMaxCtx, mode, recommended: false }
   })
 
-  // Prefer a usable 3+ bit model that stays on the accelerator. Catalogue
-  // quality tiers are preferences, not measured benchmark scores.
+  // Prefer a usable 3+ bit model with an accelerator-resident working set.
+  // Its maximum context may use RAM offload. Quality tiers are preferences,
+  // not measured benchmark scores.
   const usable = results.filter(v => v.fits && v.bits >= 3 && v.maxCtx >= 16384)
-  let choice: ModelVariantInfo | undefined = usable.filter(v => v.mode === 'full_gpu').sort((a,b) => b.quality-a.quality)[0]
-  const balanced9b=usable.find(v=>v.quant==='9B-UD-Q3_K_XL')
-  if(choice?.family===FAMILY_QWEN35_9B && balanced9b && choice.quality<balanced9b.quality){
-    const layers=computeOptimalArgs(res,balanced9b.quant).nGpuLayers
-    if(layers>=getArch(balanced9b.family).blockCount*.8)choice=balanced9b
-  }
-  // Avoid a CPU-spilled dense 27B just because a laptop has abundant host RAM.
-  if (!choice) choice = usable.find(v => v.quant === '9B-UD-Q3_K_XL')
-  if (!choice) choice = usable.filter(v => v.family === FAMILY_QWEN35_9B).sort((a,b) => b.quality-a.quality)[0]
-  if (!choice) choice = results.filter(v => v.fits && v.family === FAMILY_QWEN35_9B).sort((a,b) => b.quality-a.quality)[0]
+  let choice: ModelVariantInfo | undefined = usable.filter(v => v.fullGpuMaxCtx >= 16384).sort((a,b) => b.quality-a.quality)[0]
+  if (!choice) choice = usable.sort((a,b) => a.sizeMb-b.sizeMb)[0]
   if (!choice) choice = results.filter(v => v.fits).sort((a,b) => a.sizeMb-b.sizeMb)[0]
   const bestFittingIdx = choice ? results.indexOf(choice) : -1
   if (bestFittingIdx >= 0) results[bestFittingIdx].recommended = true
@@ -455,11 +417,6 @@ interface CalcOptions {
 const SAFE_CALC_OPTIONS: CalcOptions = {
   gpuReserveMb: 2000,
   kvSafetyFactor: 0.80,
-}
-
-const SELECTABLE_CALC_OPTIONS: CalcOptions = {
-  gpuReserveMb: 768,
-  kvSafetyFactor: 0.92,
 }
 
 const CTX_SNAP_TARGETS = [1048576, 524288, 262144, 131072, 65536, 32768, 24576, 16384, 12288, 8192, 6144, 4096]
@@ -616,7 +573,7 @@ function selectPresetForTargetCtx(
   modelVramMb: number,
   perLayerVramMb: number,
   targetCtx: number,
-  options: CalcOptions = SELECTABLE_CALC_OPTIONS,
+  options: CalcOptions = SAFE_CALC_OPTIONS,
   arch: ModelArchInfo = getArch(),
 ): Preset {
   const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
@@ -660,6 +617,24 @@ function selectPresetForTargetCtx(
   return fallback
 }
 
+/** Maximize context across GPU/RAM placements, retaining the most GPU layers
+ * that fit that context. Use the same reserves for both the UI and launch args.
+ * Trying descending context presets avoids falling back to the speed-first
+ * placement when the model's native context cannot fit this machine.
+ */
+function selectMaximumContextPreset(
+  ramMb: number, gpuMb: number, isLaptop: boolean,
+  modelRamMb: number, modelVramMb: number, layerMb: number,
+  options: CalcOptions, arch: ModelArchInfo, targetLimit = arch.contextLength,
+): Preset {
+  const limit = Math.min(targetLimit, arch.contextLength)
+  for (const target of CTX_SNAP_TARGETS.filter(ctx => ctx <= limit)) {
+    const preset = selectPresetForTargetCtx(ramMb,gpuMb,isLaptop,modelRamMb,modelVramMb,layerMb,target,options,arch)
+    if(preset.ctxSize >= target)return {...preset,ctxSize:Math.min(preset.ctxSize,limit)}
+  }
+  return {nGpuLayers:0,ctxSize:0,flashAttn:false,cacheTypeK:'f16',cacheTypeV:'f16'}
+}
+
 function selectPreset(ramTotalMb: number, freeVramMb: number, isLaptop: boolean): Preset {
   const defaultVariant =
     MODEL_VARIANTS.find((v) => v.family === FAMILY_QWEN38_27B && v.quant === '27-UD-Q4_K_XL')
@@ -667,7 +642,7 @@ function selectPreset(ramTotalMb: number, freeVramMb: number, isLaptop: boolean)
     ?? MODEL_VARIANTS[0]
   const memMb = modelMemoryMb(defaultVariant)
   const layMb = layerVramMb(defaultVariant)
-  return selectPresetForSize(ramTotalMb, freeVramMb, isLaptop, memMb, gpuMemoryMb(defaultVariant), layMb, SAFE_CALC_OPTIONS, getArch(defaultVariant.family))
+  return selectMaximumContextPreset(ramTotalMb, freeVramMb, isLaptop, memMb, gpuMemoryMb(defaultVariant), layMb, SAFE_CALC_OPTIONS, getArch(defaultVariant.family),AUTOMATIC_CONTEXT_TARGET)
 }
 
 export function computeOptimalArgs(
@@ -696,8 +671,8 @@ export function computeOptimalArgs(
       if (budget.shared) freeVram = Math.max(0,freeVram-Math.max(0,memMb-gpuMemoryMb(variant)))
       const layMb = layerVramMb(variant)
       preset = (userCtxSize && userCtxSize > 0)
-        ? selectPresetForTargetCtx(budget.ramMb, freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, userCtxSize, SELECTABLE_CALC_OPTIONS, getArch(variant.family))
-        : selectPresetForSize(budget.ramMb, freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, SAFE_CALC_OPTIONS, getArch(variant.family))
+        ? selectPresetForTargetCtx(budget.ramMb, freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, userCtxSize, SAFE_CALC_OPTIONS, getArch(variant.family))
+        : selectMaximumContextPreset(budget.ramMb, freeVram, isLaptop, memMb, gpuMemoryMb(variant), layMb, SAFE_CALC_OPTIONS, getArch(variant.family),AUTOMATIC_CONTEXT_TARGET)
     } else {
       preset = selectPreset(budget.ramMb, freeVram, isLaptop)
     }
@@ -712,14 +687,14 @@ export function computeOptimalArgs(
     if(variant){
       const ram=Math.min(res.ramAvailableMb,res.ramTotalMb),arch=getArch(variant.family)
       preset=userCtxSize && userCtxSize>0
-        ? selectPresetForTargetCtx(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),userCtxSize,SELECTABLE_CALC_OPTIONS,arch)
-        : selectPresetForSize(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),SAFE_CALC_OPTIONS,arch)
+        ? selectPresetForTargetCtx(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),userCtxSize,SAFE_CALC_OPTIONS,arch)
+        : selectMaximumContextPreset(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),SAFE_CALC_OPTIONS,arch,AUTOMATIC_CONTEXT_TARGET)
     }
   }
   if (preset.ctxSize < 4096) throw new Error('Insufficient available memory for this model and a 4K context')
   const ctxSize = (userCtxSize && userCtxSize > 0)
     ? Math.min(userCtxSize, preset.ctxSize)
-    : Math.min(32768, preset.ctxSize)
+    : preset.ctxSize
 
   return {
     nGpuLayers: preset.nGpuLayers,

@@ -35,3 +35,5 @@ Thumbs.db
 # Headless engine and local GPU evaluation artifacts
 dist-headless/
 .research/engine-validation/
+.research/distillation/
+scripts/distillation/__pycache__/

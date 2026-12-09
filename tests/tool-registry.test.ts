@@ -37,3 +37,16 @@ it('requires own properties instead of accepting arguments inherited from a prot
   const inherited = Object.create({ path: 'inherited', limit: 5, mode: 'write' })
   expect(registry.validate('write', inherited)).toMatchObject({ errorCode: 'invalid_arguments' })
 })
+it('returns the allowed enum values so a model can repair its call',()=>{
+ const registry=new ToolRegistry(definitions)
+ expect(registry.validate('write',{path:'a',limit:1,mode:'destroy'})?.content).toContain('allowed values: ["read","write"]')
+})
+it('explains completion without accepting an invalid task status',async()=>{
+ const registry=new ToolRegistry([{type:'function',function:{name:'update_task',parameters:{type:'object',properties:{status:{type:'string',enum:['running','blocked','awaiting_input']}}}}}])
+ const action=vi.fn(()=> 'must not run')
+ const result=await registry.execute('update_task',{status:'done'},action)
+ expect(result.content).toContain('["running","blocked","awaiting_input"]')
+ expect(result.content).toContain('omit task status')
+ expect(result.errorCode).toBe('invalid_arguments')
+ expect(action).not.toHaveBeenCalled()
+})

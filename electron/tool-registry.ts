@@ -48,8 +48,11 @@ export class ToolRegistry {
     }
     if (validate(args)) return null
     const details = (validate.errors ?? []).slice(0, 8).map(error =>
-      `${error.dataPath || 'arguments'} ${error.message ?? 'is invalid'}`).join('; ')
-    return failure('invalid_arguments', `${name}: ${details}`)
+      `${error.dataPath || 'arguments'} ${error.message ?? 'is invalid'}`
+      + (error.keyword === 'enum' ? `; allowed values: ${JSON.stringify((error.params as { allowedValues?: unknown }).allowedValues).slice(0, 800)}` : '')).join('; ')
+    const taskHelp = name === 'update_task' && (validate.errors ?? []).some(error => error.dataPath === '.status')
+      ? '. To finish work, mark individual steps done and call verify_task for declared criteria; omit task status. The engine sets completed only after checking the final answer.' : ''
+    return failure('invalid_arguments', `${name}: ${details}${taskHelp}`)
   }
 
   async execute(name: string, args: unknown, action: () => string | ToolResult | Promise<string | ToolResult>,

@@ -1,3 +1,4 @@
+import { serviceFetch } from './service-http'
 /** Bounded auxiliary inference. The deadline covers headers AND the response body. */
 export async function requestContextSummary(url: string, prompt: string, maxTokens: number,
   signal?: AbortSignal, timeoutMs = 20000): Promise<string | null> {
@@ -13,7 +14,7 @@ export async function requestContextSummary(url: string, prompt: string, maxToke
   try {
     if (combined.aborted) return null
     const operation = (async () => {
-      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const response = await serviceFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: 'qwen', messages: [{ role: 'user', content: prompt }], temperature: 0.1,
           max_tokens: Math.max(256, maxTokens), chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' }),
         signal: combined })

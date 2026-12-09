@@ -1,3 +1,4 @@
+import { serviceFetch } from './service-http'
 import { appDataRoot } from './data-dir'
 import { spawn, ChildProcess, execSync } from 'child_process'
 import * as fs from 'fs'
@@ -147,7 +148,7 @@ export async function startEmbedServer(modelPath?: string): Promise<void> {
   const start = Date.now()
   while (Date.now() - start < 45000) {
     try {
-      const r = await fetch(`${embedApiUrl()}/health`).catch(() => null)
+      const r = await serviceFetch(`${embedApiUrl()}/health`).catch(() => null)
       if (r && r.ok) return
     } catch {}
     if (!isRunning()) throw new Error(`Embed server exited. Log: ${lastLog.slice(-5).join(' | ')}`)
@@ -167,7 +168,7 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
   if (!isRunning()) throw new Error('Embed server is not running')
   if (!texts || texts.length === 0) return []
   const url = `${embedApiUrl()}/v1/embeddings`
-  const res = await fetch(url, {
+  const res = await serviceFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ input: texts, model: 'bge-m3' }),

@@ -12,6 +12,13 @@ const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
 const config = load(readFileSync('electron-builder.yml', 'utf8'))
 const workflow = load(readFileSync('.github/workflows/release.yml', 'utf8'))
 
+it('allows pinned native dependency installation scripts with current npm',()=>{
+  const lock=JSON.parse(readFileSync('package-lock.json','utf8'))
+  for(const name of ['node-pty','esbuild','electron-winstaller']){
+    expect(pkg.allowScripts[`${name}@${lock.packages[`node_modules/${name}`].version}`]).toBe(true)
+  }
+})
+
 it('validates the complete packaging configuration against the installed builder schema', async () => {
   const { validateConfiguration } = require('app-builder-lib/out/util/config/config')
   const { DebugLogger } = require('builder-util')

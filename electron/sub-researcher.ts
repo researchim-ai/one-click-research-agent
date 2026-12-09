@@ -1,3 +1,4 @@
+import { serviceFetch } from './service-http'
 /**
  * Lightweight sub-researcher: a constrained agent loop that uses search + reflect tools
  * to answer a focused sub-question and return a short synthesised report. Results are
@@ -86,7 +87,7 @@ export async function runSubResearcher(
       iterations = i + 1
       let response: Response
       try {
-        response = await fetch(`${normalizeLlmBase(opts.apiUrl)}/v1/chat/completions`, {
+        response = await serviceFetch(`${normalizeLlmBase(opts.apiUrl)}/v1/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
