@@ -8,6 +8,17 @@ import {checkServingResponse} from '../electron/serving-check'
 import type {SystemResources} from '../electron/types'
 const laptop: SystemResources={gpus:[{index:0,name:'RTX Laptop GPU',vramTotalMb:8192,vramFreeMb:8192}],cpuModel:'fixture',cpuCores:8,cpuThreads:16,ramTotalMb:16384,ramAvailableMb:14336,cudaAvailable:true,cudaVersion:'12.8',hasAmdGpu:false,totalVramMb:8192,platform:'win32',arch:'x64'}
 afterEach(()=>{loadModelArch('/nonexistent/clear-model-memory-cache.gguf');vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
+it.each(['27-UD-IQ2_XXS','27-UD-IQ2_S','27-UD-Q2_K_XL'])('offers a bounded %s profile on Windows with 12GB VRAM and 16GB RAM',quant=>{
+ const resources={...laptop,gpus:[{...laptop.gpus[0],vramTotalMb:12288,vramFreeMb:11264}],ramAvailableMb:8192}
+ const variants=evaluateVariants(resources),variant=variants.find(v=>v.quant===quant)!
+ expect(variant.fits).toBe(true)
+ const selection=resolveModelSelection(variants,{lastQuant:quant,ctxSize:null,modelSelectionMode:'manual',contextSelectionMode:'auto'})
+ expect(selection.canLaunch).toBe(true)
+ const args=computeOptimalArgs(resources,quant,selection.context)
+ expect(args.ctxSize).toBe(selection.context)
+ expect(args.ctxSize).toBeGreaterThanOrEqual(4096)
+ expect(args.ctxSize).toBeLessThanOrEqual(131072)
+})
 it.each(['win32','linux'] as const)('chooses only a supported model with a bounded hybrid profile on %s',platform=>{
  const resources={...laptop,platform},variants=evaluateVariants(resources)
  const selection=resolveModelSelection(variants,{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'})

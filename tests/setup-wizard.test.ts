@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createElement, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SetupWizard } from "../src/components/SetupWizard";
+import { SettingsPanel } from "../src/components/SettingsPanel";
 import { MODEL_FAMILIES, MODEL_VARIANTS } from "../electron/resources";
 
 let root: Root, container: HTMLDivElement;
@@ -30,6 +31,7 @@ async function mount(
     variants?: any[];
     resources?: any;
     llamaReady?: boolean;
+    modelDownloaded?: boolean;
   } = {},
 ) {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -86,7 +88,7 @@ async function mount(
     ensureWebSearch: vi.fn(async () => ({})),
     getStatus: vi.fn(async () => ({
       llamaReady: true,
-      modelDownloaded: true,
+      modelDownloaded: options.modelDownloaded ?? true,
       serverRunning: false,
     })),
     downloadModel: vi.fn(async () => "/models/model.gguf"),
@@ -284,7 +286,7 @@ it('keeps an unavailable manual choice visible until the user changes quantizati
  const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.quant==='27-UD-Q3_K_XL',maxCtx:32768,selectableMaxCtx:65536,fullGpuMaxCtx:32768,mode:'full_gpu',recommended:v.quant==='27-UD-Q3_K_XL'}))
  const {api}=await mount({config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:131072,modelSelectionMode:'manual',contextSelectionMode:'manual'},variants})
  expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q4_K_XL')
- expect(button('Запустить агента').disabled).toBe(true)
+ expect(button('Скачать выбранную модель').disabled).toBe(false)
  expect(container.querySelector('[role="alert"]')?.textContent).toContain('недостаточно доступной памяти')
  const quant=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='27-UD-Q3_K_XL'))!
  await flush(()=>{quant.value='27-UD-Q3_K_XL';quant.dispatchEvent(new Event('change',{bubbles:true}))})
@@ -294,6 +296,32 @@ it('keeps an unavailable manual choice visible until the user changes quantizati
  expect(button('Запустить агента').disabled).toBe(false)
  expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({modelSelectionMode:'manual',lastQuant:'27-UD-Q3_K_XL'}))
  expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({contextSelectionMode:'manual',ctxSize:32768}))
+})
+it('allows selecting and downloading a Q2 quant while memory is occupied, without starting inference',async()=>{
+ const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q2_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.quant!=='27-UD-Q2_K_XL',recommended:v.quant==='27-UD-Q4_K_XL',maxCtx:32768,selectableMaxCtx:32768,fullGpuMaxCtx:0,mode:'hybrid'}))
+ const {api}=await mount({tag:'b13026',modelDownloaded:false,variants,config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'manual',contextSelectionMode:'auto'}})
+ const quant=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='27-UD-Q2_K_XL'))!
+ expect([...quant.options].find(o=>o.value==='27-UD-Q2_K_XL')!.disabled).toBe(false)
+ await flush(()=>{quant.value='27-UD-Q2_K_XL';quant.dispatchEvent(new Event('change',{bubbles:true}))})
+ expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q2_K_XL')
+ await flush(()=>button('Скачать выбранную модель').click())
+ expect(api.downloadModel).toHaveBeenCalledOnce()
+ expect(api.startServer).not.toHaveBeenCalled()
+ expect(api.ensureLlama).not.toHaveBeenCalled()
+ expect(api.ensureWebSearch).not.toHaveBeenCalled()
+ expect(container.textContent).toContain('Файлы модели готовы')
+})
+it('keeps low-memory quants clickable in Settings while another model is selected',async()=>{
+ const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q2_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.quant!=='27-UD-Q2_K_XL',recommended:v.quant==='27-UD-Q4_K_XL',maxCtx:32768,selectableMaxCtx:32768,fullGpuMaxCtx:0,mode:'hybrid'}))
+ const {api}=await mount({tag:'b13026',variants,config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'manual',contextSelectionMode:'auto'}})
+ Object.assign(api,{getTools:vi.fn(async()=>[]),listPrompts:vi.fn(async()=>[]),getWebSearchStatus:vi.fn(async()=>({provider:'disabled',healthy:false}))})
+ await flush(()=>root.render(createElement(SettingsPanel,{open:true,onClose:vi.fn(),language:'ru'})))
+ const quant=[...container.querySelectorAll('button')].find(b=>b.textContent?.includes('Q2_K_XL'))!
+ expect(quant).toBeDefined();expect(quant.disabled).toBe(false)
+ expect(quant.getAttribute('aria-pressed')).toBe('false')
+ await flush(()=>quant.click())
+ expect(quant.getAttribute('aria-pressed')).toBe('true')
+ expect(api.downloadModel).not.toHaveBeenCalled();expect(api.startServer).not.toHaveBeenCalled()
 })
 it('can install the backend before deciding on an unmeasured AMD GPU, then rechecks selection before any model download',async()=>{
  const unavailable=MODEL_VARIANTS.filter(v=>v.quant==='27-UD-Q3_K_XL').map(v=>({...v,fits:false,recommended:false,maxCtx:0,selectableMaxCtx:0,fullGpuMaxCtx:0,mode:'cpu'}))

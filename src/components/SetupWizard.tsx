@@ -187,6 +187,8 @@ export function SetupWizard({
     null;
 
   const needsDeviceDetection=Boolean(!status?.llamaReady && resources?.hasVulkanGpu && !availableGpus.length);
+  const downloadOnly = Boolean(selected && !selected.fits && !needsDeviceDetection);
+  const [downloadNotice,setDownloadNotice]=useState('');
 
   const persistSelection = async (patch:Partial<AppConfig>, quant?:string) => {
     try {
@@ -230,6 +232,7 @@ export function SetupWizard({
   };
 
   const handleSelectVariant = async (quant: string) => {
+    setDownloadNotice('');
     setModelMode('manual');
     setSelectedQuant(quant);
     const v = variants.find((vi) => vi.quant === quant);
@@ -240,6 +243,7 @@ export function SetupWizard({
   };
 
   const handleSelectFamily = async (familyId: string) => {
+    setDownloadNotice('');
     setModelMode('manual');
     const family = families.find((f) => f.id === familyId);
     if (!family) return;
@@ -429,6 +433,18 @@ export function SetupWizard({
       addLog(L ? `\u274C Ошибка: ${msg}` : `\u274C Error: ${msg}`);
       setPhase("error");
     }
+  };
+
+  const handleDownloadOnly = async () => {
+    setModelMode('manual');setPhase('downloading');setError(null);setDownloadNotice('');
+    try {
+      await window.api.selectModelVariant(selectedQuant);
+      await window.api.saveConfig({lastQuant:selectedQuant,modelSelectionMode:'manual'});
+      const current=await window.api.getStatus();
+      if(!current.modelDownloaded)await window.api.downloadModel();
+      setDownloadNotice(L?'Файлы модели готовы. Для запуска освободите память или выберите другое устройство.':'Model files are ready. Free memory or select another device to run it.');
+      setPhase('idle');
+    } catch(error) {setError(setupErrorText(error));setPhase('error');}
   };
 
   const elapsed = startTime ? Math.round((Date.now() - startTime) / 1000) : 0;
@@ -655,10 +671,10 @@ export function SetupWizard({
                             <option
                               key={v.quant}
                               value={v.quant}
-                              disabled={!v.fits}
                             >
                               {displayQuant(v.quant)} ·{" "}
                               {formatSize(v.sizeMb, appLanguage)}
+                              {!v.fits ? L ? ' · сейчас не хватает памяти для запуска' : ' · insufficient memory to run now' : ''}
                               {v.recommended
                                 ? L
                                   ? " · рекомендуется"
@@ -915,11 +931,12 @@ export function SetupWizard({
                   <p>{error}</p>
                 </div>
               )}
+              {downloadNotice && <p role="status" className="setup-action-hint">{downloadNotice}</p>}
               <button
                 type="button"
                 className="setup-launch"
-                disabled={isRunning || backendRequired || (!selection.canLaunch&&!needsDeviceDetection)}
-                onClick={phase === "done" ? onComplete : handleStart}
+                disabled={isRunning || (!downloadOnly && (backendRequired || (!selection.canLaunch&&!needsDeviceDetection)))}
+                onClick={phase === "done" ? onComplete : downloadOnly ? handleDownloadOnly : handleStart}
               >
                 {isRunning ? (
                   <>
@@ -938,6 +955,8 @@ export function SetupWizard({
                       ? L
                         ? "Перейти к задачам"
                         : "Open workspace"
+                      : downloadOnly
+                        ? L ? 'Скачать выбранную модель' : 'Download selected model'
                       : phase === "error"
                         ? L ? "Повторить запуск" : "Try again"
                         : L
@@ -950,7 +969,7 @@ export function SetupWizard({
               <p
                 className={`setup-action-hint ${backendRequired ? "needs-action" : ""}`}
               >
-                {backendRequired
+                {backendRequired && !downloadOnly
                   ? L
                     ? "Сначала обновите движок кнопкой выше."
                     : "Update the engine above to continue."

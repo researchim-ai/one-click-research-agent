@@ -945,12 +945,10 @@ function ModelTab({
             return (
               <button
                 key={v.quant}
-                disabled={!v.fits}
+                aria-pressed={isSel}
                 onClick={() => onQuantChange(v.quant)}
                 className={`w-full text-left px-3 py-2.5 rounded-lg flex items-center gap-3 transition-colors cursor-pointer ${
-                  !v.fits
-                    ? 'opacity-30 cursor-not-allowed'
-                    : isSel
+                  isSel
                       ? 'bg-blue-500/15 border border-blue-500/30'
                       : 'hover:bg-zinc-800/80 border border-transparent'
                 }`}
@@ -960,7 +958,7 @@ function ModelTab({
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className={`text-sm font-medium ${v.fits ? 'text-zinc-200' : 'text-zinc-600'}`}>
+                    <span className="text-sm font-medium text-zinc-200">
                       {displayQuant(v.quant)}
                     </span>
                     {v.recommended && (
@@ -969,10 +967,10 @@ function ModelTab({
                       </span>
                     )}
                   </div>
-                  <div className={`text-[11px] mt-0.5 ${v.fits ? 'text-zinc-500' : 'text-zinc-700'}`}>
+                  <div className={`text-[11px] mt-0.5 ${v.fits ? 'text-zinc-500' : 'text-amber-400'}`}>
                     {formatSize(v.sizeMb, appLanguage)}
                     {v.fits && <> · {appLanguage === 'ru' ? 'макс.' : 'max'} ctx {formatCtx(v.maxCtx)} · {v.mode === 'full_gpu' ? 'GPU' : v.mode === 'hybrid' ? 'GPU+CPU' : 'CPU'}</>}
-                    {!v.fits && (appLanguage === 'ru' ? ' · не хватает памяти' : ' · not enough memory')}
+                    {!v.fits && (appLanguage === 'ru' ? ' · сейчас недостаточно памяти для запуска' : ' · currently insufficient memory to run')}
                   </div>
                 </div>
                 {isSel && <span className="text-blue-400 shrink-0 text-sm">✓</span>}

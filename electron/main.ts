@@ -523,9 +523,15 @@ async function prepareAppWebSearch(conf: Pick<config.AppConfig, 'webSearchProvid
   })
 }
 
-function syncAutomaticModelSelection() {
-  if(serverManager.isRunning())return
+function syncAutomaticModelSelection(forDownload=false) {
+  // Disk downloads do not allocate inference memory. Preserve explicit choices
+  // even when memory is occupied; modelManager.download validates the catalog.
   const cfg=config.load()
+  if(forDownload && cfg.modelSelectionMode==='manual'){
+    modelManager.setSelectedQuant(cfg.lastQuant)
+    return
+  }
+  if(serverManager.isRunning())return
   const variants=evaluateVariants(applyGpuPreferences(detectForRecommendation(),cfg.gpuMode,cfg.gpuIndex))
   const selection=resolveModelSelection(variants,cfg)
   if(!selection.canLaunch)throw new Error(config.get('appLanguage')==='ru'?'Недостаточно доступной памяти для выбранной модели и контекста. Измените настройки или освободите память.':'Insufficient available memory for the selected model and context. Change settings or free memory.')
@@ -747,7 +753,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('download-model', async () => {
     if (!mainWindow) throw new Error('No window')
-    syncAutomaticModelSelection()
+    syncAutomaticModelSelection(true)
     return modelManager.download(mainWindow)
   })
 
