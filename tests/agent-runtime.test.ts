@@ -20,6 +20,9 @@ const engines: AgentEngine[] = []
 // These run the production engine with real durable journal writes/fsync.
 // A shared Windows runner can exceed Vitest's 5s unit-test default on cold I/O.
 const REQUEST_FAILURE_TEST_TIMEOUT_MS = 20000
+// Multi-turn discovery also commits real journal checkpoints. Keep the two-call
+// contract below, but allow slow CI disks without changing application deadlines.
+const TOOL_DISCOVERY_TEST_TIMEOUT_MS = 20000
 afterEach(async () => {
   const owned = engines.splice(0)
   for (const engine of owned) engine.cancel()
@@ -88,7 +91,7 @@ it.each([16384,24576,32768,65536,131072,262144])('starts a Russian 27B task at c
  expect(await f.engine.run('Подготовь инструменты для исследования небольших языковых моделей. Пока не собирай источники и не создавай отчёт.',f.ws,{protocol:'general'})).toContain('Инструменты исследования доступны')
  expect(requests).toBe(2)
  expect(f.events.some(e=>e.type==='error')).toBe(false)
-})
+},TOOL_DISCOVERY_TEST_TIMEOUT_MS)
 it.each(['27-UD-IQ2_S','27-UD-Q2_K_XL'])('retains explicit tool-loadout opt-out for %s at 128K',async quant=>{
  const f=fixture('large-context-opt-out-'+quant);f.bridge.getCtxSize=()=>131072
  Object.assign(f.cfg,{lastQuant:quant,phaseToolLoadouts:false})
@@ -1284,7 +1287,9 @@ it('keeps multiple project command gates valid when each checks unchanged inputs
 })
 it('routes custom shell tools through the same cancellable execution scope',async()=>{
   const f=fixture('custom-command-cancel'),ready=path.join(f.ws,'ready'),late=path.join(f.ws,'late')
-  const script=path.join(f.ws,'custom.cjs');fs.writeFileSync(script,`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready)},process.env.TOOL_TOKEN);setTimeout(()=>fs.writeFileSync(${JSON.stringify(late)},'BAD'),1500);setInterval(()=>{},1000);`)
+  // File creation precedes its write. Publish readiness only after the token is
+  // complete, so the parent cannot observe the empty file on a different core.
+  const script=path.join(f.ws,'custom.cjs');fs.writeFileSync(script,`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(ready+'.pending')},process.env.TOOL_TOKEN);fs.renameSync(${JSON.stringify(ready+'.pending')},${JSON.stringify(ready)});setTimeout(()=>fs.writeFileSync(${JSON.stringify(late)},'BAD'),1500);setInterval(()=>{},1000);`)
   ;(f.cfg as any).customTools=[{id:'custom-fixture',name:'custom_wait',description:'Run a cancellable custom command',enabled:true,command:`"${process.execPath}" "${script}"`,parameters:[{name:'token',description:'Fixture token',required:true}]}]
   transport((_url,body)=>body.tools.some((t:any)=>t.function.name==='custom_wait')?stream({tool_calls:[call('custom_wait',{token:'CUSTOM_ENV_NONCE'})]},'tool_calls'):stream({tool_calls:[call('discover_tools',{tool_names:['custom_wait']})]},'tool_calls'))
   const pending=f.engine.run('Use the custom command',f.ws),end=Date.now()+5000
