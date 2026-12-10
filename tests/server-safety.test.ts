@@ -5,14 +5,14 @@ import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 
-const state = vi.hoisted(() => ({ dir: '', ctx: 262144, graphs: 'auto', ubatch: null as number | null, children: [] as any[], spawn: vi.fn(), stopMonitor: vi.fn(), readSamples: vi.fn(), monitor: null as any }))
+const state = vi.hoisted(() => ({ dir: '', ctx: 262144, vram:24000, graphs: 'auto', ubatch: null as number | null, children: [] as any[], spawn: vi.fn(), stopMonitor: vi.fn(), readSamples: vi.fn(), monitor: null as any }))
 vi.mock('electron', () => ({ BrowserWindow: class {} }))
 vi.mock('child_process', () => ({ spawn: (...args: any[]) => state.spawn(...args), execSync: vi.fn(), execFileSync: vi.fn() }))
 vi.mock('../electron/model-manager', () => ({ dataDir: () => state.dir }))
 vi.mock('../electron/config', () => ({ load: () => ({ gpuMode: 'single', gpuIndex: 1, speculativeDecoding: 'off', reasoningEffort: 'default', generationMode: 'instruct', cudaGraphs: state.graphs, inferenceUbatch: state.ubatch }) }))
 vi.mock('../electron/resources', () => ({
-  MODEL_VARIANTS: [{ quant: '4-UD-Q3_K_XL', family: 'qwen4-35b-a3b' }], pickBinaryVariant: vi.fn(),
-  detect: () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: 24000, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
+  MODEL_VARIANTS: [{ quant: '4-UD-Q3_K_XL', family: 'qwen4-35b-a3b' },{quant:'27-UD-IQ2_XXS',family:'qwen3.8-27b'}], pickBinaryVariant: vi.fn(),
+  detect: () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
   applyGpuPreferences: (r: any) => r,
   computeOptimalArgs: () => ({ nGpuLayers: 999, ctxSize: state.ctx, threads: 12, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', flashAttn: true, tensorSplit: null }),
 }))
@@ -28,7 +28,7 @@ beforeEach(() => {
   const bin = path.join(state.dir, 'llama-bin'); fs.mkdirSync(bin)
   fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'), '')
   fs.writeFileSync(path.join(bin, '.variant'), 'ubuntu-vulkan-x64')
-  state.ctx = 131072; state.graphs = 'auto'; state.ubatch = null; state.children = []; state.stopMonitor.mockClear()
+  state.ctx = 131072; state.vram=24000; state.graphs = 'auto'; state.ubatch = null; state.children = []; state.stopMonitor.mockClear()
   state.readSamples.mockReset().mockResolvedValue([{ index: 1, uuid: 'GPU-test', freeMiB: 24000, temperature: 43 }])
   state.spawn.mockReset().mockImplementation(() => {
     const child: any = new EventEmitter()
@@ -52,10 +52,9 @@ it('rechecks a reserve stop through ordinary user Start while automatic starts r
   state.readSamples.mockRejectedValueOnce(new Error('driver unavailable'))
   await expect(server.startFromUser('model.gguf')).rejects.toThrow('[GPU_MEMORY_RECOVERY_NOT_READY]')
   state.readSamples.mockResolvedValueOnce([{ index: 1, uuid: 'GPU-test', freeMiB: 84, temperature: 43 }])
-  await expect(server.startFromUser('model.gguf')).rejects.toThrow('[GPU_MEMORY_RECOVERY_NOT_READY]')
-  expect(state.spawn).toHaveBeenCalledTimes(1)
   await server.startFromUser('model.gguf')
   expect(state.spawn).toHaveBeenCalledTimes(2)
+  expect(state.monitor.stopOnMemoryPressure).toBe(false)
   expect(JSON.parse(fs.readFileSync(path.join(state.dir, 'failed-launches.json'), 'utf8'))).toEqual({})
 })
 
@@ -88,6 +87,17 @@ it('uses native tensor-aware fitting and lazy PLE reads only when the Qwen4 back
   expect(args[args.indexOf('--lazy-mode')+1]).toBe('on')
   expect(args).not.toContain('--override-tensor')
   expect(args).not.toContain('--tensor-split')
+})
+it('uses tensor-aware native fitting for 27B and preserves an explicitly requested context',async()=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ vi.mocked(cp.execFileSync).mockReturnValue('--fit --fit-target --fit-ctx --n-gpu-layers')
+ state.ctx=24576
+ server.start('model.gguf',undefined,undefined,'27-UD-IQ2_XXS',24576)
+ const args=state.spawn.mock.calls[0][1] as string[]
+ expect(args[args.indexOf('--n-gpu-layers')+1]).toBe('auto')
+ expect(args[args.indexOf('--fit-target')+1]).toBe('2048')
+ expect(args[args.indexOf('--ctx-size')+1]).toBe('24576')
+ expect(args).not.toContain('--lazy-mode')
 })
 
 it.each([
@@ -165,6 +175,15 @@ it('applies the selected physical batch to the actual CUDA launch and rejects in
   const args = state.spawn.mock.calls[0][1] as string[]
   expect(args[args.indexOf('--ubatch-size') + 1]).toBe('128')
   expect(args[args.indexOf('--cache-type-k') + 1]).toBe('q8_0')
+})
+it.each([8192,12288])('uses small prefill microbatches on a CUDA memory budget of %i MiB',async vram=>{
+ state.vram=vram;state.ctx=24576
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),'ubuntu-cuda-12.8-x64')
+ const server=await import('../electron/server-manager');server.start('model.gguf')
+ const args=state.spawn.mock.calls[0][1] as string[]
+ expect(args[args.indexOf('--ubatch-size')+1]).toBe('128')
+ expect(args[args.indexOf('--ctx-size')+1]).toBe('24576')
+ expect(args[args.indexOf('--parallel')+1]).toBe('1')
 })
 it('does not activate a GPU-labelled build that only reports CPU devices',async()=>{
  const server=await import('../electron/server-manager'),cp=await import('child_process')

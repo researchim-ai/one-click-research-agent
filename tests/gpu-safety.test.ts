@@ -49,6 +49,14 @@ it('parses recorded telemetry without treating unsupported power readings as zer
   expect(rows[0]).toEqual({ ...sample, powerW: null })
   expect(() => parseGpuSamples('GPU is lost')).toThrow()
 })
+it('does not stop ordinary serving solely for low free VRAM, while retaining actual thermal faults',async()=>{
+ vi.useFakeTimers()
+ const read=vi.fn().mockResolvedValue([{...sample,freeMiB:84}]),onFault=vi.fn()
+ const stop=watchGpuSafety({indices:[0],read,onSample:()=>{},onFault,stopOnMemoryPressure:false})
+ await vi.advanceTimersByTimeAsync(2000);expect(onFault).not.toHaveBeenCalled()
+ read.mockResolvedValue([{...sample,freeMiB:84,temperature:85}])
+ await vi.advanceTimersByTimeAsync(1000);expect(onFault).toHaveBeenCalledWith('thermal',expect.any(String));stop()
+})
 
 it.each([
   ['overheating', [{ ...sample, temperature: 85 }], 'thermal'],
@@ -92,17 +100,17 @@ it.each(['memory_pressure', 'out_of_memory'] as const)('recovers only an explici
     failures.record(key, kind, 'GPU 0: free VRAM 84 MiB < 256 MiB')
     failures.record('other-profile', 'device_lost', 'ErrorDeviceLost')
     expect(() => failures.assertAllowed(key)).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
-    for (const samples of [[], [{ ...sample, index: 1 }], [{ ...sample, freeMiB: 2047 }], [{ ...sample, temperature: 85 }]]) {
+    for (const samples of [[], [{ ...sample, index: 1 }], [{ ...sample, freeMiB: -1 }], [{ ...sample, temperature: 85 }]]) {
       expect(() => failures.assertAllowed(key, { indices: [0], samples })).toThrow('[GPU_MEMORY_RECOVERY_NOT_READY]')
       expect(() => new FailedLaunches(file).assertAllowed(key)).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
     }
-    expect(failures.assertAllowed(key, { indices: [0], samples: [{ ...sample, freeMiB: 2048 }] })).toBe(true)
+    expect(failures.assertAllowed(key, { indices: [0], samples: [{ ...sample, freeMiB: 84 }] })).toBe(true)
     expect(() => new FailedLaunches(file).assertAllowed(key)).not.toThrow()
     expect(() => new FailedLaunches(file).assertAllowed('other-profile')).toThrow('Автоматический повтор запрещён')
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-it.each(['out_of_memory', 'device_lost', 'thermal', 'telemetry', 'backend_error', 'process_exit'] as const)(
+it.each(['device_lost', 'thermal', 'telemetry', 'backend_error', 'process_exit'] as const)(
   'never clears an actual %s fault through memory recovery', kind => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hard-gpu-fault-'))
     try {
@@ -112,3 +120,14 @@ it.each(['out_of_memory', 'device_lost', 'thermal', 'telemetry', 'backend_error'
     } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   },
 )
+it('allows an explicit retry of an actual OOM but never retries it automatically',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'manual-oom-'))
+ try{
+  const failures=new FailedLaunches(path.join(dir,'failed.json'))
+  failures.record('gpu','out_of_memory','CUDA_ERROR_OUT_OF_MEMORY')
+  expect(()=>failures.assertAllowed('gpu')).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
+  expect(failures.assertAllowed('gpu',{indices:[0],samples:[{...sample,freeMiB:84}]})).toBe(true)
+  failures.record('cpu','out_of_memory','out of host memory')
+  expect(failures.assertAllowed('cpu',{indices:[],samples:[]})).toBe(true)
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+})

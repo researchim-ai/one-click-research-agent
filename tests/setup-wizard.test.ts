@@ -209,7 +209,8 @@ it.each(['ru', 'en'] as const)('uses the ordinary retry button for current memor
   const { api } = await mount({ tag: 'b12977', language, start })
   await flush(() => button(language === 'ru' ? 'Запустить агента' : 'Launch agent').click())
   expect(start).toHaveBeenCalledTimes(1)
-  expect(container.textContent).toContain(language === 'ru' ? '2 ГиБ' : '2 GiB')
+  expect(container.textContent).toContain(language === 'ru' ? '84 МиБ' : '84 MiB')
+  expect(container.textContent).not.toContain(language === 'ru' ? 'нужен резерв 2 ГиБ' : 'requires a 2 GiB reserve')
   expect(container.textContent).not.toContain('[GPU_MEMORY_RECOVERY_NOT_READY]')
   expect(container.textContent).not.toContain('Check GPU and retry')
   expect(container.textContent).not.toContain('Проверить GPU и повторить')
@@ -286,8 +287,8 @@ it('keeps an unavailable manual choice visible until the user changes quantizati
  const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q3_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.quant==='27-UD-Q3_K_XL',maxCtx:32768,selectableMaxCtx:65536,fullGpuMaxCtx:32768,mode:'full_gpu',recommended:v.quant==='27-UD-Q3_K_XL'}))
  const {api}=await mount({config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:131072,modelSelectionMode:'manual',contextSelectionMode:'manual'},variants})
  expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q4_K_XL')
- expect(button('Скачать выбранную модель').disabled).toBe(false)
- expect(container.querySelector('[role="alert"]')?.textContent).toContain('недостаточно доступной памяти')
+ expect(button('Запустить агента').disabled).toBe(true)
+ expect(container.querySelector('[role="alert"]')?.textContent).toContain('выходит за пределы модели')
  const quant=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='27-UD-Q3_K_XL'))!
  await flush(()=>{quant.value='27-UD-Q3_K_XL';quant.dispatchEvent(new Event('change',{bubbles:true}))})
  const context=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='32768'))!
@@ -297,19 +298,20 @@ it('keeps an unavailable manual choice visible until the user changes quantizati
  expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({modelSelectionMode:'manual',lastQuant:'27-UD-Q3_K_XL'}))
  expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({contextSelectionMode:'manual',ctxSize:32768}))
 })
-it('allows selecting and downloading a Q2 quant while memory is occupied, without starting inference',async()=>{
+it('allows a Q2 launch attempt when the estimate is negative, downloading the explicit quant first',async()=>{
  const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q2_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.quant!=='27-UD-Q2_K_XL',recommended:v.quant==='27-UD-Q4_K_XL',maxCtx:32768,selectableMaxCtx:32768,fullGpuMaxCtx:0,mode:'hybrid'}))
  const {api}=await mount({tag:'b13026',modelDownloaded:false,variants,config:{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'manual',contextSelectionMode:'auto'}})
  const quant=[...container.querySelectorAll('select')].find(e=>[...e.options].some(o=>o.value==='27-UD-Q2_K_XL'))!
  expect([...quant.options].find(o=>o.value==='27-UD-Q2_K_XL')!.disabled).toBe(false)
  await flush(()=>{quant.value='27-UD-Q2_K_XL';quant.dispatchEvent(new Event('change',{bubbles:true}))})
  expect(api.selectModelVariant).toHaveBeenLastCalledWith('27-UD-Q2_K_XL')
- await flush(()=>button('Скачать выбранную модель').click())
+ expect(button('Запустить агента').disabled).toBe(false)
+ await flush(()=>button('Запустить агента').click())
  expect(api.downloadModel).toHaveBeenCalledOnce()
- expect(api.startServer).not.toHaveBeenCalled()
+ expect(api.startServer).toHaveBeenCalledOnce()
  expect(api.ensureLlama).not.toHaveBeenCalled()
  expect(api.ensureWebSearch).not.toHaveBeenCalled()
- expect(container.textContent).toContain('Файлы модели готовы')
+ expect(api.downloadModel.mock.invocationCallOrder[0]).toBeLessThan(api.startServer.mock.invocationCallOrder[0])
 })
 it('keeps low-memory quants clickable in Settings while another model is selected',async()=>{
  const variants=MODEL_VARIANTS.filter(v=>['27-UD-Q2_K_XL','27-UD-Q4_K_XL'].includes(v.quant)).map(v=>({...v,fits:v.quant!=='27-UD-Q2_K_XL',recommended:v.quant==='27-UD-Q4_K_XL',maxCtx:32768,selectableMaxCtx:32768,fullGpuMaxCtx:0,mode:'hybrid'}))

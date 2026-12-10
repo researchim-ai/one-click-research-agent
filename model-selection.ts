@@ -11,6 +11,7 @@ export interface ModelSelectionPreferences {
 }
 /** Prefer 128K; smaller machines use their largest safe context. */
 export function automaticContext(variant?: ModelVariantInfo): number {
+  if(variant && variant.maxCtx<4096)return Math.min(16384,variant.selectableMaxCtx || 16384)
   return Math.min(AUTOMATIC_CONTEXT_TARGET, variant?.maxCtx ?? 4096)
 }
 export function resolveModelSelection(variants: ModelVariantInfo[], preferences: ModelSelectionPreferences) {
@@ -21,9 +22,18 @@ export function resolveModelSelection(variants: ModelVariantInfo[], preferences:
   // that it cannot launch, rather than silently downloading another model.
   const variant = modelMode === 'manual' ? preferred
     : variants.find(v => v.recommended && v.fits) ?? variants.find(v => v.fits)
+      ?? [...variants].sort((a,b)=>a.sizeMb-b.sizeMb)[0]
   const context = contextMode === 'manual' && preferences.ctxSize
     ? preferences.ctxSize : automaticContext(variant)
   const contextLimit = variant?.selectableMaxCtx ?? variant?.maxCtx ?? 0
   return { variant, quant: variant?.quant ?? preferences.lastQuant ?? '', context, modelMode, contextMode,
-    canLaunch: Boolean(variant?.fits && context >= 4096 && context <= contextLimit) }
+    // Prediction for labels/recommendations, never a launch permission check.
+    canLaunch: Boolean(variant?.fits && context >= 4096 && context <= variant.maxCtx),
+    canAttemptLaunch: Boolean(variant && context >= 4096 && context <= contextLimit) }
+}
+
+/** Recommendation happens in the selector. Once accepted/downloaded, keep that
+ * quant through Start even if free memory changes during setup. */
+export function resolveModelLaunchSelection(variants:ModelVariantInfo[],preferences:ModelSelectionPreferences){
+  return resolveModelSelection(variants,{...preferences,modelSelectionMode:'manual'})
 }

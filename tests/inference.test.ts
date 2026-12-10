@@ -101,6 +101,10 @@ describe('optional MTP and release compatibility', () => {
   it('keeps backend defaults and rejects invalid physical batch sizes', () => {
     expect(physicalBatchSize('vulkan')).toBe(128)
     expect(physicalBatchSize('cuda')).toBe(512)
+    expect(physicalBatchSize('cuda',null,8192)).toBe(128)
+    expect(physicalBatchSize('cuda',null,12288)).toBe(128)
+    expect(physicalBatchSize('cuda',null,24576)).toBe(512)
+    expect(physicalBatchSize('cuda',512,8192)).toBe(512)
     expect(physicalBatchSize('cuda', 128)).toBe(128)
     expect(() => physicalBatchSize('cuda', 0)).toThrow('128')
     expect(() => physicalBatchSize('cuda', NaN)).toThrow('128')

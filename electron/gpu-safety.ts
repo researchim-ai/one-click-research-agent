@@ -30,7 +30,8 @@ export function launchFingerprint(binary: string, args: string[], devices: strin
   return createHash('sha256').update(JSON.stringify({ binary, args, devices })).digest('hex')
 }
 
-/** Fail closed for a failed launch profile, including across application restarts. */
+/** Prevent automatic retry loops. A human can retry memory failures after a
+ * fresh health check; device-loss and other hardware failures remain latched. */
 export class FailedLaunches {
   private failures: Record<string, { kind: ServerFault; reason: string; at: string }>
   constructor(private file: string) {
@@ -38,13 +39,13 @@ export class FailedLaunches {
   }
   assertAllowed(key: string, recovery?: { indices: number[]; samples: GpuSample[] }): boolean {
     const failure = this.failures[key]
-    if (failure && isMemoryPressureFailure(failure)) {
-      if (!recovery) throw new Error(`${MEMORY_PRESSURE_BLOCKED} ${failure.reason}; recorded ${failure.at}`)
-      if (!recovery.indices.length) throw new Error(`${MEMORY_RECOVERY_NOT_READY} No selected NVIDIA GPU`)
+    if (failure && (isMemoryPressureFailure(failure) || failure.kind==='out_of_memory')) {
+      if (!recovery) throw new Error(`${MEMORY_PRESSURE_BLOCKED} ${failure.reason}; recorded ${failure.at}. Автоматический повтор запрещён; повторите запуск вручную.`)
+      if (!recovery.indices.length && isMemoryPressureFailure(failure)) throw new Error(`${MEMORY_RECOVERY_NOT_READY} No selected NVIDIA GPU`)
       for (const index of recovery.indices) {
         const gpu = recovery.samples.find(g => g.index === index)
         if (!gpu || !Number.isFinite(gpu.freeMiB) || !Number.isFinite(gpu.temperature)) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: telemetry unavailable`)
-        if (gpu.freeMiB < 2048) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: free VRAM ${gpu.freeMiB} MiB < 2048 MiB`)
+        if (gpu.freeMiB < 0) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: invalid free VRAM`)
         if (gpu.temperature >= 85) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: temperature ${gpu.temperature} C >= 85 C`)
       }
       delete this.failures[key]
@@ -100,6 +101,9 @@ export function watchGpuSafety(options: {
   indices: number[]; onSample: (sample: { at: string; gpus: GpuSample[] }) => void
   onFault: (kind: ServerFault, reason: string) => void
   read?: () => Promise<GpuSample[]>; intervalMs?: number
+  /** Benchmarks can reserve headroom. Normal serving relies on actual backend
+   * OOM diagnostics, not a free-memory threshold that may be healthy on WDDM. */
+  stopOnMemoryPressure?: boolean
 }) {
   let stopped = false, busy = false
   const uuids = new Map<number, string>()
@@ -115,7 +119,7 @@ export function watchGpuSafety(options: {
         if (!gpu || (uuids.has(index) && uuids.get(index) !== gpu.uuid)) throw new Error(`GPU ${index} disappeared or changed identity`)
         uuids.set(index, gpu.uuid)
         if (gpu.temperature >= 85) { fail('thermal', `GPU ${index}: ${gpu.temperature} C >= 85 C`); return }
-        if (gpu.freeMiB < 256) { fail('memory_pressure', `GPU ${index}: free VRAM ${gpu.freeMiB} MiB < 256 MiB`); return }
+        if (options.stopOnMemoryPressure!==false && gpu.freeMiB < 256) { fail('memory_pressure', `GPU ${index}: free VRAM ${gpu.freeMiB} MiB < 256 MiB`); return }
       }
     } catch (e) { if (!stopped) fail('telemetry', String(e)) }
     finally { busy = false }

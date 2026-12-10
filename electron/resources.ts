@@ -370,8 +370,8 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
     let fits = totalMem >= minRequired && (budget.shared || budget.ramMb >= Math.max(0,memMb-gpuMb)+RAM_OVERHEAD_MB)
 
     let mode: 'cpu' | 'hybrid' | 'full_gpu' = 'cpu'
-    let maxCtx = 4096
-    let selectableMaxCtx = 4096
+    let maxCtx = 0
+    const selectableMaxCtx = arch.contextLength
     let fullGpuMaxCtx = 0
 
     if (fits) {
@@ -379,7 +379,6 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
       let preset = selectMaximumContextPreset(budget.ramMb, gpuBudgetMb, isLaptop, memMb, gpuMb, layerMb, SAFE_CALC_OPTIONS, arch)
       if(budget.shared && preset.ctxSize<4096) preset=selectMaximumContextPreset(Math.min(res.ramAvailableMb,res.ramTotalMb),0,isLaptop,memMb,gpuMb,layerMb,SAFE_CALC_OPTIONS,arch)
       maxCtx = preset.ctxSize
-      selectableMaxCtx = maxCtx
       fits = preset.ctxSize >= 4096
       if (fullGpuMaxCtx > 0 && maxCtx <= fullGpuMaxCtx) mode = 'full_gpu'
       else if (preset.nGpuLayers > 0) mode = 'hybrid'
@@ -649,7 +648,10 @@ export function computeOptimalArgs(
   res: SystemResources,
   quant?: string,
   userCtxSize?: number | null,
+  allowAttempt = false,
 ): ServerLaunchArgs {
+  const arch=getArch(MODEL_VARIANTS.find(v=>v.quant===quant)?.family)
+  if(userCtxSize!=null && (!Number.isInteger(userCtxSize)||userCtxSize<4096||userCtxSize>arch.contextLength))throw new Error('Invalid context size for this model')
   const threads = Math.max(1, Math.floor(res.cpuThreads / 2))
   const budget = memoryBudgets(res)
   let freeVram = budget.gpuMb
@@ -691,9 +693,16 @@ export function computeOptimalArgs(
         : selectMaximumContextPreset(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),SAFE_CALC_OPTIONS,arch,AUTOMATIC_CONTEXT_TARGET)
     }
   }
-  if (preset.ctxSize < 4096) throw new Error('Insufficient available memory for this model and a 4K context')
+  if (preset.ctxSize < 4096) {
+    if(!allowAttempt)throw new Error('Insufficient available memory for this model and a 4K context')
+    const variant=MODEL_VARIANTS.find(v=>v.quant===quant)
+    const layer=variant?layerVramMb(variant):Infinity
+    const overhead=variant?Math.max(0,gpuMemoryMb(variant)-layer*arch.blockCount):0
+    const layers=Math.min(arch.blockCount,Math.max(0,Math.floor((freeVram-SAFE_CALC_OPTIONS.gpuReserveMb-overhead)/layer)))
+    preset={nGpuLayers:layers,ctxSize:Math.min(16384,arch.contextLength),flashAttn:layers>0,cacheTypeK:layers>0?'q8_0':'f16',cacheTypeV:layers>0?'q8_0':'f16'}
+  }
   const ctxSize = (userCtxSize && userCtxSize > 0)
-    ? Math.min(userCtxSize, preset.ctxSize)
+    ? allowAttempt ? userCtxSize : Math.min(userCtxSize, preset.ctxSize)
     : preset.ctxSize
 
   return {

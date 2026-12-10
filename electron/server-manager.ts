@@ -492,11 +492,15 @@ export function validateInferenceSettings(cfg: config.AppConfig, quant?: string)
   if (!bin) throw new Error('Сначала установите llama-server.')
   const family = MODEL_VARIANTS.find((v) => v.quant === quant)?.family ?? null
   let help = ''
-  if (cfg.speculativeDecoding !== 'off' || cfg.reasoningEffort !== 'default' || family === 'qwen4-35b-a3b') {
+  if (cfg.speculativeDecoding !== 'off' || cfg.reasoningEffort !== 'default' || family) {
     help = execFileSync(bin, ['--help'], { encoding: 'utf-8', timeout: 15000, maxBuffer: 4 * 1024 * 1024 })
   }
   const extraFlags = inferenceFlags(cfg, help, family)
   let nativeFit = false
+  if(family==='qwen3.8-27b' && cfg.speculativeDecoding==='off'){
+    nativeFit=['--fit','--fit-target','--fit-ctx','--n-gpu-layers'].every(flag=>help.includes(flag))
+    if(nativeFit)extraFlags.push('--fit','on','--fit-target','2048')
+  }
   if (family === 'qwen4-35b-a3b') {
     const tag = getInstalledTag()
     // Released Qwen4 uses a new pre-tokenizer, not only the older qwen4exp
@@ -550,12 +554,14 @@ export function start(
     ramAvailableMb: Math.max(0, effectiveResources.ramAvailableMb - reserve),
     gpus: effectiveResources.gpus.map((gpu) => ({ ...gpu, vramFreeMb: Math.max(0, gpu.vramFreeMb - reserve) })),
   }
-  const la = { ...(args ?? computeOptimalArgs(budgetResources, quant, userCtxSize)) }
+  const la = { ...(args ?? computeOptimalArgs(budgetResources, quant, userCtxSize, true)) }
+  const nativeGpuFit=nativeFit && !args && effectiveResources.gpus.length>0
+  const usingGpu=la.nGpuLayers>0 || nativeGpuFit
   if (!args && userCtxSize == null && backendOf(getInstalledVariant()) === 'vulkan'
       && effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name))) {
     la.ctxSize = Math.min(la.ctxSize, 131072)
   }
-  assertStableGpuLaunch(backendOf(getInstalledVariant()), effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name)), la.ctxSize, la.nGpuLayers)
+  assertStableGpuLaunch(backendOf(getInstalledVariant()), effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name)), la.ctxSize, usingGpu ? Math.max(1,la.nGpuLayers) : 0)
   activeCtxSize = la.ctxSize
   // Loud warning if we're about to run on a CPU-only build while a GPU is present: `--n-gpu-layers`
   // is silently ignored by CPU builds, so the app would otherwise look like it's using the GPU
@@ -571,7 +577,7 @@ export function start(
     '--host', LLAMA_HOST,
     '--port', String(LLAMA_PORT),
     '--jinja',
-    '--n-gpu-layers', nativeFit && !args && la.nGpuLayers > 0 ? 'auto' : String(la.nGpuLayers),
+    '--n-gpu-layers', nativeFit && !args && effectiveResources.gpus.length>0 ? 'auto' : String(la.nGpuLayers),
     '--ctx-size', String(la.ctxSize),
     '--threads', String(la.threads),
     '--cache-type-k', la.cacheTypeK,
@@ -590,8 +596,9 @@ export function start(
   cmdArgs.push('--parallel', '1', ...extraFlags)
   // Keep the logical batch large; use a smaller physical batch on Vulkan to
   // reduce transient memory use and the duration of individual GPU submissions.
-  if (la.nGpuLayers > 0) {
-    const ubatch = physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch)
+  if (usingGpu) {
+    const ubatch = physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch,
+      Math.min(...effectiveResources.gpus.map(g=>Math.min(g.vramFreeMb,g.vramTotalMb))))
     cmdArgs.push('--batch-size', '2048', '--ubatch-size', String(ubatch))
   }
   // Keep the backend's mmap/page-cache policy. Locking the entire model also
@@ -607,7 +614,7 @@ export function start(
   appendServerDebug(`args=${cmdArgs.map((a) => JSON.stringify(a)).join(' ')}`)
   appendServerDebug(`gpuMode=${cfg.gpuMode}, gpuIndex=${cfg.gpuIndex}, detectedGpus=${detected.gpus.map((gpu) => `${gpu.index}:${gpu.name}:${gpu.vramFreeMb}/${gpu.vramTotalMb}MB`).join('; ')}`)
   appendServerDebug(`launch: nGpuLayers=${la.nGpuLayers}, ctx=${la.ctxSize}, threads=${la.threads}, cache=${la.cacheTypeK}/${la.cacheTypeV}, tensorSplit=${la.tensorSplit ?? '-'}, flashAttn=${la.flashAttn}`)
-  if (nativeFit && !args && la.nGpuLayers > 0) appendServerDebug('placement: native tensor-aware GPU fit, fixed requested context, 2048 MiB device margin; PLE=CPU/lazy mmap')
+  if (nativeFit && !args && effectiveResources.gpus.length>0) appendServerDebug('placement: native tensor-aware GPU fit, fixed requested context, 2048 MiB device margin')
   // CUDA graphs give a meaningful (~5–15%) decode speedup on a single GPU, but can be
   // unstable across multiple GPUs (P2P). Only disable them when we're actually spanning
   // more than one device; keep them ON for the common single-GPU case.
@@ -690,8 +697,9 @@ export function start(
   }
   attachOutput(child.stdout)
   attachOutput(child.stderr)
-  if (la.nGpuLayers > 0 && effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name))) {
+  if (usingGpu && effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name))) {
     const stopMonitor = watchGpuSafety({
+      stopOnMemoryPressure: false,
       indices: effectiveResources.gpus.filter(g => /nvidia|geforce|quadro|tesla/i.test(g.name)).map(g => g.index),
       onSample: sample => {
         appendGpuTelemetry(path.join(dataDir(), 'gpu-telemetry.jsonl'), sample)
@@ -712,7 +720,8 @@ export function start(
   })
 }
 
-/** A human-requested retry can recover a pressure stop, never a backend OOM/device fault. */
+/** An explicit Start retries memory failures once after checking current health.
+ * It does not clear device-loss failures or schedule automatic restarts. */
 export async function startFromUser(
   modelPath: string, win?: BrowserWindow, quant?: string, userCtxSize?: number | null,
 ): Promise<void> {
@@ -723,7 +732,10 @@ export async function startFromUser(
   // The user's existing Start/Restart action rechecks a stale pressure stop.
   // No process was spawned above; at most one actual launch happens here.
   let samples: GpuSample[]
-  try { samples = await readGpuSamples() }
+  try {
+    const cfg=config.load(),res=applyGpuPreferences(detect(findServerBin()),cfg.gpuMode,cfg.gpuIndex)
+    samples=res.gpus.some(g=>/nvidia|geforce|quadro|tesla/i.test(g.name)) ? await readGpuSamples() : []
+  }
   catch (error) {
     appendServerDebug(`[memory-recovery-denied] ${error}`)
     throw new Error(`${MEMORY_RECOVERY_NOT_READY} ${error}`)

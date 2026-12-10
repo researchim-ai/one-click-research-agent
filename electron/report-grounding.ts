@@ -33,7 +33,8 @@ export function hasGroundedSynthesisCitations(
   // A known link elsewhere must not hide an unresolved/invented source ID.
   if (
     [...tldr, conclusion].some((text) =>
-      /\[[^\]\n]*\b[a-f0-9]{10}\b[^\]\n]*\](?!\()/i.test(text),
+      /\[[^\]\n]*\b[a-f0-9]{10}\b[^\]\n]*\](?!\()/i.test(text)
+      || /\[C-[^\]\n]+\](?!\()/i.test(text),
     )
   )
     return false;
@@ -46,22 +47,34 @@ export function hasGroundedSynthesisCitations(
   );
 }
 
-/** Restore only unambiguous exact IDs from the evidence supplied to this call.
- * No URL guessing, registry widening or conversion of claim IDs into sources.
+/** Restore only unambiguous IDs/URLs from the evidence supplied to this call.
+ * No URL guessing, registry widening or conversion of bare claim IDs into sources.
  */
 export function restoreSynthesisCitationLinks(
   text: string,
   evidence: string,
 ): string {
   const byId = new Map<string, Set<string>>();
+  const byUrl = new Map<string, Set<string>>();
   for (const match of evidence.matchAll(
-    /\[([a-f0-9]{10})\]\(https?:\/\/[^\s)]+\)/g,
+    /\[([a-f0-9]{10})\]\((https?:\/\/[^\s)]+)\)/g,
   )) {
     const links = byId.get(match[1]) ?? new Set<string>();
     links.add(match[0]);
     byId.set(match[1], links);
+    const urlLinks = byUrl.get(match[2]) ?? new Set<string>();
+    urlLinks.add(match[0]);
+    byUrl.set(match[2], urlLinks);
   }
-  return text.replace(/\[([a-f0-9]{10})\](?!\()/g, (original, id: string) => {
+  // A correct explicit URL may have a descriptive or claim-ID display label.
+  // Canonicalize it only when that exact URL identifies one supplied source.
+  // An invented source ID must not be hidden by this display-label repair.
+  const labeled = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (original, label: string, url: string) => {
+    if (/^[a-f0-9]{10}$/i.test(label)) return original;
+    const links = byUrl.get(url);
+    return links?.size === 1 ? [...links][0] : original;
+  });
+  return labeled.replace(/\[([a-f0-9]{10})\](?!\()/g, (original, id: string) => {
     const links = byId.get(id);
     return links?.size === 1 ? [...links][0] : original;
   });

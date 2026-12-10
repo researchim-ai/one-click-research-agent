@@ -150,6 +150,25 @@ it('restores only unambiguous exact source IDs before validating a model synthes
   expect(restoreSynthesisCitationLinks('Claim [C-abcdef1234] stays a claim ID.',evidence)).toBe('Claim [C-abcdef1234] stays a claim ID.')
   expect(()=>parseGroundedSynthesis('{"tldr":["cut off',evidence)).toThrow('Missing synthesis JSON')
 })
+it('canonicalizes a model citation label only through an exact unique supplied URL',async()=>{
+ const {parseGroundedSynthesis}=await import('../electron/report-grounding')
+ const evidence='[C-claim-a] Trial A: 120 participants. [aaaaaaaaaa](https://example.invalid/a)\n[C-claim-b] Trial B: 80 participants. [bbbbbbbbbb](https://example.invalid/b)'
+ const result=parseGroundedSynthesis(JSON.stringify({tldr:['Trial A: 120 [C-claim-a](https://example.invalid/a).','Trial B: 80 [Trial B](https://example.invalid/b).'],conclusion:'Results conflict [C-claim-a](https://example.invalid/a) [C-claim-b](https://example.invalid/b).'}),evidence)
+ expect(result.tldr).toEqual(['Trial A: 120 [aaaaaaaaaa](https://example.invalid/a).','Trial B: 80 [bbbbbbbbbb](https://example.invalid/b).'])
+ expect(hasGroundedSynthesisCitations(result.tldr,result.conclusion,evidence)).toBe(true)
+})
+it.each([
+ ['Unknown URL','[C-claim](https://example.invalid/invented)','[aaaaaaaaaa](https://example.invalid/a)'],
+ ['Invented source ID','[0000000000](https://example.invalid/a)','[aaaaaaaaaa](https://example.invalid/a)'],
+ ['Invented uppercase source ID','[DEADBEEF00](https://example.invalid/a)','[aaaaaaaaaa](https://example.invalid/a)'],
+ ['Known ID with another source URL','[aaaaaaaaaa](https://example.invalid/b)','[aaaaaaaaaa](https://example.invalid/a) [bbbbbbbbbb](https://example.invalid/b)'],
+ ['Bare claim ID','[C-claim]','[C-claim] Known [aaaaaaaaaa](https://example.invalid/a)'],
+ ['Bare claim alongside a valid source','[aaaaaaaaaa](https://example.invalid/a) [C-ae596029]','[aaaaaaaaaa](https://example.invalid/a)'],
+ ['Ambiguous URL','[Trial A](https://example.invalid/a)','[aaaaaaaaaa](https://example.invalid/a) [bbbbbbbbbb](https://example.invalid/a)'],
+])('rejects %s instead of guessing a citation',async(_name,citation,evidence)=>{
+ const {parseGroundedSynthesis}=await import('../electron/report-grounding')
+ expect(()=>parseGroundedSynthesis(JSON.stringify({tldr:['Finding '+citation],conclusion:'Conclusion '+citation}),evidence)).toThrow('unknown source')
+})
 it('recognizes Russian continuation controls with Unicode word boundaries',async()=>{
  const {isResearchResumeMessage,isCompactResumeMessage}=await import('../electron/research-resume')
  for(const text of ['Продолжай','Продолжи исследование','продолжайте, пожалуйста','continue research'])expect(isResearchResumeMessage(text)).toBe(true)

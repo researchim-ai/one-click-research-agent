@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {evaluateVariants,computeOptimalArgs,memoryBudgets,parseBackendDevices,creditOwnedGpuMemory,applyGpuPreferences,pickBinaryVariant,loadModelArch} from '../electron/resources'
-import {resolveModelSelection} from '../model-selection'
+import {resolveModelSelection,resolveModelLaunchSelection} from '../model-selection'
 import {checkServingResponse} from '../electron/serving-check'
 import type {SystemResources} from '../electron/types'
 const laptop: SystemResources={gpus:[{index:0,name:'RTX Laptop GPU',vramTotalMb:8192,vramFreeMb:8192}],cpuModel:'fixture',cpuCores:8,cpuThreads:16,ramTotalMb:16384,ramAvailableMb:14336,cudaAvailable:true,cudaVersion:'12.8',hasAmdGpu:false,totalVramMb:8192,platform:'win32',arch:'x64'}
@@ -31,7 +31,25 @@ it('does not silently replace a manual model or shrink an explicit context after
  const variants=evaluateVariants({...laptop,ramAvailableMb:4096,gpus:[]})
  const result=resolveModelSelection(variants,{lastQuant:'27-UD-Q4_K_XL',ctxSize:262144,modelSelectionMode:'manual',contextSelectionMode:'manual'})
  expect(result.quant).toBe('27-UD-Q4_K_XL');expect(result.context).toBe(262144);expect(result.canLaunch).toBe(false)
+ expect(result.canAttemptLaunch).toBe(true)
  expect(resolveModelSelection(variants,{lastQuant:'retired-model',ctxSize:null,modelSelectionMode:'manual'})).toMatchObject({quant:'retired-model',canLaunch:false})
+})
+it('allows a user launch attempt without an affirmative RAM estimate, preserving the requested context',()=>{
+ const resources={...laptop,gpus:[],ramAvailableMb:2048}
+ const variants=evaluateVariants(resources)
+ const selection=resolveModelSelection(variants,{lastQuant:'27-UD-IQ2_XXS',ctxSize:24576,modelSelectionMode:'manual',contextSelectionMode:'manual'})
+ expect(selection.canLaunch).toBe(false);expect(selection.canAttemptLaunch).toBe(true)
+ expect(()=>computeOptimalArgs(resources,selection.quant,24576)).toThrow('Insufficient')
+ expect(computeOptimalArgs(resources,selection.quant,24576,true)).toMatchObject({ctxSize:24576,nGpuLayers:0})
+ expect(()=>computeOptimalArgs(resources,selection.quant,1048576,true)).toThrow('Invalid context')
+ const automatic=resolveModelSelection(variants,{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'})
+ expect(automatic.quant).toBe('27-UD-IQ2_XXS');expect(automatic.context).toBe(16384);expect(automatic.canAttemptLaunch).toBe(true)
+})
+it('keeps the accepted quant at startup even when auto recommendations change during setup',()=>{
+ const variants=evaluateVariants({...laptop,ramTotalMb:65536,ramAvailableMb:50000,gpus:[{...laptop.gpus[0],vramFreeMb:24576,vramTotalMb:24576}]})
+ const preferences={lastQuant:'27-UD-IQ2_XXS',ctxSize:24576,modelSelectionMode:'auto' as const,contextSelectionMode:'manual' as const}
+ expect(resolveModelSelection(variants,preferences).quant).not.toBe(preferences.lastQuant)
+ expect(resolveModelLaunchSelection(variants,preferences)).toMatchObject({quant:preferences.lastQuant,context:24576,canAttemptLaunch:true})
 })
 it.each(['win32','linux','darwin'] as const)('uses the same 128K-or-smaller default in the selector and server launch on %s',platform=>{
  const shared=platform==='darwin'
@@ -43,7 +61,7 @@ it.each(['win32','linux','darwin'] as const)('uses the same 128K-or-smaller defa
   const args=computeOptimalArgs(resources,variant.quant)
   expect(selection.context,variant.quant).toBe(Math.min(131072,variant.maxCtx))
   expect(args.ctxSize,variant.quant).toBe(selection.context)
-  expect(variant.selectableMaxCtx).toBe(variant.maxCtx)
+  expect(variant.selectableMaxCtx).toBeGreaterThanOrEqual(variant.maxCtx)
   expect(selection.canLaunch).toBe(true)
  }
  const large=variants.find(v=>v.quant==='27-UD-Q4_K_XL')!

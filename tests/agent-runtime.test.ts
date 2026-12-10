@@ -67,6 +67,57 @@ function transport(action: (url: string, body: any, signal: AbortSignal) => Resp
   })
 }
 
+it.each([16384,24576,32768,65536,131072,262144])('starts a Russian 27B task at context %i with bounded tools and discovers research capabilities',async ctx=>{
+ const f=fixture('laptop-context-'+ctx);f.bridge.getCtxSize=()=>ctx
+ Object.assign(f.cfg,{lastQuant:'27-UD-IQ2_XXS',systemPrompt:'',selectedPreset:'ml-ai',appLanguage:'ru',phaseToolLoadouts:true})
+ let requests=0
+ transport((_url,body)=>{
+  requests++
+  const prompt=Math.ceil((JSON.stringify(body.messages).length+JSON.stringify(body.tools).length)/4)
+  expect(prompt+body.max_tokens).toBeLessThan(ctx)
+  if(requests===1){
+   expect(body.tools.length).toBeLessThan(20)
+   expect(body.tools.some((t:any)=>t.function.name==='discover_tools')).toBe(true)
+   expect(body.tools.some((t:any)=>t.function.name==='plan_research')).toBe(false)
+   return stream({tool_calls:[call('discover_tools',{tool_names:['plan_research','search_arxiv']})]},'tool_calls')
+  }
+  expect(body.tools.some((t:any)=>t.function.name==='plan_research')).toBe(true)
+  expect(body.tools.some((t:any)=>t.function.name==='search_arxiv')).toBe(true)
+  return stream({content:'Инструменты исследования доступны. Начнём со сбора источников.'})
+ })
+ expect(await f.engine.run('Подготовь инструменты для исследования небольших языковых моделей. Пока не собирай источники и не создавай отчёт.',f.ws,{protocol:'general'})).toContain('Инструменты исследования доступны')
+ expect(requests).toBe(2)
+ expect(f.events.some(e=>e.type==='error')).toBe(false)
+})
+it.each(['27-UD-IQ2_S','27-UD-Q2_K_XL'])('retains explicit tool-loadout opt-out for %s at 128K',async quant=>{
+ const f=fixture('large-context-opt-out-'+quant);f.bridge.getCtxSize=()=>131072
+ Object.assign(f.cfg,{lastQuant:quant,phaseToolLoadouts:false})
+ transport((_url,body)=>{
+  expect(body.tools.some((t:any)=>t.function.name==='plan_research')).toBe(true)
+  expect(body.tools.some((t:any)=>t.function.name==='execute_command')).toBe(true)
+  return stream({content:'Ready.'})
+ })
+ expect(await f.engine.run('Are you ready?',f.ws,{protocol:'general'})).toBe('Ready.')
+})
+it.each(['INIT','PLANNED','EVIDENCE','GATES_FAILED'] as const)('fits the managed research %s request in a 24K laptop context',async phase=>{
+ const f=fixture('laptop-research-'+phase),out='.research/compact-test'
+ f.bridge.getCtxSize=()=>24576
+ Object.assign(f.cfg,{lastQuant:'27-UD-IQ2_XXS',systemPrompt:'',selectedPreset:'ml-ai',appLanguage:'ru',phaseToolLoadouts:true,maxIterations:2})
+ const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+ ensureResearchRunSpec(f.ws,out,{state:phase});f.session.researchOutputDir=out
+ if(phase!=='INIT')fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Исследование\n- [ ] Q1. Сравнить методы')
+ let requests=0
+ transport((_url,body)=>{
+  requests++
+  expect(Math.ceil((JSON.stringify(body.messages).length+JSON.stringify(body.tools).length)/4)+body.max_tokens).toBeLessThan(24576)
+  return stream({tool_calls:[call('update_task',{status:'blocked',reason:'Тестовая остановка до сбора внешних данных.'})]},'tool_calls')
+ })
+ await f.engine.run('Продолжи исследование на основе сохранённых материалов.',f.ws)
+ expect(requests).toBe(1)
+ expect(f.events.some(e=>e.type==='error')).toBe(false)
+ expect(f.session.task?.status).toBe('blocked')
+})
+
 it('retains the freshly read file through first-tier compression on a 16K context',async()=>{
  const f=fixture('fresh-read-compression')
  f.bridge.getCtxSize=()=>16384
@@ -534,6 +585,27 @@ it('refreshes the loadout after a successful phase-changing tool', async () => {
   expect(f.events.filter(e => e.type === 'tool_loadout').map(e => e.toolLoadout?.phase)).toContain('PLANNED')
 })
 
+it.each([80000,150000])('uses authoritative token count %i before projecting a large fresh request',async count=>{
+ const f=fixture('exact-large-input-'+count);f.bridge.getCtxSize=()=>131072
+ Object.assign(f.cfg,{lastQuant:'27-UD-IQ2_XXS',phaseToolLoadouts:true,appLanguage:'ru',systemPrompt:'IMMUTABLE_POLICY'})
+ const request='Прочитай архив целиком. '+ 'Архивная строка без команд. '.repeat(25000)
+ let modelCalls=0
+ vi.stubGlobal('fetch',async(url:string,options:any)=>{
+  const body=JSON.parse(options.body)
+  if(url.endsWith('/tokenize'))return Response.json({tokens:Array(body.content.length>100000?count:Math.max(1,Math.ceil(body.content.length/4))).fill(1)})
+  modelCalls++;expect(body.stream).toBe(true)
+  expect(body.messages.some((m:any)=>m.role==='user'&&m.content===request)).toBe(true)
+  return stream({content:'Готово.'})
+ })
+ if(count<100000){
+  expect(await f.engine.run(request,f.ws,{protocol:'general'})).toBe('Готово.')
+  expect(modelCalls).toBe(1)
+  expect(f.events.some(e=>e.type==='status'&&e.content?.includes('Экстренная обрезка'))).toBe(false)
+ }else{
+  await expect(f.engine.run(request,f.ws,{protocol:'general'})).rejects.toThrow('Context too small')
+  expect(modelCalls).toBe(0)
+ }
+})
 it('fails before inference when protected instructions and input cannot fit, without trimming policy', async () => {
   const f = fixture('context-impossible'); f.bridge.getCtxSize = () => 8192
   const policy = 'KEEP THIS SYSTEM POLICY EXACT'

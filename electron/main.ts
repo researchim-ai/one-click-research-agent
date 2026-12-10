@@ -72,7 +72,7 @@ if (process.env.ELECTRON_NO_SANDBOX || process.argv.includes('--no-sandbox')) {
   app.commandLine.appendSwitch('disable-gpu-sandbox')
 }
 import { detect, evaluateVariants, loadModelArch, getArch, applyGpuPreferences, reclaimOwnedGpuMemory, MODEL_FAMILIES } from './resources'
-import { resolveModelSelection } from '../model-selection'
+import { resolveModelLaunchSelection } from '../model-selection'
 import * as modelManager from './model-manager'
 import * as serverManager from './server-manager'
 import * as config from './config'
@@ -523,18 +523,18 @@ async function prepareAppWebSearch(conf: Pick<config.AppConfig, 'webSearchProvid
   })
 }
 
-function syncAutomaticModelSelection(forDownload=false) {
+function prepareSelectedModel(forDownload=false) {
   // Disk downloads do not allocate inference memory. Preserve explicit choices
   // even when memory is occupied; modelManager.download validates the catalog.
   const cfg=config.load()
-  if(forDownload && cfg.modelSelectionMode==='manual'){
+  if(forDownload){
     modelManager.setSelectedQuant(cfg.lastQuant)
     return
   }
   if(serverManager.isRunning())return
   const variants=evaluateVariants(applyGpuPreferences(detectForRecommendation(),cfg.gpuMode,cfg.gpuIndex))
-  const selection=resolveModelSelection(variants,cfg)
-  if(!selection.canLaunch)throw new Error(config.get('appLanguage')==='ru'?'Недостаточно доступной памяти для выбранной модели и контекста. Измените настройки или освободите память.':'Insufficient available memory for the selected model and context. Change settings or free memory.')
+  const selection=resolveModelLaunchSelection(variants,cfg)
+  if(!selection.canAttemptLaunch)throw new Error(config.get('appLanguage')==='ru'?'Выберите поддерживаемую модель и допустимый для неё контекст.':'Choose a supported model and a valid context size.')
   modelManager.setSelectedQuant(selection.quant)
   if(cfg.contextSelectionMode==='auto')config.save({ctxSize:selection.context})
 }
@@ -677,7 +677,7 @@ function registerIpcHandlers() {
     if(isAgentRunning())throw new Error(config.get('appLanguage')==='ru'?'Сначала завершите или остановите активные задачи: модель используется агентом.':'Finish or stop active tasks before restarting the model.')
     await serverManager.stop()
     if (!serverManager.isReady()) throw new Error('llama-server не установлен')
-    syncAutomaticModelSelection()
+    prepareSelectedModel()
     let modelPath = modelManager.getModelPath()
     if (!modelPath) {
       // No file on disk for the currently selected variant — e.g. the user
@@ -753,7 +753,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('download-model', async () => {
     if (!mainWindow) throw new Error('No window')
-    syncAutomaticModelSelection(true)
+    prepareSelectedModel(true)
     return modelManager.download(mainWindow)
   })
 
@@ -765,7 +765,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('start-server', async () => {
     if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
-    syncAutomaticModelSelection()
+    prepareSelectedModel()
     let modelPath = modelManager.getModelPath()
     if (!modelPath && config.get('modelSelectionMode')==='auto' && mainWindow) modelPath=await modelManager.download(mainWindow)
     if (!modelPath) throw new Error('Модель не скачана')
@@ -788,7 +788,7 @@ function registerIpcHandlers() {
       await serverManager.ensureBinary(mainWindow)
     }
 
-    if (!serverManager.isRunning()) syncAutomaticModelSelection()
+    if (!serverManager.isRunning()) prepareSelectedModel()
     let modelPath = modelManager.getModelPath()
     if (!modelPath) {
       modelPath = await modelManager.download(mainWindow)

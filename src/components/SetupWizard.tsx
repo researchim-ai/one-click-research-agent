@@ -187,8 +187,6 @@ export function SetupWizard({
     null;
 
   const needsDeviceDetection=Boolean(!status?.llamaReady && resources?.hasVulkanGpu && !availableGpus.length);
-  const downloadOnly = Boolean(selected && !selected.fits && !needsDeviceDetection);
-  const [downloadNotice,setDownloadNotice]=useState('');
 
   const persistSelection = async (patch:Partial<AppConfig>, quant?:string) => {
     try {
@@ -232,7 +230,6 @@ export function SetupWizard({
   };
 
   const handleSelectVariant = async (quant: string) => {
-    setDownloadNotice('');
     setModelMode('manual');
     setSelectedQuant(quant);
     const v = variants.find((vi) => vi.quant === quant);
@@ -243,7 +240,6 @@ export function SetupWizard({
   };
 
   const handleSelectFamily = async (familyId: string) => {
-    setDownloadNotice('');
     setModelMode('manual');
     const family = families.find((f) => f.id === familyId);
     if (!family) return;
@@ -295,7 +291,7 @@ export function SetupWizard({
 
   const handleStart = async () => {
     if (backendBusy) return;
-    if (!selection.canLaunch && !needsDeviceDetection) { setError(L?'Недостаточно доступной памяти для выбранной модели и контекста.':'Insufficient available memory for the selected model and context.');setPhase('error');return; }
+    if (!selection.canAttemptLaunch && !needsDeviceDetection) { setError(L?'Выберите поддерживаемую модель и допустимый для неё контекст.':'Choose a supported model and a valid context size.');setPhase('error');return; }
     if (
       selectedQuant.startsWith("4-") &&
       isKnownUnsupportedQwen4Backend(backendTag)
@@ -380,7 +376,7 @@ export function SetupWizard({
       const freshVariants=await window.api.getModelVariants({gpuMode:selectedGpuMode,gpuIndex:selectedGpuIndex});
       setResources(await window.api.detectResources());
       const verified=resolveModelSelection(freshVariants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
-      if(!verified.canLaunch)throw new Error(L?'После проверки оборудования недостаточно доступной памяти. Освободите память или измените модель и контекст.':'Insufficient memory after hardware detection. Free memory or change the model and context.');
+      if(!verified.canAttemptLaunch)throw new Error(L?'Выберите поддерживаемую модель и допустимый для неё контекст.':'Choose a supported model and a valid context size.');
       setVariants(freshVariants);setSelectedQuant(verified.quant);setSelectedCtx(verified.context);
       if(verified.variant)setSelectedFamilyId(verified.variant.family);
       await window.api.selectModelVariant(verified.quant);
@@ -435,17 +431,6 @@ export function SetupWizard({
     }
   };
 
-  const handleDownloadOnly = async () => {
-    setModelMode('manual');setPhase('downloading');setError(null);setDownloadNotice('');
-    try {
-      await window.api.selectModelVariant(selectedQuant);
-      await window.api.saveConfig({lastQuant:selectedQuant,modelSelectionMode:'manual'});
-      const current=await window.api.getStatus();
-      if(!current.modelDownloaded)await window.api.downloadModel();
-      setDownloadNotice(L?'Файлы модели готовы. Для запуска освободите память или выберите другое устройство.':'Model files are ready. Free memory or select another device to run it.');
-      setPhase('idle');
-    } catch(error) {setError(setupErrorText(error));setPhase('error');}
-  };
 
   const elapsed = startTime ? Math.round((Date.now() - startTime) / 1000) : 0;
   const elapsedStr =
@@ -607,7 +592,7 @@ export function SetupWizard({
                   </div>
                   <SetupIcon name="chip" />
                 </div>
-                <ModelSelectionControls unavailableModel={variants.length>0&&!variants.some(v=>v.quant===selectedQuant)} unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage} problem={variants.length>0&&!selection.canLaunch&&!needsDeviceDetection}/>
+                <ModelSelectionControls unavailableModel={variants.length>0&&!variants.some(v=>v.quant===selectedQuant)} invalidContext={Boolean(selected)&&!selection.canAttemptLaunch&&!needsDeviceDetection} unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage} problem={variants.length>0&&!selection.canLaunch&&!needsDeviceDetection}/>
                 <div
                   className="setup-models"
                   role="group"
@@ -674,7 +659,7 @@ export function SetupWizard({
                             >
                               {displayQuant(v.quant)} ·{" "}
                               {formatSize(v.sizeMb, appLanguage)}
-                              {!v.fits ? L ? ' · сейчас не хватает памяти для запуска' : ' · insufficient memory to run now' : ''}
+                              {!v.fits ? L ? ' · память уточнится при запуске' : ' · memory checked at launch' : ''}
                               {v.recommended
                                 ? L
                                   ? " · рекомендуется"
@@ -931,12 +916,11 @@ export function SetupWizard({
                   <p>{error}</p>
                 </div>
               )}
-              {downloadNotice && <p role="status" className="setup-action-hint">{downloadNotice}</p>}
               <button
                 type="button"
                 className="setup-launch"
-                disabled={isRunning || (!downloadOnly && (backendRequired || (!selection.canLaunch&&!needsDeviceDetection)))}
-                onClick={phase === "done" ? onComplete : downloadOnly ? handleDownloadOnly : handleStart}
+                disabled={isRunning || backendRequired || (!selection.canAttemptLaunch&&!needsDeviceDetection)}
+                onClick={phase === "done" ? onComplete : handleStart}
               >
                 {isRunning ? (
                   <>
@@ -955,8 +939,6 @@ export function SetupWizard({
                       ? L
                         ? "Перейти к задачам"
                         : "Open workspace"
-                      : downloadOnly
-                        ? L ? 'Скачать выбранную модель' : 'Download selected model'
                       : phase === "error"
                         ? L ? "Повторить запуск" : "Try again"
                         : L
@@ -969,7 +951,7 @@ export function SetupWizard({
               <p
                 className={`setup-action-hint ${backendRequired ? "needs-action" : ""}`}
               >
-                {backendRequired && !downloadOnly
+                {backendRequired
                   ? L
                     ? "Сначала обновите движок кнопкой выше."
                     : "Update the engine above to continue."

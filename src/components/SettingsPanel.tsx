@@ -494,6 +494,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
           {tab === 'model' && (
             <>
             <ModelSelectionControls unavailableModel={variants.length>0&&!variants.some(v=>v.quant===selectedQuant)} unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage}
+              invalidContext={variants.some(v=>v.quant===selectedQuant)&&!resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'}).canAttemptLaunch}
               problem={(!modelIsRunning||dirty)&&variants.length>0&&!resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'}).canLaunch}/>
             <ModelTab
               appLanguage={appLanguage}
@@ -970,7 +971,7 @@ function ModelTab({
                   <div className={`text-[11px] mt-0.5 ${v.fits ? 'text-zinc-500' : 'text-amber-400'}`}>
                     {formatSize(v.sizeMb, appLanguage)}
                     {v.fits && <> · {appLanguage === 'ru' ? 'макс.' : 'max'} ctx {formatCtx(v.maxCtx)} · {v.mode === 'full_gpu' ? 'GPU' : v.mode === 'hybrid' ? 'GPU+CPU' : 'CPU'}</>}
-                    {!v.fits && (appLanguage === 'ru' ? ' · сейчас недостаточно памяти для запуска' : ' · currently insufficient memory to run')}
+                    {!v.fits && (appLanguage === 'ru' ? ' · расчёт не подтвердил размещение; можно попробовать' : ' · placement estimate uncertain; launch can be attempted')}
                   </div>
                 </div>
                 {isSel && <span className="text-blue-400 shrink-0 text-sm">✓</span>}
@@ -991,18 +992,18 @@ function ModelTab({
           ? 'Qwen4: n-gram-таблица читается через RAM и mmap с диска; вычислительные слои размещаются на GPU по доступной памяти. Метка GPU относится к вычислительным слоям. Окончательное размещение выбирает llama.cpp при запуске.'
           : 'Qwen4: the n-gram table uses host memory and memory-mapped disk reads; compute layers use available GPU memory. The GPU label refers to compute layers. llama.cpp determines the final placement at startup.'}</p>}
         <p className="text-xs text-zinc-500 mb-3">
-          {appLanguage === 'ru' ? 'Рекомендованный максимум для текущей квантизации:' : 'Recommended max for current quantization:'} {formatCtx(maxCtx)}
+          {appLanguage === 'ru' ? 'Рекомендованный максимум для текущей квантизации:' : 'Recommended max for current quantization:'} {maxCtx>0 ? formatCtx(maxCtx) : appLanguage==='ru' ? 'оценка недоступна' : 'estimate unavailable'}
         </p>
         {selectableMaxCtx > maxCtx && (
           <p className="text-xs text-zinc-500 mb-3">
-            {appLanguage === 'ru' ? 'Доступный максимум с offload в GPU+CPU:' : 'Available max with GPU+CPU offload:'} {formatCtx(selectableMaxCtx)}
+            {appLanguage === 'ru' ? 'Предел контекста модели (не оценка памяти):' : 'Model context limit (not a memory estimate):'} {formatCtx(selectableMaxCtx)}
           </p>
         )}
         {selectedVariant && selectedVariant.fullGpuMaxCtx > 0 && selectedVariant.fullGpuMaxCtx < selectableMaxCtx && (
           <p className="text-xs text-zinc-500 mb-3">
             {appLanguage === 'ru'
-              ? <><span className="text-blue-400">Синий</span> = полностью в GPU, <span className="text-amber-400">янтарный</span> = часть слоев и/или KV уйдет в CPU/RAM.</>
-              : <><span className="text-blue-400">Blue</span> = fully in GPU, <span className="text-amber-400">amber</span> = some layers and/or KV will go to CPU/RAM.</>}
+              ? <><span className="text-blue-400">Синий</span> = полностью в GPU, <span className="text-amber-400">янтарный</span> = размещение требует проверки; возможен перенос слоёв/KV в RAM.</>
+              : <><span className="text-blue-400">Blue</span> = fully in GPU, <span className="text-amber-400">amber</span> = placement needs checking; layers/KV may use RAM.</>}
           </p>
         )}
         <div className="flex flex-wrap gap-2">

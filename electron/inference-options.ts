@@ -10,8 +10,11 @@ export function hostPromptCacheMb(availableRamMb:number):number {
   return Math.min(1024,Math.floor(availableRamMb*0.05/128)*128)
 }
 
-export function physicalBatchSize(backend: string, override?: number | null): number {
-  if (override == null) return backend === 'vulkan' ? 128 : 512
+export function physicalBatchSize(backend: string, override?: number | null, vramBudgetMb?:number): number {
+  // Prefill scratch buffers matter on laptop GPUs, independently of GGUF size.
+  // Preserve explicit tuning; use smaller microbatches on 8–12 GiB devices.
+  const smallGpu=typeof vramBudgetMb==='number' && Number.isFinite(vramBudgetMb) && vramBudgetMb>0 && vramBudgetMb<=12288
+  if (override == null) return backend === 'vulkan' || smallGpu ? 128 : 512
   if (![128, 256, 512, 1024].includes(override)) throw new Error('Для рабочего буфера укажите 128, 256, 512 или 1024.')
   return override
 }
