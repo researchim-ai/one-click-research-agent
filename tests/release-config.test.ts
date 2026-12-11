@@ -28,7 +28,7 @@ it('validates the complete packaging configuration against the installed builder
 // Resolve the real CLI and YAML together: --arm64 alone does not override
 // explicit target.arch entries in electron-builder 25.
 function plan(command: string, platform: any, section: string) {
-  const cli = command.slice(command.indexOf('electron-builder') + 'electron-builder'.length).trim().split(/\s+/)
+  const cli = command.replace(/^.*?electron-builder(?:\/cli\.js)?\s+/, '').split(/\s+/)
   const args = configureBuildCommand(createYargs()).exitProcess(false).parse(cli)
   const raw = normalizeOptions(args).targets.get(platform)
   return computeArchToTargetNamesMap(raw, { platformSpecificBuildOptions: config[section] }, platform)

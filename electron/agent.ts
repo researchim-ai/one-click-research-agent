@@ -636,14 +636,17 @@ async function calibrateTokenRatio(): Promise<void> {
 // - system.compact    → small-context system prompt
 // - system.summarize  → conversation-history compaction prompt
 
+function currentPromptDate(): string {
+  return new Date().toLocaleDateString('sv-SE')
+}
+
 function getOsInfo(): string {
   const platform = process.platform
   const isWin = platform === 'win32'
   const isMac = platform === 'darwin'
   const osName = isWin ? 'Windows' : isMac ? 'macOS' : 'Linux'
   const shell = isWin ? 'PowerShell/cmd' : (process.env.SHELL?.split('/').pop() ?? 'bash')
-  const now = new Date()
-  const isoDate = now.toISOString().slice(0, 10)
+  const isoDate = currentPromptDate()
   const lang = doGetConfig().appLanguage ?? 'ru'
   const langLabel = lang === 'ru' ? 'Russian (русский)' : 'English'
   return `\n\n## Environment\n- **OS**: ${osName} (${process.arch})\n- **Shell**: ${shell}\n- **Today**: ${isoDate}\n- **Response language**: ${langLabel} — you MUST respond in this language.\n` +
@@ -1406,8 +1409,7 @@ interface StreamResult {
   toolCalls: any[] | undefined
   rawToolCalls: any[] | undefined
   finishReason: string | null
-  elapsedMs: number
-  estimatedOutputTokens: number
+  tokensPerSecond?: number
 }
 
 /**
@@ -1519,6 +1521,7 @@ async function streamLlmResponse(
   let lastEmitMs = 0
   let lastToolStreamMs = 0
   let lastStreamStatsEmitMs = 0
+  let firstOutput: { at: number; tokens: number } | undefined
   const EMIT_INTERVAL_MS = 150 // max ~7 UI updates per second
   const STREAM_STATS_INTERVAL_MS = 500
   let finishReason: string | null = null
@@ -1676,14 +1679,17 @@ async function streamLlmResponse(
         }
       }
 
-      // Emit tokens/s during any generation — thinking or visible (throttled)
+      // Start the live estimate at the first generated delta, after prefill.
       const now = Date.now()
-      const elapsedMs = now - startMs
-      if (elapsedMs >= 300 && now - lastStreamStatsEmitMs >= STREAM_STATS_INTERVAL_MS) {
+      if (!firstOutput && (delta.content || delta.reasoning_content || delta.tool_calls?.length)) {
+        firstOutput = { at: now, tokens: estimateTokens(accContent) }
+      }
+      const generationMs = firstOutput ? now - firstOutput.at : 0
+      if (firstOutput && generationMs >= 300 && now - lastStreamStatsEmitMs >= STREAM_STATS_INTERVAL_MS) {
         lastStreamStatsEmitMs = now
-        const est = estimateTokens(accContent)
+        const est = estimateTokens(accContent) - firstOutput.tokens
         if (est > 0) {
-          emitStream({ type: 'stream_stats', tokensPerSecond: Math.round((est * 1000) / elapsedMs) })
+          emitStream({ type: 'stream_stats', tokensPerSecond: Math.round((est * 1000) / generationMs) })
         }
       }
     }
@@ -1755,8 +1761,16 @@ async function streamLlmResponse(
   if (serverUsage || serverTimings) {
     debugLog('INFERENCE', JSON.stringify({ elapsedMs, usage: serverUsage, timings: serverTimings }))
   }
-  const estimatedOutputTokens = serverUsage?.completion_tokens ?? estimateTokens(accContent)
-  return { content: accContent, toolCalls, rawToolCalls, finishReason, elapsedMs, estimatedOutputTokens }
+  const measuredRate = serverTimings?.predicted_per_second
+  const generationMs = firstOutput ? Date.now() - firstOutput.at : 0
+  const generatedTokens = (serverUsage?.completion_tokens ?? estimateTokens(accContent)) - (firstOutput?.tokens ?? 0)
+  let tokensPerSecond: number | undefined
+  if (typeof measuredRate === 'number' && Number.isFinite(measuredRate) && measuredRate > 0) {
+    tokensPerSecond = Math.round(measuredRate)
+  } else if (generationMs >= 300 && generatedTokens > 0) {
+    tokensPerSecond = Math.round(generatedTokens * 1000 / generationMs)
+  }
+  return { content: accContent, toolCalls, rawToolCalls, finishReason, tokensPerSecond }
 }
 
 // ---------------------------------------------------------------------------
@@ -2737,14 +2751,31 @@ function getResearchTailMaxChars(): number {
   return Math.floor(clamped * runtime.calibratedRatio)
 }
 
-/**
- * Append the disk-backed research working set as a transient TAIL user message.
- *
- * Prefix-cache discipline: the returned array is used only for the LLM call. The
- * persistent `messages` stay append-only and the system prompt is never mutated,
- * so llama-server keeps its KV-cache prefix (context checkpoints) valid between
- * iterations. Returns the same array reference when not in a research run.
- */
+function withLiveSearchGuidance(msgs: Message[], managedResearch: boolean): Message[] {
+  const systemIndex = msgs.findIndex(message => message.role === 'system')
+  if (systemIndex < 0) return msgs
+  const system = msgs[systemIndex]
+  const content = system.content ?? ''
+  const dateLine = /^- \*\*Today\*\*: \d{4}-\d{2}-\d{2}$/m
+  // Chats supplied by an external bridge may have a bare system prompt.
+  if (!dateLine.test(content) && !managedResearch && !msgs.some(message =>
+    message.tool_calls?.some(call => isSearchSourceTool(call.function?.name) || call.function?.name === ROUTER_SEARCH_TOOL)
+  )) return msgs
+  // Saved chats retain their original system prompt. Refresh the date and add
+  // the current search rules in the request only. They are stable within the day.
+  const today = currentPromptDate()
+  const searchGuidance = [
+    '## Search and freshness',
+    `Current local date: ${today}. Use this date for relative requests. Keep user date ranges and source restrictions fixed. For arXiv freshness use submittedDate descending and pass the requested date bounds.`,
+    'A timeout, HTTP 429 or 5xx means the provider failed. Switch to another allowed provider when possible instead of repeating an unchanged request. Report gaps if the allowed sources cannot answer. A successful empty result has a different meaning.',
+    'Before answering, check listed dates against the requested period and report the period actually covered. Keep older background separate. For papers give the original date and a canonical link. Check key numerical or methodological claims against primary text and cite it. If only the abstract supports a claim, say so. Omit unsupported claims.',
+  ].join('\n')
+  const request = msgs.slice()
+  request[systemIndex] = { ...system, content: content.replace(dateLine, `- **Today**: ${today}`) + '\n\n' + searchGuidance }
+  return request
+}
+
+/** Append the current research working set without modifying the saved system prompt. */
 function appendResearchTail(msgs: Message[]): Message[] {
   const session = runtime.currentBridge?.getSession()
   if (session) {
@@ -3804,17 +3835,19 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   let commandLoopNudged = false
   let completionHistoryBoundary: number | undefined
   const requestView = (history: Message[]) => {
-    if (session.task?.protocol === 'research' && runtime.activeResearchOutputDir
+    const managedResearch = session.task?.protocol === 'research' && Boolean(runtime.activeResearchOutputDir)
+    if (managedResearch && runtime.activeResearchOutputDir
       && isResearchReportReady(runtime.workspace,runtime.activeResearchOutputDir)) {
       completionHistoryBoundary ??= history.length
       // Final artifacts supersede earlier drafts. Preserve all user instructions
       // and any subsequent tool exchange, without rewriting the saved chat.
-      return appendResearchTail(researchCompletionHistory(history,completionHistoryBoundary))
+      return withLiveSearchGuidance(appendResearchTail(researchCompletionHistory(history,completionHistoryBoundary)), managedResearch)
     }
     completionHistoryBoundary = undefined
     const request = appendResearchTail(history)
-    return session.task?.protocol === 'research' && runtime.activeResearchOutputDir
+    const projected = managedResearch
       ? retainRequestObservations(history, request, Math.min(10000, Math.max(1000, Math.floor(getMessageBudget()*runtime.calibratedRatio*.12)))) : request
+    return withLiveSearchGuidance(projected, managedResearch)
   }
   for (let i = 0; i < getMaxIterations(); i++) {
     if (doIsCancelRequested()) {
@@ -4020,7 +4053,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
           try {
             const retryController = new AbortController()
             runtime.currentAbort = retryController
-            const retryMessages = appendResearchTail(messages)
+            const retryMessages = requestView(messages)
             const remainingOutput = ctxTokens() - toolsOverheadTokens() - await countContextTokensAccurate(retryMessages) - 64
             if (remainingOutput < 256) return finishAgentError(session, messages, 'Context budget exhausted after recovery: required messages and tools do not fit. No new tools were executed.')
             streamResult = await streamLlmResponse(apiUrl, retryMessages, fullResponse, retryController.signal, Math.min(getMaxResponseTokens(), remainingOutput), retryTemp)
@@ -4038,9 +4071,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     const rawToolCalls = streamResult.rawToolCalls
     const finishReason = streamResult.finishReason
 
-    if (streamResult.elapsedMs > 0 && streamResult.estimatedOutputTokens > 0) {
-      const tokPerSec = Math.round((streamResult.estimatedOutputTokens * 1000) / streamResult.elapsedMs)
-      doEmit({ type: 'stream_stats', tokensPerSecond: tokPerSec })
+    if (streamResult.tokensPerSecond !== undefined) {
+      doEmit({ type: 'stream_stats', tokensPerSecond: streamResult.tokensPerSecond })
     }
 
     // --- Truncated tool call handling ---

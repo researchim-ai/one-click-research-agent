@@ -12,6 +12,7 @@ CRITICAL — preserve these sections:
 9. **NEXT ACTION**: What should happen immediately next?
 
 Rules:
+- Keep provider failures distinct from empty results. Preserve observed publication dates and whether a finding comes from metadata, an abstract or inspected primary text.
 - Be concise but preserve crucial evidence, paths, and errors verbatim.
 - Use bullet points, not prose.
 - Separate confirmed facts from assumptions.

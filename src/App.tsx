@@ -8,7 +8,6 @@ import { usePanelFocus } from './hooks/usePanelFocus'
 import { useResizable } from './hooks/useResizable'
 import { Sidebar } from './components/Sidebar'
 import { EditorTabs } from './components/EditorTabs'
-import { CodeEditor } from './components/CodeEditor'
 import { MarkdownViewer } from './components/MarkdownViewer'
 import { MediaViewer } from './components/MediaViewer'
 import { Chat, type CodeReference } from './components/Chat'
@@ -29,13 +28,15 @@ import { RunActivityDrawer } from './components/RunActivityDrawer'
 import { useRunActivity } from './hooks/useRunActivity'
 import { TitleBar } from './components/TitleBar'
 import { AppBrand } from './components/AppBrand'
-import { DiffViewer } from './components/DiffViewer'
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react'
 import { normalizeExternalHttpUrl } from './utils/external-links'
 import { RESEARCH_PROFILES } from '../research-profiles'
 import type { ResearchPresetId } from '../research-presets'
 import { makeResearchRunDirFromTopic } from '../research-slug'
 import { normalizeAllowedSearchTools, searchSourceLabel } from '../search-sources'
+
+const CodeEditor = lazy(() => import('./components/CodeEditor').then(module => ({ default: module.CodeEditor })))
+const DiffViewer = lazy(() => import('./components/DiffViewer').then(module => ({ default: module.DiffViewer })))
 
 export function App() {
   const [layout, chooseLayout] = useWorkspaceLayout()
@@ -749,13 +750,13 @@ export function App() {
               {/* Editor */}
               <div className="flex-1 flex flex-col overflow-hidden bg-[#0d1117]">
                 {taskOverview ? <TaskDashboard task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} onSend={sendMessage} onResearch={openNewResearch} workspace={workspace} onOpenFile={openWorkspaceFile} onCompose={focusConversation} /> : diffView ? (
-                  <DiffViewer
+                  <Suspense fallback={null}><DiffViewer
                     filePath={diffView.filePath}
                     original={diffView.original}
                     modified={diffView.modified}
                     onClose={() => setDiffView(null)}
                     appLanguage={appLanguage}
-                  />
+                  /></Suspense>
                 ) : (
                   <>
                     <EditorTabs
@@ -790,7 +791,7 @@ export function App() {
                         appLanguage={appLanguage}
                       />
                     ) : activeFile ? (
-                      <CodeEditor
+                      <Suspense fallback={null}><CodeEditor
                         file={activeFile}
                         workspace={workspace}
                         onAttachCode={addCodeRef}
@@ -799,7 +800,7 @@ export function App() {
                         onAfterSave={() => refreshFile(activeFile.path, true)}
                         onBreadcrumbClick={dirPath => { setBreadcrumbExpandTo(dirPath); showFiles() }}
                         appLanguage={appLanguage}
-                      />
+                      /></Suspense>
                     ) : activeResearchDir ? (
                       <ResearchDashboard
                         key={scope + activeResearchDir}

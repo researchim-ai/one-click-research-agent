@@ -16,10 +16,15 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - "!dist-electron/agent-worker.js"
 
 # Ship the editable prompt templates to <resources>/prompts so both the main
 # process and the agent worker can read (and users can override) them.
 extraResources:
+  # Keep the worker on disk beside the unpacked dependency tree. An ordinary
+  # resource copy does not depend on the ASAR unpack filter matching its path.
+  - from: dist-electron/agent-worker.js
+    to: app.asar.unpacked/dist-electron/agent-worker.js
   - from: prompts
     to: prompts
     filter:
@@ -35,9 +40,6 @@ asarUnpack:
   # Unpacking all production node_modules is the robust fix (covers full transitive closure and
   # survives dependency changes); Electron still resolves them for the main process too.
   - "node_modules/**"
-  # worker_threads use a vanilla Node module loader, so keep the worker entry on the real
-  # filesystem; otherwise packaged builds silently lose the agent worker before the first request.
-  - "dist-electron/agent-worker.js"
 
 # Wrap the Linux executable so AppImage launches with --no-sandbox from process
 # start (Chromium's setuid sandbox cannot be root:4755 inside the FUSE mount, and
@@ -75,8 +77,6 @@ mac:
   minimumSystemVersion: '13.0'
   target:
     - target: dmg
-      arch: [x64, arm64]
-    - target: zip
       arch: [x64, arm64]
   icon: build/icons/icon.icns
   category: public.app-category.developer-tools

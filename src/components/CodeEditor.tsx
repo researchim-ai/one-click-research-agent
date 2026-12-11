@@ -1,3 +1,4 @@
+import '../utils/local-monaco'
 import { useCallback, useEffect, useRef, useState, memo, type MouseEvent } from 'react'
 import Editor from '@monaco-editor/react'
 import type { editor, IRange } from 'monaco-editor'

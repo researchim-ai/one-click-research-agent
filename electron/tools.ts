@@ -3309,22 +3309,14 @@ function searchArxiv(
   const limit = clampSearchLimit(maxResults)
   const startOffset = Number.isFinite(Number(start)) ? Math.max(0, Math.trunc(Number(start))) : 0
 
-  const cacheParams = { q: trimmedQuery.toLowerCase(), limit, fromDate: fromDate ?? null, toDate: toDate ?? null, sortBy: sortBy ?? null, sortOrder: sortOrder ?? null, start: startOffset }
-  const cached = searchCache.get('search_arxiv', cacheParams)
-  if (cached) return `[cached]\n${cached}`
-
-  // If arXiv recently rate-limited us, don't hit it again — pivot to alternatives.
-  const cooldown = hostBreaker.coolingDownFor('arxiv')
-  if (cooldown > 0) {
-    return `Error: arXiv is cooling down after rate-limiting (~${Math.ceil(cooldown / 1000)}s left). Do NOT keep retrying arXiv now. Use search_openalex, search_semantic_scholar, or search_crossref instead — they index most arXiv papers — or call smart_search to query several sources at once.`
-  }
-
   const inferredWindow = inferDateWindow(trimmedQuery)
-  const freshnessHints = detectFreshnessHints(trimmedQuery)
-  const normalizedFrom = normalizeIsoDate(fromDate) ?? inferredWindow.fromDate
-  const normalizedTo = normalizeIsoDate(toDate) ?? inferredWindow.toDate
-  if (fromDate && !normalizedFrom) return 'Error: from_date must be in YYYY-MM-DD or YYYYMMDD format.'
-  if (toDate && !normalizedTo) return 'Error: to_date must be in YYYY-MM-DD or YYYYMMDD format.'
+  const explicitFrom = normalizeIsoDate(fromDate)
+  const explicitTo = normalizeIsoDate(toDate)
+  if (fromDate && !explicitFrom) return 'Error: from_date must be in YYYY-MM-DD or YYYYMMDD format.'
+  if (toDate && !explicitTo) return 'Error: to_date must be in YYYY-MM-DD or YYYYMMDD format.'
+  const normalizedFrom = explicitFrom ?? inferredWindow.fromDate
+  const normalizedTo = explicitTo ?? inferredWindow.toDate
+  if (normalizedFrom && normalizedTo && normalizedFrom > normalizedTo) return 'Error: from_date cannot be later than to_date.'
 
   const safeSortBy = ['relevance', 'submittedDate', 'lastUpdatedDate'].includes(String(sortBy ?? ''))
     ? String(sortBy)
@@ -3332,22 +3324,23 @@ function searchArxiv(
   const safeSortOrder = ['ascending', 'descending'].includes(String(sortOrder ?? ''))
     ? String(sortOrder)
     : 'descending'
-  const buildDateFilter = (from: string | null, to: string | null) =>
-    (from || to)
-      ? ` AND submittedDate:[${from ? from + '0000' : '*'} TO ${to ? to + '2359' : '*'}]`
-      : ''
-  const dateFilter = buildDateFilter(normalizedFrom || null, normalizedTo || null)
+  // The export API returned HTTP 500 for submittedDate ranges containing *.
+  // Use concrete UTC endpoints for a one-sided submission-date filter.
+  const todayUtc = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+  const arxivRangeEnd = normalizedTo ?? (normalizedFrom && normalizedFrom > todayUtc ? normalizedFrom : todayUtc)
+  const dateFilter = normalizedFrom || normalizedTo
+    ? ` AND submittedDate:[${normalizedFrom ?? '19000101'}0000 TO ${arxivRangeEnd}2359]`
+    : ''
+  const cacheParams = { queryVersion: 2, q: trimmedQuery.toLowerCase(), limit, fromDate: normalizedFrom,
+    toDate: normalizedTo, dateFilter, sortBy: safeSortBy, sortOrder: safeSortOrder, start: startOffset }
+  const cached = searchCache.get('search_arxiv', cacheParams)
+  if (cached) return `[cached]\n${cached}`
 
-  // Last-resort tier pulls the lower bound back ~6 months so a genuinely fresh but
-  // sparse subtopic still returns something (annotated as out-of-window below).
-  const shiftIsoBackDays = (iso8: string, days: number): string => {
-    const dt = new Date(Date.UTC(+iso8.slice(0, 4), +iso8.slice(4, 6) - 1, +iso8.slice(6, 8)))
-    dt.setUTCDate(dt.getUTCDate() - days)
-    const p = (n: number) => String(n).padStart(2, '0')
-    return `${dt.getUTCFullYear()}${p(dt.getUTCMonth() + 1)}${p(dt.getUTCDate())}`
+  // Avoid the export endpoint during a rate-limit cooldown.
+  const cooldown = hostBreaker.coolingDownFor('arxiv')
+  if (cooldown > 0) {
+    return `Error: arXiv is cooling down after rate-limiting (~${Math.ceil(cooldown / 1000)}s left). Do NOT keep retrying arXiv now. Use search_openalex, search_semantic_scholar, or search_crossref instead — they index most arXiv papers — or call smart_search to query several sources at once.`
   }
-  const widenedFrom = normalizedFrom ? shiftIsoBackDays(normalizedFrom, 183) : null
-  const widenedDateFilter = buildDateFilter(widenedFrom, normalizedTo || null)
 
   // arXiv treats `all:a b c` as an implicit AND of every word. That has two failure modes:
   //   1. ANDing a rare/odd token (acronyms like RLVR, "sim-to-real", "DeepSeek-R1") with a
@@ -3378,6 +3371,8 @@ function searchArxiv(
     { phrase: 'preference optimization', drops: [] },
     { phrase: 'policy optimization', drops: [] },
     { phrase: 'human feedback', drops: [] },
+    { phrase: 'artificial intelligence', drops: ['ai'] },
+    { phrase: 'machine learning', drops: ['ml'] },
     { phrase: 'sim-to-real', drops: [] },
   ]
   const arxTerm = (u: string) => 'all:' + (/[\s-]/.test(u) ? '"' + u.replace(/"/g, '') + '"' : u)
@@ -3395,33 +3390,29 @@ function searchArxiv(
     }
   }
   const surveyWords = [...new Set(
-    lowerQuery.split(/[\s,;]+/).map((t) => t.trim()).filter((t) => AR_SURVEY.has(t)),
+    lowerQuery.split(/[\s,;]+/).map((t) => t.replace(/^["']+|["']+$/g, '')).filter((t) => AR_SURVEY.has(t)),
   )]
   const looseTokens = working
     .split(/[\s,;]+/)
-    .map((t) => t.trim())
+    .map((t) => t.replace(/^["']+|["']+$/g, ''))
     .filter((t) => t.length >= 2 && !AR_STOP.has(t) && !AR_SURVEY.has(t) && !AR_GENERIC.has(t) && !dropAcronyms.has(t) && !/^\d+$/.test(t))
   const topicalUnits = [...phraseUnits, ...looseTokens]
   const surveyGroup = surveyWords.length ? ` AND (${surveyWords.map((w) => 'all:' + w).join(' OR ')})` : ''
   // Strict: AND all distinctive topical units (+ require a survey/review word if asked).
   const strictTopical = topicalUnits.length ? topicalUnits.map(arxTerm).join(' AND ') : `all:${trimmedQuery}`
   const strictQuery = `(${strictTopical}${surveyGroup})${dateFilter}`
-  // Broadened: relax the topical AND to an OR (so any ONE distinctive term suffices) but KEEP
-  // the survey/review constraint and the date window — that is what stops the junk flood.
-  const broadTopical = topicalUnits.length >= 2 ? `(${topicalUnits.map(arxTerm).join(' OR ')})` : strictTopical
+  // When we recognized subject phrases, an isolated modifier must not match
+  // on its own. Keep the requested date range, ordering and publication type.
+  const broadUnits = phraseUnits.length ? phraseUnits : topicalUnits
+  const broadTopical = broadUnits.length > 1 ? `(${broadUnits.map(arxTerm).join(' OR ')})` : broadUnits.map(arxTerm).join('') || strictTopical
   const broadenedQuery = `(${broadTopical}${surveyGroup})${dateFilter}`
-  const widenedQuery = `(${broadTopical}${surveyGroup})${widenedDateFilter}`
 
   // Tiered recall: only the tiers AFTER the first fire, and only when the previous
   // tier returned nothing — so the common case is exactly one request and unchanged.
-  type ArxivTier = { label: 'strict' | 'broadened' | 'widened-window'; searchQuery: string; sortBy: string; note?: string }
-  const tiers: ArxivTier[] = [{ label: 'strict', searchQuery: strictQuery, sortBy: safeSortBy }]
+  type ArxivTier = { searchQuery: string; note?: string }
+  const tiers: ArxivTier[] = [{ searchQuery: strictQuery }]
   if (topicalUnits.length >= 2) {
-    // OR of key terms; sort by relevance so the best matches surface first.
-    tiers.push({ label: 'broadened', searchQuery: broadenedQuery, sortBy: 'relevance', note: 'no exact matches — broadened to OR of key terms' })
-  }
-  if (dateFilter && widenedDateFilter !== dateFilter && widenedFrom) {
-    tiers.push({ label: 'widened-window', searchQuery: widenedQuery, sortBy: 'relevance', note: `no matches in the requested window — widened back to ${widenedFrom.slice(0, 4)}-${widenedFrom.slice(4, 6)}-${widenedFrom.slice(6, 8)}` })
+    tiers.push({ searchQuery: broadenedQuery, note: 'no exact matches — broadened the topical query while keeping dates and ordering' })
   }
 
   const script = `
@@ -3461,7 +3452,7 @@ __fetchRetry(url, {
 
     let xml = ''
     try {
-      xml = runNodeScript(script, [tier.searchQuery, String(limit), tier.sortBy, safeSortOrder, String(startOffset)], 40000)
+      xml = runNodeScript(script, [tier.searchQuery, String(limit), safeSortBy, safeSortOrder, String(startOffset)], 40000)
     } catch (e: any) {
       const stderr = String(e?.stderr || e?.message || e).trim()
       const rateLimited = /HTTP 5\d\d|HTTP 429|HTTP 400|timed out/i.test(stderr)
@@ -3490,7 +3481,7 @@ __fetchRetry(url, {
     usedTier = tier
     if (entries.length > 0) break
   }
-  if (entries.length === 0) return `No arXiv papers found for "${trimmedQuery}" (tried strict, OR-broadened${dateFilter ? ', and widened-window' : ''} queries). Try search_openalex / search_semantic_scholar / search_crossref, or drop the date window.`
+  if (entries.length === 0) return `No arXiv papers found for "${trimmedQuery}"${dateFilter ? ' in the requested date range' : ''} (tried ${tiers.length > 1 ? 'exact and broadened queries' : 'the exact query'}). Try search_openalex / search_semantic_scholar / search_crossref.`
 
   const lines = entries.map((entry, idx) => {
     const idUrl = extractXmlTag(entry, 'id')
@@ -3517,13 +3508,11 @@ __fetchRetry(url, {
     ].join('\n')
   })
 
-  // Report the window actually queried: the widened tier uses an earlier lower bound.
-  const effFrom = usedTier.label === 'widened-window' ? widenedFrom : normalizedFrom
   const filters: string[] = []
-  if (effFrom) filters.push(`from ${effFrom.slice(0, 4)}-${effFrom.slice(4, 6)}-${effFrom.slice(6, 8)}`)
+  if (normalizedFrom) filters.push(`from ${normalizedFrom.slice(0, 4)}-${normalizedFrom.slice(4, 6)}-${normalizedFrom.slice(6, 8)}`)
   if (normalizedTo) filters.push(`to ${normalizedTo.slice(0, 4)}-${normalizedTo.slice(4, 6)}-${normalizedTo.slice(6, 8)}`)
-  filters.push(`sort ${usedTier.sortBy} ${safeSortOrder}`)
-  const recallNote = usedTier.note ? `⚠️ ${usedTier.note}. Screen these for on-topic relevance and note any that fall outside the requested period.\n\n` : ''
+  filters.push(`sort ${safeSortBy} ${safeSortOrder}`)
+  const recallNote = usedTier.note ? `⚠️ ${usedTier.note}. Screen these for on-topic relevance.\n\n` : ''
   const out = `${recallNote}Found ${entries.length} arXiv paper(s) for "${trimmedQuery}" (${filters.join(', ')}):\n\n${lines.join('\n\n')}`
   searchCache.set('search_arxiv', cacheParams, out)
   return out

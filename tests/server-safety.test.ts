@@ -13,6 +13,7 @@ vi.mock('../electron/config', () => ({ load: () => ({ gpuMode: 'single', gpuInde
 vi.mock('../electron/resources', () => ({
   MODEL_VARIANTS: [{ quant: '4-UD-Q3_K_XL', family: 'qwen4-35b-a3b' },{quant:'27-UD-IQ2_XXS',family:'qwen3.8-27b'}], pickBinaryVariant: vi.fn(),
   detect: () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
+  detectAsync: async () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
   applyGpuPreferences: (r: any) => r,
   computeOptimalArgs: () => ({ nGpuLayers: 999, ctxSize: state.ctx, threads: 12, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', flashAttn: true, tensorSplit: null }),
 }))

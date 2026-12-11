@@ -90,9 +90,17 @@ jobs:
       - run: npm test
       - run: npm run build
       - name: Windows x64 setup and portable
-        run: npx electron-builder --win nsis portable --x64 --publish never
-      - name: Check Windows x64 Electron worker and terminal
-        run: npm run check:electron -- --native --resources release/win-unpacked/resources
+        run: node --require ./build/fast-portable.cjs ./node_modules/electron-builder/cli.js --win nsis portable --x64 --publish never
+      - name: Install Windows x64 release and check its worker and terminal
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem release -Filter '*-x64-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected exactly one x64 installer' }
+          $installed = Join-Path $env:RUNNER_TEMP 'Agent release smoke'
+          $setup = Start-Process -FilePath $installer[0].FullName -ArgumentList "/S /D=$installed" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exit code $($setup.ExitCode)" }
+          npm run check:electron -- --native --resources (Join-Path $installed 'resources')
       - name: Check real llama-server through packaged Windows Electron
         timeout-minutes: 5
         run: node scripts/check-llama-server.cjs --resources release/win-unpacked/resources --root ".research/engine-validation/llama-release/Проверка с пробелами"
@@ -122,6 +130,12 @@ jobs:
           retention-days: 7
       - name: Windows ARM64 setup
         run: npx electron-builder --win nsis --arm64 --publish never
+      - name: Check that the portable EXE reuses its unpacked runtime
+        timeout-minutes: 5
+        run: node scripts/check-fast-portable.cjs release
+      - name: Verify the worker inside all Windows release executables
+        timeout-minutes: 5
+        run: node scripts/check-windows-worker-payload.cjs release
       - uses: actions/upload-artifact@v4
         with:
           name: windows

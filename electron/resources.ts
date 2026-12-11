@@ -1,5 +1,5 @@
 import { AUTOMATIC_CONTEXT_TARGET } from '../model-selection'
-import { execSync, execFileSync } from 'child_process'
+import { execFile, execFileSync } from 'child_process'
 import os from 'os'
 import fs from 'fs'
 import path from 'path'
@@ -7,55 +7,30 @@ import type { GpuInfo, SystemResources, ServerLaunchArgs, BinarySelection, Model
 import { readGGUFMetadata, deriveArchInfo, defaultArchInfo, type ModelArchInfo } from './gguf'
 import { readQwen4MemoryProfile, type ModelMemoryProfile } from './model-memory'
 
-export function detectGpus(): GpuInfo[] {
-  try {
-    const out = execSync(
-      'nvidia-smi --query-gpu=index,name,memory.total,memory.free --format=csv,noheader,nounits',
-      { timeout: 10000, encoding: 'utf-8' },
-    )
-    return out
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        const [idx, name, total, free] = line.split(',').map((s) => s.trim())
-        return {
-          index: parseInt(idx),
-          name,
-          vramTotalMb: parseInt(total),
-          vramFreeMb: parseInt(free),
-        }
-      }).filter(g=>Number.isFinite(g.index)&&g.vramTotalMb>0&&Number.isFinite(g.vramFreeMb)&&g.vramFreeMb>=0)
-  } catch {
-    return []
-  }
-}
+type Probe = [file: string, args: string[], timeout: number]
+const gpuProbe: Probe = ['nvidia-smi', ['--query-gpu=index,name,memory.total,memory.free', '--format=csv,noheader,nounits'], 10000]
+const cudaProbe: Probe = ['nvidia-smi', [], 10000]
+const macMemoryProbe: Probe = ['vm_stat', [], 5000]
+const graphicsProbe: Probe | null = process.platform === 'win32'
+  ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name'], 5000]
+  : process.platform === 'linux' ? ['lspci', [], 5000] : null
 
-function detectCudaVersion(): string | null {
-  try {
-    const out = execSync('nvidia-smi', { timeout: 10000, encoding: 'utf-8' })
-    const match = out.match(/CUDA Version:\s*(\d+\.\d+)/)
-    return match ? match[1] : null
-  } catch {
-    return null
-  }
+function probeSync([file, args, timeout]: Probe): string {
+  try { return execFileSync(file, args, { timeout, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }) }
+  catch { return '' }
 }
-
-function detectGraphicsNames(): string {
-  const plat = process.platform
-  try {
-    if (plat === 'linux') {
-      const out = execSync('lspci 2>/dev/null | grep -iE "VGA|3D|Display"', {
-        timeout: 5000, encoding: 'utf-8',
-      })
-      return out
-    }
-    if (plat === 'win32') {
-      return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -ExpandProperty Name"],{timeout:5000,encoding:'utf8',windowsHide:true})
-    }
-  } catch {}
-  return ''
+function probeAsync([file, args, timeout]: Probe): Promise<string> {
+  return new Promise(resolve => {
+    execFile(file, args, { timeout, encoding: 'utf8', windowsHide: true }, (error, output) => resolve(error ? '' : output))
+  })
 }
+function parseNvidiaDevices(output: string): GpuInfo[] {
+  return output.trim().split('\n').filter(Boolean).map(line => {
+    const [index, name, total, free] = line.split(',').map(part => part.trim())
+    return { index: parseInt(index), name, vramTotalMb: parseInt(total), vramFreeMb: parseInt(free) }
+  }).filter(gpu => Number.isFinite(gpu.index) && gpu.vramTotalMb > 0 && Number.isFinite(gpu.vramFreeMb) && gpu.vramFreeMb >= 0)
+}
+export function detectGpus(): GpuInfo[] { return parseNvidiaDevices(probeSync(gpuProbe)) }
 
 /** Device memory reported by the selected llama.cpp backend, not a WMI 32-bit
  * AdapterRAM value or an assumption that shared graphics memory is dedicated. */
@@ -77,13 +52,13 @@ export function parseBackendDevices(output: string, sharedMemory?: boolean): Gpu
 
 /** Credit only memory attributed by NVIDIA to this application's server PID.
  * Other processes' allocations remain unavailable. Unsupported probes add zero. */
-export function reclaimOwnedGpuMemory(res:SystemResources,pid:number|null):SystemResources {
+export async function reclaimOwnedGpuMemory(res: SystemResources, pid: number | null): Promise<SystemResources> {
   if (!pid || !res.cudaAvailable) return res
-  try {
-    const devices=execFileSync('nvidia-smi',['--query-gpu=index,uuid','--format=csv,noheader,nounits'],{encoding:'utf8',timeout:5000,windowsHide:true})
-    const processes=execFileSync('nvidia-smi',['--query-compute-apps=pid,gpu_uuid,used_gpu_memory','--format=csv,noheader,nounits'],{encoding:'utf8',timeout:5000,windowsHide:true})
-    return creditOwnedGpuMemory(res,pid,devices,processes)
-  } catch { return res }
+  const [devices, processes] = await Promise.all([
+    probeAsync(['nvidia-smi', ['--query-gpu=index,uuid', '--format=csv,noheader,nounits'], 5000]),
+    probeAsync(['nvidia-smi', ['--query-compute-apps=pid,gpu_uuid,used_gpu_memory', '--format=csv,noheader,nounits'], 5000]),
+  ])
+  return creditOwnedGpuMemory(res, pid, devices, processes)
 }
 export function creditOwnedGpuMemory(res:SystemResources,pid:number,devices:string,processes:string):SystemResources {
   const indices=new Map(devices.trim().split('\n').map(l=>{const [i,id]=l.split(',').map(s=>s.trim());return[id,Number(i)]}))
@@ -95,8 +70,32 @@ export function creditOwnedGpuMemory(res:SystemResources,pid:number,devices:stri
   return {...res,gpus:res.gpus.map(g=>({...g,vramFreeMb:Math.min(g.vramTotalMb,g.vramFreeMb+(owned.get(g.index)??0))}))}
 }
 
+const unifiedMemory = process.platform === 'darwin' && process.arch === 'arm64'
+const backendDevicesProbe = (binary: string): Probe => [binary, ['--list-devices'], 10000]
+
 export function detect(serverBinary?: string | null): SystemResources {
   let gpus = detectGpus()
+  const cuda = gpus.length ? probeSync(cudaProbe) : ''
+  const graphics = graphicsProbe ? probeSync(graphicsProbe) : ''
+  if (!gpus.length && serverBinary) gpus = parseBackendDevices(probeSync(backendDevicesProbe(serverBinary)), unifiedMemory || undefined)
+  return assembleResources(gpus, cuda, graphics, process.platform === 'darwin' ? probeSync(macMemoryProbe) : '')
+}
+
+/** Keep OS/driver probes off Electron's main thread. Independent probes run together. */
+export async function detectAsync(serverBinary?: string | null): Promise<SystemResources> {
+  const gpuInfo = probeAsync(gpuProbe).then(async output => {
+    let gpus = parseNvidiaDevices(output)
+    const cuda = gpus.length ? await probeAsync(cudaProbe) : ''
+    if (!gpus.length && serverBinary) gpus = parseBackendDevices(await probeAsync(backendDevicesProbe(serverBinary)), unifiedMemory || undefined)
+    return { gpus, cuda }
+  })
+  const [{ gpus, cuda }, graphics, memory] = await Promise.all([
+    gpuInfo, graphicsProbe ? probeAsync(graphicsProbe) : '', process.platform === 'darwin' ? probeAsync(macMemoryProbe) : '',
+  ])
+  return assembleResources(gpus, cuda, graphics, memory)
+}
+
+function assembleResources(gpus: GpuInfo[], cuda: string, graphics: string, memory: string): SystemResources {
   const cpus = os.cpus()
   const totalRam = os.totalmem()
   let freeRam = os.freemem()
@@ -108,18 +107,15 @@ export function detect(serverBinary?: string | null): SystemResources {
   }
   if (process.platform === 'darwin') {
     try {
-      const stats=execFileSync('vm_stat',[],{encoding:'utf8',timeout:5000})
+      const stats=memory
       const pageSize=Number(stats.match(/page size of (\d+) bytes/)?.[1])
       const free=Number(stats.match(/Pages free:\s*(\d+)/)?.[1])
       const inactive=Number(stats.match(/Pages inactive:\s*(\d+)/)?.[1])
       if(pageSize>0&&Number.isFinite(free)&&Number.isFinite(inactive))freeRam=Math.min(totalRam,(free+inactive)*pageSize)
     }catch{}
   }
-  const unified = process.platform === 'darwin' && process.arch === 'arm64'
-  const graphicsNames=detectGraphicsNames()
-  if (!gpus.length && serverBinary) {
-    try { gpus = parseBackendDevices(execFileSync(serverBinary,['--list-devices'],{timeout:10000,encoding:'utf8',windowsHide:true}),unified ? true : undefined) } catch {}
-  }
+  const unified = unifiedMemory
+  const graphicsNames = process.platform === 'linux' ? graphics.split('\n').filter(line => /VGA|3D|Display/i.test(line)).join('\n') : graphics
   if (!gpus.length && unified) {
     // Apple Silicon has one shared pool. The backend will confirm allocations
     // at launch; never add this value to RAM when estimating model capacity.
@@ -135,7 +131,7 @@ export function detect(serverBinary?: string | null): SystemResources {
     ramTotalMb: Math.round(totalRam / (1024 * 1024)),
     ramAvailableMb: Math.round(freeRam / (1024 * 1024)),
     cudaAvailable: gpus.some(g => g.backend === 'cuda' || /nvidia|geforce|quadro|tesla|rtx/i.test(g.name)),
-    cudaVersion: detectCudaVersion(),
+    cudaVersion: cuda.match(/CUDA Version:\s*(\d+\.\d+)/)?.[1] ?? null,
     hasAmdGpu: /amd|radeon|advanced micro/i.test(graphicsNames),
     hasVulkanGpu: /amd|radeon|intel|nvidia|geforce|adreno|qualcomm/i.test(graphicsNames),
     totalVramMb: gpus.reduce((s, g) => s + g.vramTotalMb, 0),

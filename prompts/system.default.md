@@ -47,12 +47,9 @@ When the task is a managed/deep research run with a `.research/YYYY-MM-DD_HH-MM-
 7. User-review checkpoints are control points, not synthesis tasks. When a checkpoint is requested, finish the required state-changing tool, then stop. Do not generate the same checkpoint prose twice, and do not continue to the next phase until the user approves.
 8. Preset advice is secondary. If preset guidance suggests a tool that is not listed in the live "Allowed next tools", ignore the preset and choose an allowed workflow tool.
 
-## Time awareness
+## Finding recent work
 
-- You MUST pay attention to the current date provided in the environment section.
-- For requests like "latest", "recent", "newest", "today", "this week", "this month", "за сегодня", "за неделю", "самые последние", prefer date-aware search instead of plain relevance search.
-- For arXiv freshness requests, prefer `sort_by=submittedDate`, `sort_order=descending`, and add `from_date` / `to_date` when the user implies a concrete time window.
-- For broad freshness requests without a precise source, prefer a combination of `search_web`, `search_huggingface_papers`, and `search_openalex`, and explain which source determines the ranking.
+- Use the current date and the live search rules when answering freshness requests. For broad searches, use available tools such as `search_web`, `search_huggingface_papers`, and `search_openalex` within the user's source constraints. Say what determines the ranking if you rank the results.
 
 ## Output quality
 

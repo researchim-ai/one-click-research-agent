@@ -1,13 +1,15 @@
-import { memo, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useMemo, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import type { OpenFile } from '../hooks/useEditor'
-import { CodeEditor, type CodeSelectionInfo } from './CodeEditor'
+import type { CodeSelectionInfo } from './CodeEditor'
 import { normalizeExternalHttpUrl } from '../utils/external-links'
 
 const rehypePlugins = [rehypeHighlight] as any[]
 const remarkPlugins = [remarkGfm] as any[]
+
+const CodeEditor = lazy(() => import('./CodeEditor').then(module => ({ default: module.CodeEditor })))
 
 interface Props {
   file: OpenFile
@@ -80,7 +82,7 @@ export const MarkdownViewer = memo(function MarkdownViewer({
             {L ? 'Просмотр' : 'Preview'}
           </button>
         </div>
-        <CodeEditor
+        <Suspense fallback={null}><CodeEditor
           file={file}
           workspace={workspace}
           onAttachCode={onAttachCode}
@@ -89,7 +91,7 @@ export const MarkdownViewer = memo(function MarkdownViewer({
           onAfterSave={onAfterSave}
           onBreadcrumbClick={onBreadcrumbClick}
           appLanguage={appLanguage}
-        />
+        /></Suspense>
       </div>
     )
   }

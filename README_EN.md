@@ -80,7 +80,7 @@ Details: [commands and mandatory checks](docs/COMMAND_EXECUTION_AND_GATES.md) ·
 
 Download the appropriate file from [Releases](https://github.com/researchim-ai/one-click-research-agent/releases). Available assets depend on successful builds for that release.
 
-- **Windows:** installer; a portable build is also available for x64.
+- **Windows:** installer for x64 and ARM64. The x64 single-file portable EXE extracts the app on the first launch of each build and reuses those files on later launches.
 - **Linux:** AppImage, deb, or tar.gz; x64 and ARM64.
 - **macOS:** dmg or zip; Intel and Apple Silicon. Requires macOS 13 or later.
 

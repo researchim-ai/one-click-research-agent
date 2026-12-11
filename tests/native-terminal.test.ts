@@ -43,6 +43,9 @@ it.skipIf(process.platform === 'win32')('repairs staged macOS helper permissions
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-pty-permissions-'))
   try {
     const resources = path.join(dir, 'Agent.app', 'Contents', 'Resources')
+    const workerDir = path.join(resources, 'app.asar.unpacked', 'dist-electron')
+    fs.mkdirSync(workerDir, { recursive: true })
+    fs.writeFileSync(path.join(workerDir, 'agent-worker.js'), 'fixture')
     const ptyRoot = path.join(resources, 'app.asar.unpacked', 'node_modules', 'node-pty')
     const source = path.join(dir, 'source-helper')
     fs.writeFileSync(source, 'fixture'); fs.chmodSync(source, 0o644)
@@ -61,6 +64,12 @@ it('fails packaging clearly when the macOS helper is absent', async () => {
   await expect(afterPack({ electronPlatformName: 'darwin', appOutDir: '/missing', packager: {
     getResourcesDir: () => path.join(os.tmpdir(), 'missing-pty-fixture-' + Date.now()),
   } })).rejects.toThrow('Missing macOS node-pty spawn-helper')
+})
+
+it('fails Windows packaging when the worker resource is absent', async () => {
+  await expect(afterPack({ electronPlatformName: 'win32', appOutDir: '/missing', packager: {
+    getResourcesDir: () => path.join(os.tmpdir(), 'missing-worker-fixture-' + Date.now()),
+  } })).rejects.toThrow('Packaged agent worker is missing')
 })
 
 function fixture(mode: 'reply' | 'echo' | 'no-exit' | 'failed-exit', queries = false) {

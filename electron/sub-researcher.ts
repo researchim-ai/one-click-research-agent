@@ -77,7 +77,7 @@ export async function runSubResearcher(
     })
 
     const messages: any[] = [
-      { role: 'system', content: systemPrompt },
+      { role: 'system', content: systemPrompt + '\n\nCurrent local date: ' + new Date().toLocaleDateString('sv-SE') },
       { role: 'user', content: `Investigate and answer: ${opts.task}` },
     ]
 

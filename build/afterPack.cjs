@@ -9,9 +9,14 @@ const path = require('path')
  * with --no-sandbox from process start, while deb/tar/dev keep the normal path.
  */
 module.exports = async function afterPack(context) {
+  const resources = context.packager.getResourcesDir(context.appOutDir)
   if (context.electronPlatformName === 'darwin') {
-    const resources = context.packager.getResourcesDir(context.appOutDir)
     repairMacPtyHelpers(path.join(resources, 'app.asar.unpacked', 'node_modules', 'node-pty'))
+  }
+  const worker = path.join(resources, 'app.asar.unpacked', 'dist-electron', 'agent-worker.js')
+  const workerStat = fs.statSync(worker, { throwIfNoEntry: false })
+  if (!workerStat?.isFile() || workerStat.size === 0) {
+    throw new Error(`Packaged agent worker is missing or empty: ${worker}`)
   }
   if (context.electronPlatformName !== 'linux') return
 

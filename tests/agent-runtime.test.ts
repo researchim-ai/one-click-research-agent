@@ -70,6 +70,35 @@ function transport(action: (url: string, body: any, signal: AbortSignal) => Resp
   })
 }
 
+it('sends fresh search guidance to a saved chat without rewriting its system prompt', async () => {
+  const f = fixture('saved-search-chat')
+  const savedPrompt = 'Custom instructions\n\n## Environment\n- **Today**: 2020-01-01'
+  f.session.projectContextAdded = true
+  f.session.messages = [{ role: 'system', content: savedPrompt }]
+  const today = new Date().toLocaleDateString('sv-SE')
+  transport((_url, body) => {
+    expect(body.messages[0].content).toContain('Custom instructions')
+    expect(body.messages[0].content).toContain(`**Today**: ${today}`)
+    expect(body.messages[0].content).not.toContain('2020-01-01')
+    expect(body.messages[0].content).toContain('Switch to another allowed provider')
+    expect(body.messages[0].content).toContain('against primary text')
+    return stream({ content: 'Ready.' })
+  })
+  expect(await f.engine.run('Find recent papers on reinforcement learning.', f.ws, { protocol: 'general' })).toBe('Ready.')
+  expect(f.session.messages[0].content).toBe(savedPrompt)
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('shows decode throughput reported by llama-server instead of averaging over prefill', async () => {
+  const f = fixture('decode-throughput')
+  const frames = [
+    { choices: [{ delta: { content: 'Ready.' }, finish_reason: 'stop' }] },
+    { choices: [], usage: { completion_tokens: 8 }, timings: { prompt_ms: 45000, predicted_per_second: 31.7 } },
+  ]
+  transport(() => new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n'))
+  expect(await f.engine.run('Are you ready?', f.ws, { protocol: 'general' })).toBe('Ready.')
+  expect(f.events.filter(event => event.type === 'stream_stats').at(-1)?.tokensPerSecond).toBe(32)
+})
+
 it.each([16384,24576,32768,65536,131072,262144])('starts a Russian 27B task at context %i with bounded tools and discovers research capabilities',async ctx=>{
  const f=fixture('laptop-context-'+ctx);f.bridge.getCtxSize=()=>ctx
  Object.assign(f.cfg,{lastQuant:'27-UD-IQ2_XXS',systemPrompt:'',selectedPreset:'ml-ai',appLanguage:'ru',phaseToolLoadouts:true})

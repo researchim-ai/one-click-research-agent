@@ -79,7 +79,7 @@ if (process.env.ELECTRON_NO_SANDBOX || process.argv.includes('--no-sandbox')) {
   app.commandLine.appendSwitch('no-sandbox')
   app.commandLine.appendSwitch('disable-gpu-sandbox')
 }
-import { detect, evaluateVariants, loadModelArch, getArch, applyGpuPreferences, reclaimOwnedGpuMemory, MODEL_FAMILIES } from './resources'
+import { detectAsync, evaluateVariants, loadModelArch, getArch, applyGpuPreferences, reclaimOwnedGpuMemory, MODEL_FAMILIES } from './resources'
 import { resolveModelLaunchSelection } from '../model-selection'
 import * as modelManager from './model-manager'
 import * as serverManager from './server-manager'
@@ -211,7 +211,15 @@ function scheduleWorkspaceChangedNotify(): void {
 
 function packagedAgentWorkerPath(): string {
   if (!app.isPackaged) return path.join(__dirname, 'agent-worker.js')
-  return path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'agent-worker.js')
+  const worker = path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'agent-worker.js')
+  const stat = fs.statSync(worker, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.size === 0) {
+    const message = config.get('appLanguage') === 'ru'
+      ? 'В установленном приложении отсутствует файл агента. Переустановите приложение из полного установщика.'
+      : 'The agent file is missing from this installation. Reinstall the app using the full installer.'
+    throw new Error(`${message} (${worker})`)
+  }
+  return worker
 }
 
 /**
@@ -231,7 +239,7 @@ async function restartServerForReasoningMode(): Promise<void> {
     await serverManager.stop()
     loadModelArch(modelPath)
     const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
-    serverManager.start(modelPath, mainWindow ?? undefined, undefined, modelManager.getSelectedQuant(), ctxSize)
+    await serverManager.startAsync(modelPath, mainWindow ?? undefined, modelManager.getSelectedQuant(), ctxSize)
     await waitForUsableServer()
   } catch (err: any) {
     console.error(`[reasoning-mode] server restart failed: ${err?.message ?? err}`)
@@ -514,8 +522,16 @@ function stopAppResources(): Promise<void> {
 
 /** Estimate a restart using only currently free memory plus GPU allocations
  * attributed to our own server PID. Other applications are never discounted. */
-function detectForRecommendation(): ReturnType<typeof detect> {
-  return reclaimOwnedGpuMemory(detect(serverManager.getServerBinaryPath()),serverManager.getServerProcessId())
+let recommendationProbe: { binary: string | null; pid: number | null; expires: number; result: ReturnType<typeof detectAsync> } | undefined
+function detectForRecommendation(): ReturnType<typeof detectAsync> {
+  const binary = serverManager.getServerBinaryPath()
+  const pid = serverManager.getServerProcessId()
+  if (recommendationProbe?.binary === binary && recommendationProbe.pid === pid && Date.now() < recommendationProbe.expires) return recommendationProbe.result
+  const result = detectAsync(binary).then(resources => reclaimOwnedGpuMemory(resources, pid))
+  const request = { binary, pid, expires: Infinity, result }
+  recommendationProbe = request
+  void result.then(() => { request.expires = Date.now() + 2000 }, () => { request.expires = 0 })
+  return result
 }
 
 async function prepareAppWebSearch(conf: Pick<config.AppConfig, 'webSearchProvider' | 'searxngBaseUrl'> & Partial<Pick<config.AppConfig, 'appLanguage'>>, onProgress?: (label: string) => void) {
@@ -526,7 +542,7 @@ async function prepareAppWebSearch(conf: Pick<config.AppConfig, 'webSearchProvid
   })
 }
 
-function prepareSelectedModel(forDownload=false) {
+async function prepareSelectedModel(forDownload=false) {
   // Disk downloads do not allocate inference memory. Preserve explicit choices
   // even when memory is occupied; modelManager.download validates the catalog.
   const cfg=config.load()
@@ -535,7 +551,7 @@ function prepareSelectedModel(forDownload=false) {
     return
   }
   if(serverManager.isRunning())return
-  const variants=evaluateVariants(applyGpuPreferences(detectForRecommendation(),cfg.gpuMode,cfg.gpuIndex))
+  const variants=evaluateVariants(applyGpuPreferences(await detectForRecommendation(),cfg.gpuMode,cfg.gpuIndex))
   const selection=resolveModelLaunchSelection(variants,cfg)
   if(!selection.canAttemptLaunch)throw new Error(config.get('appLanguage')==='ru'?'Выберите поддерживаемую модель и допустимый для неё контекст.':'Choose a supported model and a valid context size.')
   modelManager.setSelectedQuant(selection.quant)
@@ -556,12 +572,12 @@ async function waitForUsableServer() {
 function registerIpcHandlers() {
   ipcMain.handle('detect-resources', () => detectForRecommendation())
 
-  ipcMain.handle('get-model-variants', (_e, override?: Pick<config.AppConfig, 'gpuMode' | 'gpuIndex'>) => {
+  ipcMain.handle('get-model-variants', async (_e, override?: Pick<config.AppConfig, 'gpuMode' | 'gpuIndex'>) => {
     const modelPath = modelManager.getModelPath()
     if (modelPath) loadModelArch(modelPath)
     const cfg = config.load()
     return evaluateVariants(applyGpuPreferences(
-      detectForRecommendation(),
+      await detectForRecommendation(),
       override?.gpuMode ?? cfg.gpuMode,
       override?.gpuIndex ?? cfg.gpuIndex,
     ))
@@ -680,7 +696,7 @@ function registerIpcHandlers() {
     if(isAgentRunning())throw new Error(config.get('appLanguage')==='ru'?'Сначала завершите или остановите активные задачи: модель используется агентом.':'Finish or stop active tasks before restarting the model.')
     await serverManager.stop()
     if (!serverManager.isReady()) throw new Error('llama-server не установлен')
-    prepareSelectedModel()
+    await prepareSelectedModel()
     let modelPath = modelManager.getModelPath()
     if (!modelPath) {
       // No file on disk for the currently selected variant — e.g. the user
@@ -707,13 +723,13 @@ function registerIpcHandlers() {
     if (!modelPath) return false
     loadModelArch(modelPath)
     const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
-    serverManager.start(modelPath, mainWindow ?? undefined, undefined, modelManager.getSelectedQuant(), ctxSize)
+    await serverManager.startAsync(modelPath, mainWindow ?? undefined, modelManager.getSelectedQuant(), ctxSize)
     await waitForUsableServer()
     return true
   }
 
   ipcMain.handle('get-llama-info', async (_e, checkLatest?: boolean) => {
-    const info = serverManager.getInstalledInfo()
+    const info = await serverManager.getInstalledInfo()
     const latestTag = checkLatest ? await serverManager.getLatestReleaseTag() : null
     return {
       ...info,
@@ -756,7 +772,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('download-model', async () => {
     if (!mainWindow) throw new Error('No window')
-    prepareSelectedModel(true)
+    await prepareSelectedModel(true)
     return modelManager.download(mainWindow)
   })
 
@@ -768,7 +784,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('start-server', async () => {
     if (manualBackendUpdater.busy) throw new Error('Дождитесь завершения обновления llama-server.')
-    prepareSelectedModel()
+    await prepareSelectedModel()
     let modelPath = modelManager.getModelPath()
     if (!modelPath && config.get('modelSelectionMode')==='auto' && mainWindow) modelPath=await modelManager.download(mainWindow)
     if (!modelPath) throw new Error('Модель не скачана')
@@ -791,7 +807,7 @@ function registerIpcHandlers() {
       await serverManager.ensureBinary(mainWindow)
     }
 
-    if (!serverManager.isRunning()) prepareSelectedModel()
+    if (!serverManager.isRunning()) await prepareSelectedModel()
     let modelPath = modelManager.getModelPath()
     if (!modelPath) {
       modelPath = await modelManager.download(mainWindow)
@@ -802,7 +818,7 @@ function registerIpcHandlers() {
       const ctxSize = config.get('contextSelectionMode') === 'auto' ? null : config.get('ctxSize')
       const quant = modelManager.getSelectedQuant()
       console.log(`[auto-setup] Starting server: quant=${quant}, ctx=${ctxSize}`)
-      serverManager.start(modelPath, mainWindow ?? undefined, undefined, quant, ctxSize)
+      await serverManager.startAsync(modelPath, mainWindow ?? undefined, quant, ctxSize)
       await waitForUsableServer()
       console.log(`[auto-setup] Server ready, actual ctx=${serverManager.getCtxSize()}`)
     } else {
@@ -827,9 +843,10 @@ function registerIpcHandlers() {
           // Serialize all durable task fields, not just the chat message subset.
           writeFileAtomic(sessionPath, JSON.stringify(session))
           if (run.cancelRequested || !mainWindow || mainWindow.isDestroyed()) { desktopRuns.release(target, run); resolve('Canceled'); return }
+          const workerPath = packagedAgentWorkerPath()
           const agentBrowser = new AgentBrowser(), runConfig = config.load()
           startDesktopAgentWorker(target, run, { message: msg, workspace, config: runConfig, apiUrl: serverManager.llamaApiUrl(), ctxSize: serverManager.getCtxSize() || 32768, sessionPath }, {
-            workerPath: packagedAgentWorkerPath(),
+            workerPath,
             browserAction: args => agentBrowser.action(args),
             ensureWebSearch: progress => prepareAppWebSearch(runConfig, progress),
             emit: event => { try { mainWindow?.webContents.send('agent-event', event) } catch {} },

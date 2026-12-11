@@ -1,3 +1,4 @@
+import '../utils/local-monaco'
 import { useMemo } from 'react'
 import { DiffEditor } from '@monaco-editor/react'
 

@@ -80,7 +80,7 @@ One-Click Research Agent — настольное приложение для р
 
 Скачайте подходящий файл на странице [Releases](https://github.com/researchim-ai/one-click-research-agent/releases). Набор доступных файлов зависит от завершения сборок соответствующего релиза.
 
-- **Windows:** установщик; для x64 также portable-версия.
+- **Windows:** установщик для x64 и ARM64. Однофайловый portable EXE для x64 распаковывает приложение при первом запуске каждой сборки и использует сохранённые файлы при следующих запусках.
 - **Linux:** AppImage, deb или tar.gz; x64 и ARM64.
 - **macOS:** dmg или zip; Intel и Apple Silicon. Требуется macOS 13 или новее.
 

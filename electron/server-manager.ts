@@ -6,7 +6,7 @@ import path from 'path'
 import https from 'https'
 import { dataDir } from './model-manager'
 import * as config from './config'
-import { detect, computeOptimalArgs, pickBinaryVariant, applyGpuPreferences, MODEL_VARIANTS } from './resources'
+import { detect, detectAsync, computeOptimalArgs, pickBinaryVariant, applyGpuPreferences, MODEL_VARIANTS } from './resources'
 import { inferenceFlags, physicalBatchSize, validateDflashMetadata, hostPromptCacheMb } from './inference-options'
 import { readGGUFMetadata } from './gguf'
 import { isKnownUnsupportedQwen4Backend } from '../backend-compatibility'
@@ -93,19 +93,19 @@ export function getInstalledTag(): string | null {
 
 
 /** Installed variant + release tag + backend info, for display in Settings. */
-export function getInstalledInfo(): {
+export async function getInstalledInfo(): Promise<{
   variant: string | null
   tag: string | null
   installed: boolean
   backend: 'cuda' | 'vulkan' | 'cpu'
   cpuFallbackDespiteGpu: boolean
-} {
+}> {
   const variant = getInstalledVariant()
   const backend = backendOf(variant)
   let gpuPresent = false
   try {
-    const res = detect()
-    gpuPresent = res.gpus.length > 0 || res.hasAmdGpu
+    const res = backend === 'cpu' ? await detectAsync() : null
+    gpuPresent = Boolean(res && (res.gpus.length > 0 || res.hasAmdGpu))
   } catch {}
   return {
     variant,
@@ -320,7 +320,7 @@ export async function ensureBinary(win: BrowserWindow): Promise<string> {
  * Failed downloads and verification leave the previous binary and metadata intact.
  */
 async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
-  const res = detect()
+  const res = await detectAsync()
   const selection = pickBinaryVariant(res)
 
   emitBuild(win, `Система: ${res.platform}/${res.arch}` +
@@ -539,6 +539,7 @@ export function start(
   modelPath: string, win?: BrowserWindow, args?: ServerLaunchArgs,
   quant?: string, userCtxSize?: number | null,
   manualRecoverySamples?: GpuSample[],
+  detectedResources?: ReturnType<typeof detect>,
 ): void {
   if (isRunning()) throw new Error('Server already running')
 
@@ -546,7 +547,7 @@ export function start(
   if (!bin) throw new Error('llama-server not found — run ensureBinary first')
 
   const cfg = config.load()
-  const detected = detect(bin)
+  const detected = detectedResources ?? detect(bin)
   const effectiveResources = applyGpuPreferences(detected, cfg.gpuMode, cfg.gpuIndex)
   const selectedGpu = effectiveResources.gpus[0] ?? null
   const { extraFlags, reserve, nativeFit } = validateInferenceSettings(cfg, quant)
@@ -722,12 +723,18 @@ export function start(
   })
 }
 
+export async function startAsync(modelPath: string, win?: BrowserWindow, quant?: string, userCtxSize?: number | null): Promise<void> {
+  const resources = await detectAsync(findServerBin())
+  start(modelPath, win, undefined, quant, userCtxSize, undefined, resources)
+}
+
 /** An explicit Start retries memory failures once after checking current health.
  * It does not clear device-loss failures or schedule automatic restarts. */
 export async function startFromUser(
   modelPath: string, win?: BrowserWindow, quant?: string, userCtxSize?: number | null,
 ): Promise<void> {
-  try { start(modelPath, win, undefined, quant, userCtxSize); return }
+  const resources = await detectAsync(findServerBin())
+  try { start(modelPath, win, undefined, quant, userCtxSize, undefined, resources); return }
   catch (error) {
     if (!String((error as Error)?.message ?? error).includes(MEMORY_PRESSURE_BLOCKED)) throw error
   }
@@ -735,14 +742,14 @@ export async function startFromUser(
   // No process was spawned above; at most one actual launch happens here.
   let samples: GpuSample[]
   try {
-    const cfg=config.load(),res=applyGpuPreferences(detect(findServerBin()),cfg.gpuMode,cfg.gpuIndex)
+    const cfg=config.load(),res=applyGpuPreferences(resources,cfg.gpuMode,cfg.gpuIndex)
     samples=res.gpus.some(g=>/nvidia|geforce|quadro|tesla/i.test(g.name)) ? await readGpuSamples() : []
   }
   catch (error) {
     appendServerDebug(`[memory-recovery-denied] ${error}`)
     throw new Error(`${MEMORY_RECOVERY_NOT_READY} ${error}`)
   }
-  start(modelPath, win, undefined, quant, userCtxSize, samples)
+  start(modelPath, win, undefined, quant, userCtxSize, samples, resources)
 }
 
 export async function stop(): Promise<void> {
