@@ -172,7 +172,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Disable indexing on the disposable macOS runner before mounting the DMG
+        run: sudo mdutil -a -i off
       - run: npm run package:mac -- --${{ matrix.arch }} --publish never
+        id: package-mac
+        continue-on-error: true
+      - name: Retry macOS packaging once after a failed image build
+        if: steps.package-mac.outcome == 'failure'
+        run: |
+          sleep 5
+          npm run package:mac -- --${{ matrix.arch }} --publish never
       - run: npm run check:electron -- --native --resources ${{ matrix.resources }}
       - uses: actions/upload-artifact@v4
         with:

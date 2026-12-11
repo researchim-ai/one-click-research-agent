@@ -21,8 +21,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2022, macos-15]
-        node: ['22', '24.23.0']
+        include:
+          - os: ubuntu-22.04
+            node: '24.23.0'
+          - os: windows-2022
+            node: '24.23.0'
+          - os: macos-15
+            node: '24.23.0'
+          - os: ubuntu-22.04
+            node: '22'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

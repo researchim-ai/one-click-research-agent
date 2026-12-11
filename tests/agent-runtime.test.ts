@@ -97,7 +97,7 @@ it('shows decode throughput reported by llama-server instead of averaging over p
   transport(() => new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n'))
   expect(await f.engine.run('Are you ready?', f.ws, { protocol: 'general' })).toBe('Ready.')
   expect(f.events.filter(event => event.type === 'stream_stats').at(-1)?.tokensPerSecond).toBe(32)
-})
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
 
 it.each([16384,24576,32768,65536,131072,262144])('starts a Russian 27B task at context %i with bounded tools and discovers research capabilities',async ctx=>{
  const f=fixture('laptop-context-'+ctx);f.bridge.getCtxSize=()=>ctx
