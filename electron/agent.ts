@@ -1,5 +1,6 @@
 import { hasPlanCheckpointRequest } from './research-checkpoints'
 import { serviceFetch } from './service-http'
+import { runtimeErrorDetail } from './managed-python'
 import { withCapabilities } from './agent-capabilities'
 import { ManagedJobs } from './managed-jobs'
 import { PatchStore } from './structured-patch'
@@ -1434,7 +1435,7 @@ async function pingLlamaServer(apiUrl: string, timeoutMs = 3000): Promise<boolea
 function isNetworkStreamError(e: any): boolean {
   const name = e?.name ?? ''
   const msg = (e?.message ?? String(e ?? '')).toLowerCase()
-  const causeCode = e?.cause?.code ?? ''
+  const causeCode = e?.code ?? e?.cause?.code ?? ''
   if (name === 'TypeError' && (msg.includes('fetch failed') || msg.includes('terminated'))) return true
   if (msg.includes('socket hang up')) return true
   if (['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'].includes(causeCode)) return true
@@ -3958,7 +3959,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         }
 
         if (isNetErr) {
-          debugLog('ERROR', `Network-level stream failure: name=${e?.name}, msg=${errMsg}, cause=${e?.cause?.code ?? '-'}`)
+          const connectionDetail = `${apiUrl}: ${runtimeErrorDetail(e)}`
+          debugLog('ERROR', `Network-level stream failure: ${connectionDetail}`)
           doEmit({ type: 'status', content: '🔌 Соединение с llama-server прервано — проверяю состояние сервера…' })
           await new Promise((r) => setTimeout(r, 1500))
           const alive = await pingLlamaServer(apiUrl)
@@ -3967,7 +3969,12 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
             return finishAgentError(
               session,
               messages,
-              '❌ llama-server не отвечает после разрыва соединения. Проверьте ~/.one-click-agent/server-debug.log: там записаны команда запуска, stderr/stdout и exit/signal сервера.',
+              (doGetConfig().appLanguage === 'ru'
+                ? '❌ Не удалось связаться с llama-server. '
+                : '❌ Could not connect to llama-server. ') + connectionDetail
+                + (doGetConfig().appLanguage === 'ru'
+                  ? '\nПодробности остановки сервера: server-debug.log в папке данных приложения.'
+                  : '\nServer exit details: server-debug.log in the application data directory.'),
             )
           }
           if (netTransportAttempts < maxNetTransportAttempts) {
@@ -3979,7 +3986,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
             emitContextUsage(messages)
             continue
           }
-          return finishAgentError(session, messages, `LLM transport error: ${errMsg}`)
+          return finishAgentError(session, messages, `LLM transport error: ${connectionDetail}`)
         }
 
         if (isContextError) {

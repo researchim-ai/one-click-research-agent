@@ -49,17 +49,19 @@ it('parses recorded telemetry without treating unsupported power readings as zer
   expect(rows[0]).toEqual({ ...sample, powerW: null })
   expect(() => parseGpuSamples('GPU is lost')).toThrow()
 })
-it('does not stop ordinary serving solely for low free VRAM, while retaining actual thermal faults',async()=>{
+it('keeps ordinary serving running at 86 C and above while continuing telemetry',async()=>{
  vi.useFakeTimers()
  const read=vi.fn().mockResolvedValue([{...sample,freeMiB:84}]),onFault=vi.fn()
  const stop=watchGpuSafety({indices:[0],read,onSample:()=>{},onFault,stopOnMemoryPressure:false})
  await vi.advanceTimersByTimeAsync(2000);expect(onFault).not.toHaveBeenCalled()
- read.mockResolvedValue([{...sample,freeMiB:84,temperature:85}])
- await vi.advanceTimersByTimeAsync(1000);expect(onFault).toHaveBeenCalledWith('thermal',expect.any(String));stop()
+ for(const temperature of [85,86,90]){
+  read.mockResolvedValue([{...sample,freeMiB:84,temperature}])
+  await vi.advanceTimersByTimeAsync(1000);expect(onFault).not.toHaveBeenCalled()
+ }
+ expect(read.mock.calls.length).toBeGreaterThan(3);stop()
 })
 
 it.each([
-  ['overheating', [{ ...sample, temperature: 85 }], 'thermal'],
   ['VRAM reserve exhaustion', [{ ...sample, freeMiB: 255 }], 'memory_pressure'],
   ['missing GPU', [], 'telemetry'],
 ] as const)('stops polling once on %s and records the last sample first', async (_name, rows, kind) => {
@@ -100,17 +102,17 @@ it.each(['memory_pressure', 'out_of_memory'] as const)('recovers only an explici
     failures.record(key, kind, 'GPU 0: free VRAM 84 MiB < 256 MiB')
     failures.record('other-profile', 'device_lost', 'ErrorDeviceLost')
     expect(() => failures.assertAllowed(key)).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
-    for (const samples of [[], [{ ...sample, index: 1 }], [{ ...sample, freeMiB: -1 }], [{ ...sample, temperature: 85 }]]) {
+    for (const samples of [[], [{ ...sample, index: 1 }], [{ ...sample, freeMiB: -1 }]]) {
       expect(() => failures.assertAllowed(key, { indices: [0], samples })).toThrow('[GPU_MEMORY_RECOVERY_NOT_READY]')
       expect(() => new FailedLaunches(file).assertAllowed(key)).toThrow('[GPU_MEMORY_PRESSURE_BLOCKED]')
     }
-    expect(failures.assertAllowed(key, { indices: [0], samples: [{ ...sample, freeMiB: 84 }] })).toBe(true)
+    expect(failures.assertAllowed(key, { indices: [0], samples: [{ ...sample, freeMiB: 84, temperature: 86 }] })).toBe(true)
     expect(() => new FailedLaunches(file).assertAllowed(key)).not.toThrow()
     expect(() => new FailedLaunches(file).assertAllowed('other-profile')).toThrow('Автоматический повтор запрещён')
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-it.each(['device_lost', 'thermal', 'telemetry', 'backend_error', 'process_exit'] as const)(
+it.each(['device_lost', 'backend_error', 'process_exit'] as const)(
   'never clears an actual %s fault through memory recovery', kind => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hard-gpu-fault-'))
     try {
@@ -120,6 +122,34 @@ it.each(['device_lost', 'thermal', 'telemetry', 'backend_error', 'process_exit']
     } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   },
 )
+it('automatically removes historical monitoring locks while preserving actual device failures',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'legacy-thermal-'))
+ try{
+  const file=path.join(dir,'failed.json')
+  fs.writeFileSync(file,JSON.stringify({
+   hot:{kind:'thermal',reason:'GPU 0: 86 C >= 85 C',at:'2026-12-10'},
+   monitor:{kind:'telemetry',reason:'nvidia-smi timed out',at:'2026-12-10'},
+   lost:{kind:'device_lost',reason:'ErrorDeviceLost',at:'2026-12-10'},
+  }))
+  const failures=new FailedLaunches(file)
+  expect(()=>failures.assertAllowed('hot')).not.toThrow()
+  expect(()=>failures.assertAllowed('monitor')).not.toThrow()
+  expect(Object.keys(JSON.parse(fs.readFileSync(file,'utf8')))).toEqual(['lost'])
+  expect(()=>failures.assertAllowed('lost')).toThrow('Автоматический повтор запрещён')
+  failures.record('hot','thermal','GPU 0: 86 C >= 85 C')
+  expect(()=>new FailedLaunches(file).assertAllowed('hot')).not.toThrow()
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+})
+it('keeps desktop serving alive through unavailable telemetry and resumes sampling',async()=>{
+ vi.useFakeTimers()
+ const read=vi.fn().mockRejectedValueOnce(new Error('nvidia-smi timed out')).mockResolvedValue([{...sample,temperature:86}])
+ const onSample=vi.fn(),onFault=vi.fn(),onTelemetryError=vi.fn()
+ const stop=watchGpuSafety({indices:[0],read,onSample,onFault,onTelemetryError,stopOnTelemetryError:false,stopOnMemoryPressure:false})
+ await vi.advanceTimersByTimeAsync(2000)
+ expect(onFault).not.toHaveBeenCalled();expect(onSample).toHaveBeenCalled()
+ expect(onTelemetryError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('nvidia-smi timed out'))
+ stop()
+})
 it('allows an explicit retry of an actual OOM but never retries it automatically',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'manual-oom-'))
  try{

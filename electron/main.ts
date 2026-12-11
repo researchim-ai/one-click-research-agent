@@ -1,5 +1,6 @@
 import { serviceFetch } from './service-http'
-import { stopNativeSearch, nativeSearchActive, nativeSearchService, nativeSearchDetail } from './native-search'
+import { stopNativeSearch, nativeSearchService, nativeSearchDetail } from './native-search'
+import { configureDesktopLifecycle } from './app-lifecycle'
 import { AgentBrowser } from './agent-browser'
 import { writeFileAtomic } from './atomic-file'
 import { ManualBackendUpdater } from './manual-backend-update'
@@ -15,6 +16,13 @@ import os from 'os'
 import type { FileTreeEntry } from './types'
 
 const SESSION_WRITE_YIELD_EVERY = 12 // yield to event loop every N messages (avoids "app not responding" with huge context)
+
+// Packaged instances share one server port and data directory. A second launch
+// focuses the existing app instead of starting a competing model server.
+const primaryInstance = configureDesktopLifecycle(app, {
+  getWindow: () => mainWindow, stopResources: stopAppResources,
+  reportError: error => console.error('[app-stop]', error),
+})
 
 nativeTheme.themeSource = 'dark'
 
@@ -460,6 +468,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!primaryInstance) return
   setRuntimeDownloadFetch((url,init)=>net.fetch(url,init))
   // Tell the prompt registry where the shipped default prompts live. In dev they
   // sit next to the repo (dist-electron/../prompts); packaged they are copied via
@@ -488,7 +497,6 @@ app.whenReady().then(() => {
   })
 })
 
-let quittingAfterCleanup = false
 let commandShutdown: Promise<void> | null = null
 function stopAppRuns(): Promise<void> {
   return commandShutdown ??= Promise.allSettled(desktopRuns.values().map(async ({ value: run }) => {
@@ -496,18 +504,13 @@ function stopAppRuns(): Promise<void> {
     await run.stop?.()
   })).then(() => stopNativeSearch()).finally(() => { commandShutdown = null })
 }
-app.on('window-all-closed', () => {
-  terminalManager.killAll()
-  void stopAppRuns().finally(() => { if (process.platform !== 'darwin') app.quit() })
-  void serverManager.stop().catch(err => console.error('[server-stop]', err))
-})
-app.on('before-quit', event => {
-  if (!quittingAfterCleanup && (desktopRuns.size || nativeSearchActive())) {
-    event.preventDefault()
-    void stopAppRuns().finally(() => { quittingAfterCleanup = true; app.quit() })
-  }
-  void serverManager.stop().catch(err => console.error('[server-stop]', err))
-})
+function stopAppResources(): Promise<void> {
+  return Promise.allSettled([
+    Promise.resolve().then(() => terminalManager.killAll()), stopAppRuns(), serverManager.stop(),
+  ]).then(results => {
+    for (const result of results) if (result.status === 'rejected') console.error('[app-stop]', result.reason)
+  })
+}
 
 /** Estimate a restart using only currently free memory plus GPU allocations
  * attributed to our own server PID. Other applications are never discounted. */

@@ -700,6 +700,8 @@ export function start(
   if (usingGpu && effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name))) {
     const stopMonitor = watchGpuSafety({
       stopOnMemoryPressure: false,
+      stopOnTelemetryError: false,
+      onTelemetryError: reason => appendServerDebug(`[gpu-telemetry-unavailable] ${reason}`),
       indices: effectiveResources.gpus.filter(g => /nvidia|geforce|quadro|tesla/i.test(g.name)).map(g => g.index),
       onSample: sample => {
         appendGpuTelemetry(path.join(dataDir(), 'gpu-telemetry.jsonl'), sample)

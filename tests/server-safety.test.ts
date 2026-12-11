@@ -55,6 +55,7 @@ it('rechecks a reserve stop through ordinary user Start while automatic starts r
   await server.startFromUser('model.gguf')
   expect(state.spawn).toHaveBeenCalledTimes(2)
   expect(state.monitor.stopOnMemoryPressure).toBe(false)
+  expect(state.monitor.stopOnTelemetryError).toBe(false)
   expect(JSON.parse(fs.readFileSync(path.join(state.dir, 'failed-launches.json'), 'utf8'))).toEqual({})
 })
 

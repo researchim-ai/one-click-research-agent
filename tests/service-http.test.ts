@@ -17,6 +17,32 @@ it('recovers a failed loopback connection with streamed POST content and headers
   expect(response.status).toBe(200);expect(await response.text()).toBe('data: first\n\ndata: second\n\n');expect(calls).toBe(1)
  })
 })
+it('uses direct local HTTP in Electron even when fetch fails without connection metadata',async()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(process.versions,'electron')
+ Object.defineProperty(process.versions,'electron',{configurable:true,value:'desktop-fixture'})
+ const fetcher=vi.fn(async()=>{throw new TypeError('fetch failed')});vi.stubGlobal('fetch',fetcher)
+ let calls=0
+ try{
+  await fixture((req,res)=>{
+   calls++;expect(req.method).toBe('POST');let body=''
+   req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+    expect(JSON.parse(body)).toEqual({message:'Привет'})
+    res.setHeader('content-type','text/event-stream');res.write('data: first\n\n');setTimeout(()=>res.end('data: second\n\n'),10)
+   })
+  },async base=>{
+   const response=await serviceFetch(base+'/v1/chat/completions',{method:'POST',body:JSON.stringify({message:'Привет'})})
+   expect(await response.text()).toBe('data: first\n\ndata: second\n\n')
+  })
+  expect(calls).toBe(1);expect(fetcher).not.toHaveBeenCalled()
+ }finally{if(descriptor)Object.defineProperty(process.versions,'electron',descriptor);else delete (process.versions as any).electron}
+})
+it('rejects direct local redirects without following or replaying a POST',async()=>{
+ let calls=0
+ await fixture((_req,res)=>{calls++;res.writeHead(307,{Location:'http://127.0.0.1:1/unreachable'});res.end()},async base=>{
+  await expect(directLoopbackFetch(base,{method:'POST',body:'{}'})).rejects.toThrow('redirects')
+  expect(calls).toBe(1)
+ })
+})
 it('does not retry HTTP errors or requests that may already have reached the server',async()=>{
  for(const failure of [new TypeError('body interrupted',{cause:{syscall:'read',code:'ECONNRESET'}}),new Error('fetch failed')]){
   vi.stubGlobal('fetch',vi.fn(async()=>{throw failure}))

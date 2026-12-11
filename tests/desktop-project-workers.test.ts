@@ -2,11 +2,23 @@ import { it, expect } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 import { startDesktopAgentWorker, desktopRunSnapshot, type DesktopRun } from '../electron/desktop-agent-worker'
 import { ProjectRuns, type RunTarget } from '../electron/project-runs'
 import type { AgentEvent } from '../electron/types'
 import { load } from '../electron/config'
+
+it('runs the production worker through real loopback inference and file tools without fetch mocks', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-loopback-'))
+  try {
+    const worker = path.join(root, 'worker.cjs')
+    await build({ entryPoints: ['electron/agent-worker.ts'], outfile: worker, bundle: true, platform: 'node', format: 'cjs', packages: 'external',
+      banner: { js: `var require = require('node:module').createRequire(${JSON.stringify(path.join(process.cwd(), 'package.json'))});` } })
+    const { checkWorkerInference } = createRequire(import.meta.url)('../scripts/worker-http-smoke.cjs')
+    expect(await checkWorkerInference(worker)).toEqual({ requests: 3, tools: ['read_file', 'write_file'], result: 'ok' })
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+}, 15000)
 
 it('runs actual desktop workers for two projects; cancellation and approvals reach only their target', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-projects-'))

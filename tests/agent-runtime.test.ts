@@ -190,6 +190,24 @@ it.each([400, 500])('does not prune or repeat unrelated HTTP %i failures', async
     expect(f.events.filter(e=>e.type==='status').map(e=>e.content).join('\n')).not.toContain('Ошибка контекста')
 }, REQUEST_FAILURE_TEST_TIMEOUT_MS)
 
+it.each(['native-http','fetch'])('reports the endpoint and connection code for %s failures without losing the user request',async kind=>{
+ const f=fixture('unreachable-'+kind);f.cfg.appLanguage='ru'
+ let requests=0
+ const socketError=Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:7863'),{code:'ECONNREFUSED',syscall:'connect'})
+ vi.stubGlobal('fetch',async(url:string,options:any)=>{
+  if(url.endsWith('/tokenize'))return Response.json({tokens:Array(Math.ceil(JSON.parse(options.body).content.length/4)).fill(1)})
+  if(!url.endsWith('/health'))requests++
+  throw kind==='native-http'?socketError:new TypeError('fetch failed',{cause:socketError})
+ })
+ const answer=await f.engine.run('Сохрани ограничение USER_NETWORK_NONCE.',f.ws)
+ expect(answer).toContain('ECONNREFUSED')
+ expect(answer).toContain(f.bridge.getApiUrl())
+ expect(requests).toBe(1)
+ expect(f.session.task?.status).toBe('failed')
+ expect(f.session.messages.some(m=>String(m.content).includes('USER_NETWORK_NONCE'))).toBe(true)
+ expect(f.events.some(e=>e.type==='tool_call')).toBe(false)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
 it('still recovers genuine context overflow using a recalculated output budget', async () => {
   const f=fixture('real-context-overflow')
   let context=65536,requests=0,firstMax=0

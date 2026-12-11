@@ -14,6 +14,9 @@ export function directLoopbackFetch(url:string,init:RequestInit={}):Promise<Resp
       const headers=new Headers()
       for(const [key,value] of Object.entries(incoming.headers))if(value!==undefined)for(const item of Array.isArray(value)?value:[value])headers.append(key,item)
       const status=incoming.statusCode??500
+      if([301,302,303,307,308].includes(status)&&incoming.headers.location){
+        incoming.resume();reject(new TypeError('Local service redirects are not allowed'));return
+      }
       if(init.method==='HEAD'||[204,205,304].includes(status)){incoming.resume();resolve(new Response(null,{status,headers}));return}
       const stream=Readable.toWeb(incoming) as ReadableStream<Uint8Array>
       resolve(new Response(stream,{status,headers}))
@@ -35,6 +38,10 @@ function connectionNeverEstablished(error:any):boolean {
  * the model. Streaming, aborts and HTTP error responses remain intact. */
 export async function serviceFetch(url:string,init:RequestInit={}):Promise<Response> {
   const local=isLoopbackHttp(url)
+  // The desktop main process and agent workers must use the same direct local
+  // transport. Electron's fetch/proxy handling must not decide whether a local
+  // model is reachable. Start directly; never replay an accepted inference POST.
+  if(local&&process.versions.electron)return directLoopbackFetch(url,init)
   // A followed redirect could already have executed a POST before a later
   // connection fails. Local RPCs must never redirect into a retryable request.
   try { return await fetch(url,local?{...init,redirect:'error'}:init) }

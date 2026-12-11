@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { MEMORY_PRESSURE_BLOCKED, MEMORY_RECOVERY_NOT_READY } from '../gpu-launch-errors'
 
+// 'thermal' and 'telemetry' also recognize historical monitoring profile locks.
 export type ServerFault = 'memory_pressure' | 'out_of_memory' | 'device_lost' | 'backend_error' | 'process_exit' | 'thermal' | 'telemetry'
 
 export function isMemoryPressureFailure(failure: { kind: ServerFault; reason: string }): boolean {
@@ -36,6 +37,13 @@ export class FailedLaunches {
   private failures: Record<string, { kind: ServerFault; reason: string; at: string }>
   constructor(private file: string) {
     this.failures = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+    // Older builds killed otherwise running servers at a hardcoded 85 C and
+    // permanently blocked that launch. Temperature is telemetry, not a fault.
+    const obsolete = Object.keys(this.failures).filter(key => ['thermal','telemetry'].includes(this.failures[key].kind))
+    if (obsolete.length) {
+      for (const key of obsolete) delete this.failures[key]
+      this.persist()
+    }
   }
   assertAllowed(key: string, recovery?: { indices: number[]; samples: GpuSample[] }): boolean {
     const failure = this.failures[key]
@@ -44,9 +52,8 @@ export class FailedLaunches {
       if (!recovery.indices.length && isMemoryPressureFailure(failure)) throw new Error(`${MEMORY_RECOVERY_NOT_READY} No selected NVIDIA GPU`)
       for (const index of recovery.indices) {
         const gpu = recovery.samples.find(g => g.index === index)
-        if (!gpu || !Number.isFinite(gpu.freeMiB) || !Number.isFinite(gpu.temperature)) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: telemetry unavailable`)
+        if (!gpu || !Number.isFinite(gpu.freeMiB)) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: telemetry unavailable`)
         if (gpu.freeMiB < 0) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: invalid free VRAM`)
-        if (gpu.temperature >= 85) throw new Error(`${MEMORY_RECOVERY_NOT_READY} GPU ${index}: temperature ${gpu.temperature} C >= 85 C`)
       }
       delete this.failures[key]
       try { this.persist() } catch (error) { this.failures[key] = failure; throw error }
@@ -56,6 +63,7 @@ export class FailedLaunches {
     return false
   }
   record(key: string, kind: ServerFault, reason: string) {
+    if (kind === 'thermal' || kind === 'telemetry') return
     this.failures[key] = { kind, reason: reason.slice(0, 1000), at: new Date().toISOString() }
     this.persist()
   }
@@ -104,8 +112,13 @@ export function watchGpuSafety(options: {
   /** Benchmarks can reserve headroom. Normal serving relies on actual backend
    * OOM diagnostics, not a free-memory threshold that may be healthy on WDDM. */
   stopOnMemoryPressure?: boolean
+  /** Monitoring failures are diagnostic during desktop serving. A missing or
+   * transiently failing nvidia-smi must not kill a working model process. */
+  stopOnTelemetryError?: boolean
+  onTelemetryError?: (reason: string) => void
 }) {
   let stopped = false, busy = false
+  let lastTelemetryReport = -Infinity
   const uuids = new Map<number, string>()
   const poll = async () => {
     if (stopped || busy) return
@@ -118,10 +131,17 @@ export function watchGpuSafety(options: {
         const gpu = rows.find(g => g.index === index)
         if (!gpu || (uuids.has(index) && uuids.get(index) !== gpu.uuid)) throw new Error(`GPU ${index} disappeared or changed identity`)
         uuids.set(index, gpu.uuid)
-        if (gpu.temperature >= 85) { fail('thermal', `GPU ${index}: ${gpu.temperature} C >= 85 C`); return }
         if (options.stopOnMemoryPressure!==false && gpu.freeMiB < 256) { fail('memory_pressure', `GPU ${index}: free VRAM ${gpu.freeMiB} MiB < 256 MiB`); return }
       }
-    } catch (e) { if (!stopped) fail('telemetry', String(e)) }
+    } catch (e) {
+      if (!stopped) {
+        if (options.stopOnTelemetryError !== false) fail('telemetry', String(e))
+        else if (Date.now() - lastTelemetryReport >= 60000) {
+          lastTelemetryReport = Date.now()
+          try { options.onTelemetryError?.(String(e)) } catch {}
+        }
+      }
+    }
     finally { busy = false }
   }
   const timer = setInterval(() => { void poll() }, options.intervalMs ?? 1000)
