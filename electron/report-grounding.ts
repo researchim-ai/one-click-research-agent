@@ -80,6 +80,21 @@ export function restoreSynthesisCitationLinks(
   });
 }
 
+// Keep a multiplier or a range tied to a single cited evidence row. Separate
+// measurements on different hardware cannot justify an invented range.
+function checkMultipliers(text: string, evidence: string) {
+  const links = text.match(/\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/g) ?? []
+  const factors = (s: string) => {
+    const plain = s.replace(/\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/g, "")
+    return [...plain.matchAll(/(\d+(?:[.,]\d+)?)(?:\s*[-–—]\s*(\d+(?:[.,]\d+)?))?\s*(?:×|[xх](?![\p{L}\d])|(?:раз(?:а)?|times)(?!\p{L}))/giu)]
+      .map(m => [m[1],m[2]].filter(Boolean).join("-").replace(/,/g, "."))
+  }
+  const supported = new Set(evidence.split("\n").filter(row => links.some(link => row.includes(link))).flatMap(factors))
+  for (const factor of factors(text)) {
+    if (!supported.has(factor)) throw new Error("Unsupported multiplier or range: " + factor)
+  }
+}
+
 export function parseGroundedSynthesis(
   response: string,
   evidence: string,
@@ -106,5 +121,6 @@ export function parseGroundedSynthesis(
       : "";
   if (!conclusion || !hasGroundedSynthesisCitations(tldr, conclusion, evidence))
     throw new Error("Missing, renamed or unknown source citations");
+  for (const item of [...tldr, conclusion]) checkMultipliers(item, evidence)
   return { tldr, conclusion };
 }

@@ -1,5 +1,6 @@
+import { diskBrief, diskResearchView, nextDiskStep, repeatedBudgetRefusal, reportOnlyKickoff, reviewSearch, searchShare, SOURCE_LIMIT_NOTE } from './disk-research'
 import { hasPlanCheckpointRequest } from './research-checkpoints'
-import { serviceFetch } from './service-http'
+import { directLoopbackFetch, isLoopbackHttp, serviceFetch } from './service-http'
 import { runtimeErrorDetail } from './managed-python'
 import { withCapabilities } from './agent-capabilities'
 import { ManagedJobs } from './managed-jobs'
@@ -659,14 +660,14 @@ function getOsInfo(): string {
 // Previously 24K received the full catalog, which exhausted the very first turn.
 function hasCompactContext(): boolean { return ctxTokens() <= 32768 }
 
-function getSystemPrompt(): string {
+function getSystemPrompt(brief = false): string {
   const cfg = doGetConfig()
   const preset = getResearchPresetById(cfg.selectedPreset)
   const profile = getResearchProfileByPresetId(cfg.selectedPreset)
   const skillPack = skillPackForPreset(cfg.selectedPreset)
   // A user override of the full system prompt always wins; otherwise pick the
   // compact variant on small-context runs. Both load from ./prompts (hot-reload).
-  const base = hasCompactContext() && getRawPrompt('system.default').source !== 'user'
+  const base = (brief || hasCompactContext()) && getRawPrompt('system.default').source !== 'user'
     ? renderPrompt('system.compact')
     : renderPrompt('system.default')
   const webSearchStatus = getWebSearchStatus(cfg)
@@ -696,7 +697,7 @@ function getSystemPrompt(): string {
       if (knowledge) priorKnowledgeBlock = '\n\n' + knowledge
     }
   } catch {}
-  const rendered = base + '\n\n' + preset.promptAddon + '\n\n' + formatResearchProfileForPrompt(profile) + (skillPack ? '\n\n' + skillPack : '') + webSearchInfo + getOsInfo() + sourcesBlock + priorKnowledgeBlock
+  const rendered = (brief && preset.id === 'universal' ? base : base + '\n\n' + preset.promptAddon) + '\n\n' + formatResearchProfileForPrompt(profile) + (skillPack ? '\n\n' + skillPack : '') + webSearchInfo + getOsInfo() + sourcesBlock + priorKnowledgeBlock
     + (runtime.currentBridge?.executionGuidance ? '\n\n## Execution permissions\n' + runtime.currentBridge.executionGuidance : '')
   const prompt = rendered + (/^9B-/i.test(String(cfg.lastQuant ?? '')) ? SMALL_MODEL_WORKFLOW : '')
   runtime.systemPromptBase = prompt
@@ -749,7 +750,7 @@ function getDeclaredTools(): any[] {
 
 function emitToolLoadout(): void {
   const active = runtime.activeToolDefs ?? []
-  const rendered = hasCompactContext() ? compactToolDefs(active) : active
+  const rendered = compactSchemas() ? compactToolDefs(active) : active
   doEmit({ type: 'tool_loadout', toolLoadout: { phase: runtime.toolPhase,
     activeTools: active.map(t => t.function.name),
     deferredCount: scopedTools(getDeclaredTools(), runtime.activeSearchPolicy).length - active.length,
@@ -765,7 +766,7 @@ function refreshToolLoadout(): void {
   // Context capacity is not tool-selection capacity. Small models and low-bit
   // 27B deployments need core tools + discovery even with a 128K window; sending
   // the whole catalog wastes prefill time on their CPU-offloaded layers.
-  const scopedChat = small || /^(?:9B-|27-UD-(?:IQ2|Q2)_)/i.test(String(doGetConfig().lastQuant ?? ''))
+  const scopedChat = small || doGetConfig().diskBackedInference || /^(?:9B-|27-UD-(?:IQ2|Q2)_)/i.test(String(doGetConfig().lastQuant ?? ''))
   const phase = spec?.state ?? (scopedChat && doGetConfig().phaseToolLoadouts !== false ? 'CHAT' : undefined)
   const actions = spec ? allowedActionsForState(spec.state, spec.lastGateFailures)
     : phase === 'CHAT' ? ['read_file', 'write_file', 'edit_file', 'list_directory', 'find_files', 'execute_command', 'append_file', 'create_directory'] : undefined
@@ -780,9 +781,12 @@ function refreshToolLoadout(): void {
   if (changed) emitToolLoadout()
 }
 
+function compactSchemas() {
+  return hasCompactContext() || (doGetConfig().diskBackedInference && runtime.activeResearchOutputDir && runtime.researchContextMode !== 'off')
+}
 function getAllTools(): any[] {
   if (!runtime.activeToolDefs || runtime.activeToolCtxSmall !== hasCompactContext()) refreshToolLoadout()
-  return hasCompactContext() ? compactToolDefs(runtime.activeToolDefs!) : runtime.activeToolDefs!
+  return compactSchemas() ? compactToolDefs(runtime.activeToolDefs!) : runtime.activeToolDefs!
 }
 
 function validateActiveTool(name: string, args: unknown): ToolResult | null {
@@ -1464,7 +1468,9 @@ async function streamLlmResponse(
   emitActivity('llm_queue', 'Загружаю контекст на GPU (llama-server)…', `${cleanMsgs.length} сообщений · ~${Math.round(estimateContextTokens(cleanMsgs) / 1024)}K токенов`)
 
   const startMs = Date.now()
-  const r = await serviceFetch(apiUrl, {
+  // Long disk-backed tool batches can outlive an idle pooled socket in headless Node.
+  const streamFetch = doGetConfig().diskBackedInference && isLoopbackHttp(apiUrl) ? directLoopbackFetch : serviceFetch
+  const r = await streamFetch(apiUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -2771,7 +2777,9 @@ function withLiveSearchGuidance(msgs: Message[], managedResearch: boolean): Mess
     'Before answering, check listed dates against the requested period and report the period actually covered. Keep older background separate. For papers give the original date and a canonical link. Check key numerical or methodological claims against primary text and cite it. If only the abstract supports a claim, say so. Omit unsupported claims.',
   ].join('\n')
   const request = msgs.slice()
-  request[systemIndex] = { ...system, content: content.replace(dateLine, `- **Today**: ${today}`) + '\n\n' + searchGuidance }
+  // Earlier runs persisted this transient suffix once per iteration.
+  const current = content.replace(/(?:\n\n## Search and freshness\nCurrent local date: \d{4}-\d{2}-\d{2}\.[^\n]*\nA timeout, HTTP 429[^\n]*\nBefore answering, check listed dates[^\n]*)+$/, '')
+  request[systemIndex] = { ...system, content: current.replace(dateLine, `- **Today**: ${today}`) + '\n\n' + searchGuidance }
   return request
 }
 
@@ -3232,22 +3240,23 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     session.title = titleFromMessage(userMessage)
   }
 
+  const compactStart = !!doGetConfig().diskBackedInference && userMessage.startsWith('# Start managed research run')
   // On first message in this session, prepend project context
   if (!session.projectContextAdded && ws) {
     const ctx = getProjectContext(ws)
     if (ctx) {
       messages = [
-        { role: 'system', content: getSystemPrompt() + '\n\n' + ctx },
+        { role: 'system', content: getSystemPrompt(compactStart) + '\n\n' + ctx },
         ...messages.filter((m) => m.role !== 'system'),
       ]
     } else {
       if (!messages.some((m) => m.role === 'system')) {
-        messages.unshift({ role: 'system', content: getSystemPrompt() })
+        messages.unshift({ role: 'system', content: getSystemPrompt(compactStart) })
       }
     }
     session.projectContextAdded = true
   } else if (!messages.some((m) => m.role === 'system')) {
-    messages.unshift({ role: 'system', content: getSystemPrompt() })
+    messages.unshift({ role: 'system', content: getSystemPrompt(compactStart) })
   }
 
   // Reload project guidance on every run, without duplicating stale policy in history.
@@ -3834,6 +3843,14 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   const previousCommandObservations = new Set(session.task?.observations.map(o => o.id) ?? [])
   let commandLoopNudged = false
   let completionHistoryBoundary: number | undefined
+  const diskDir = runtime.activeResearchOutputDir
+  // A plan checkpoint can split one managed run across multiple chat turns.
+  const brief = diskDir && doGetConfig().diskBackedInference && runtime.researchContextMode !== 'off'
+    && doGetConfig().phaseToolLoadouts !== false && !doGetConfig().approvalForPlans
+    ? diskBrief(userMessage, diskDir) ?? messages.slice().reverse()
+        .filter(m=>m.role==='user' && m.content?.startsWith('# Start managed research run'))
+        .map(m=>diskBrief(m.content!,diskDir)).find(b=>b?.deep)
+    : undefined
   const requestView = (history: Message[]) => {
     const managedResearch = session.task?.protocol === 'research' && Boolean(runtime.activeResearchOutputDir)
     if (managedResearch && runtime.activeResearchOutputDir
@@ -3844,6 +3861,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       return withLiveSearchGuidance(appendResearchTail(researchCompletionHistory(history,completionHistoryBoundary)), managedResearch)
     }
     completionHistoryBoundary = undefined
+    if (managedResearch && diskDir && brief) return withLiveSearchGuidance(diskResearchView(history,ws,diskDir,brief),true)
     const request = appendResearchTail(history)
     const projected = managedResearch
       ? retainRequestObservations(history, request, Math.min(10000, Math.max(1000, Math.floor(getMessageBudget()*runtime.calibratedRatio*.12)))) : request
@@ -3873,10 +3891,22 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       runtime.finalAnswerOnly = taskGaps(session.task).length === 0
     }
     if (runtime.activeResearchOutputDir && session.task?.protocol === 'research') {
+      if (brief && !brief.planReview && !session.task.directions?.length && reportOnlyKickoff(userMessage)
+        && isResearchReportReady(runtime.workspace, runtime.activeResearchOutputDir)) {
+        runtime.finalAnswerOnly = true
+      }
       // Reads/repair attempts can change the FSM phase without resolving a failed
       // integrity check. Keep counting until artifacts or actual gate results change.
       const snapshot = readQualityGateSnapshot(runtime.workspace, runtime.activeResearchOutputDir)
       const blockers = (snapshot?.failed ?? []).map(f => `${f.gate}: ${f.blockers.join('; ')}`).sort().join('\n')
+      if (brief?.deep && brief.maxSources && blockers && getSourceTracker(session.id).count() >= brief.maxSources && repeatedBudgetRefusal(messages)) {
+        session.task.status = 'blocked'
+        session.task.reasonCode = 'search_loop'
+        session.task.reason = doGetConfig().appLanguage === 'ru'
+          ? `Достигнут лимит источников (${brief.maxSources}). Проверки не пройдены. Материалы сохранены. Для продолжения увеличьте лимит или предоставьте доступный источник.`
+          : `Source limit reached (${brief.maxSources}). Quality checks are still failing. Materials saved. Increase the limit or provide an accessible source to continue.`
+        return finishTaskPause(session, messages)!
+      }
       const spec = readResearchRunSpec(runtime.workspace, runtime.activeResearchOutputDir)
       const duplicateLoop = duplicateSearchHits >= 6 && (Number(spec?.searchCallsTotal) || 0) <= (Number(spec?.searchCallsAtLastBuild) || 0)
       const discovery = JSON.stringify({ sources: getSourceTracker(session.id).exportForIpc().map(s => s.url).sort(), directions: session.task.directions })
@@ -3945,6 +3975,13 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     }
 
     let streamResult: StreamResult | undefined
+    if (brief && diskDir && userMessage.startsWith('# Start managed research run') && session.task?.protocol === 'research' && !session.task.directions?.length && !doIsCancelRequested()) {
+      const step = nextDiskStep(ws,diskDir,brief,messages)
+      if (step && getAllTools().some(t=>t.function.name===step.name)) {
+        const batch = [{id:'runtime_'+crypto.randomUUID(),type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]
+        streamResult = {content:'',toolCalls:batch,rawToolCalls:batch,finishReason:'tool_calls'}
+      }
+    }
     // On empty-response retries, bump temperature above the active mode's base to break the model out.
     const retryTemp = emptyRetries > 0 ? getSamplingPreset().temperature + emptyRetries * 0.2 : undefined
     let netTransportAttempts = 0
@@ -3958,7 +3995,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       // Transient tail: stored `messages` stay append-only; only this call carries
       // the fresh disk-backed research state at the very end (stable-prefix discipline).
       let sendMessages = requestView(messages)
-      if (session.task?.protocol === 'research' && runtime.activeResearchOutputDir) {
+      if (!brief && session.task?.protocol === 'research' && runtime.activeResearchOutputDir) {
         messages = sanitizeMessages(sendMessages)
         session.messages = messages
         doSaveSession(session)
@@ -4574,8 +4611,19 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       })
     }
 
+    if (brief && diskDir && session.task?.protocol==='research' && !session.task.directions?.length
+        && userMessage.startsWith('# Start managed research run') && getSourceTracker(session.id).count()===0
+        && readResearchRunSpec(ws,diskDir)?.state==='PLANNED') {
+      const survey = reviewSearch(brief,uniqueValidToolCalls)
+      if (survey && getAllTools().some(t=>t.function.name===survey.name) && !validateActiveTool(survey.name,survey.args)) {
+        uniqueValidToolCalls.push({id:'runtime_'+crypto.randomUUID(),type:'function',
+          function:{name:survey.name,arguments:JSON.stringify(survey.args)}})
+      }
+    }
     messages.push({ role: 'assistant', content: stripThinking(content) || undefined, tool_calls: uniqueValidToolCalls })
 
+    const budgetedSearch = (name:string) => ['search_arxiv','search_openalex','search_huggingface_papers','search_web'].includes(name)
+    let searchesLeft = uniqueValidToolCalls.filter(tc=>budgetedSearch(tc.function.name)).length
     for (const tc of uniqueValidToolCalls) {
       const fn = tc.function
       const toolName = fn.name
@@ -4595,6 +4643,20 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         continue
       }
 
+      if (brief?.deep && brief.maxSources && budgetedSearch(toolName)) {
+        const share = searchShare(brief.maxSources,getSourceTracker(session.id).count(),searchesLeft--,toolArgs.max_results)
+        if (!share) {
+          const note = SOURCE_LIMIT_NOTE
+          messages.push({role:'tool',tool_call_id:tc.id,content:note})
+          doEmit({type:'tool_call',name:toolName,args:toolArgs})
+          doEmit({type:'tool_result',name:toolName,result:note})
+          continue
+        }
+        toolArgs = {...toolArgs,max_results:share}
+        if (toolName==='search_openalex' && brief.kind==='academic' && toolArgs.open_pdf===undefined)
+          toolArgs.open_pdf = true
+        fn.arguments = JSON.stringify(toolArgs)
+      }
       if (runtime.researchContextMode !== 'off' && runtime.activeResearchOutputDir && isResearchContextTool(toolName)) {
         const candidate = toolArgs.output_dir ? String(toolArgs.output_dir).replace(/\\/g, '/').trim() : ''
         // Fill a missing output_dir, and coerce a malformed one (file/nested path) back to

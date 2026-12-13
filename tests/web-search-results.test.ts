@@ -10,3 +10,10 @@ it('deduplicates fragment variants while preserving provider evidence',()=>{
  expect(results).toHaveLength(2);expect(results[0]).toMatchObject({url:'https://example.org/a',engines:['bing'],content:'Snippet'});expect(results[1].url).toBe('https://example.org/b')
  expect(normalizeSearxngResults(null,5)).toEqual([])
 })
+it('enforces explicit site constraints before applying limits when providers ignore them',()=>{
+ const urls=['https://iq-uv.com/','https://docs.astral.sh.example.org/uv/','https://example.org/?q=docs.astral.sh','https://docs.astral.sh/uvx','https://docs.astral.sh/uv/concepts/','https://github.com/astral-sh/uv'].map(url=>({url}))
+ expect(normalizeSearxngResults(urls,1,'uv site:docs.astral.sh/uv')[0].url).toBe(urls[4].url)
+ expect(normalizeSearxngResults(urls,10,'(site:ASTRAL.sh OR site:github.com/astral-sh/uv) -site:docs.astral.sh')).toEqual([urls[5]])
+ expect(normalizeSearxngResults(urls,10,'site:docs.python.org uv')).toEqual([])
+ expect(normalizeSearxngResults(urls,10,'uv -site:astral.sh')).toHaveLength(4)
+})

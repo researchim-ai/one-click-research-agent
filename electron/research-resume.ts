@@ -207,7 +207,7 @@ export function managedKickoffScreenParams(text: string, outputDir: string) {
   if (!managedKickoffThresholds(text, outputDir)) return null
   const dates = text.match(/^Date range: (\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/m)
   const strict = text.match(/^Strict date range: (yes|no)\s*$/m)?.[1]
-  const max = text.match(/^- screen_corpus:[^\n]*`max_selected: (\d+)`/m)?.[1]
+  const max = text.match(/^(?:- )?screen_corpus:[^\n]*?\bmax_selected(?:[ \t]*:[ \t]*|[ \t]+)([1-9]\d*)\b/m)?.[1]
   return {
     ...(dates ? { fromDate: dates[1], toDate: dates[2] } : {}),
     ...(strict ? { strictDateRange: strict === 'yes' } : {}),

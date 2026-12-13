@@ -33,7 +33,7 @@ import { synthesisEvidence, parseGroundedSynthesis } from './report-grounding'
 import {
   addSourcesToCorpus, assignCorpusToPlan, fullTextStatus, listCorpus, listSelectedCorpus, loadCorpus, markCorpusItemRead,
   queueFullText, rankCorpus, rejectCorpusItems, screenCorpus, selectFullTextBatch, corpusStats, saveCorpus,
-  semanticQueryKey, lexicalRelevancePreScore, uniqueCorpusWorks, isFullTextRead, CORPUS_TEXT_VERSION,
+  semanticQueryKey, lexicalRelevancePreScore, uniqueCorpusWorks, isFullTextRead, nonArticlePage, CORPUS_TEXT_VERSION,
   type CorpusEntry,
 } from './corpus'
 import { evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, loadActiveEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, corpusReviewExcerpt } from './evidence'
@@ -109,6 +109,7 @@ export const TOOL_DEFINITIONS = [
         type: 'object',
         properties: {
           query: { type: 'string', description: 'Academic search query, such as "in-context reinforcement learning agents" or "diffusion protein design".' },
+          open_pdf: { type: 'boolean', description: 'Require an open-access work with an indexed PDF URL.' },
           max_results: { type: 'number', description: 'Maximum number of papers to return (default: 5, max: 10).' },
           year_from: { type: 'number', description: 'Optional lower bound for publication year.' },
           year_to: { type: 'number', description: 'Optional upper bound for publication year.' },
@@ -835,12 +836,12 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: 'plan_research',
       description:
-        'Decompose a broad research question into 3–7 focused sub-questions and persist them to .research/plan.md as a checklist. Call this once at the start of a deep investigation; the file is re-read automatically on every iteration to track progress.',
+        'Follow the requested question count and scope when saving focused research questions as a plan checklist. Call this once at the start of a deep investigation; the file is re-read automatically on every iteration to track progress.',
       parameters: {
         type: 'object',
         properties: {
           question: { type: 'string', description: 'The top-level research question.' },
-          sub_questions: { type: 'array', items: { type: 'string' }, description: 'Array of specific sub-questions (3–7 recommended).' },
+          sub_questions: { type: 'array', items: { type: 'string' }, description: 'Specific sub-questions, using the user-requested count when given.' },
           output_dir: { type: 'string', description: 'Optional research artifact directory, for example ".research/2026-05-25_20-38_topic".' },
           session_id: { type: 'string', description: 'Internal: session id. Passed automatically.' },
         },
@@ -1025,7 +1026,7 @@ function executeToolImpl(name: string, args: Record<string, any>, workspace: str
       case 'search_huggingface_papers':
         return searchHuggingFacePapers(args.query, args.max_results)
       case 'search_openalex': {
-        return searchOpenAlex(args.query, args.max_results, args.year_from, args.year_to,args.from_date,args.to_date)
+        return searchOpenAlex(args.query, args.max_results, args.year_from, args.year_to,args.from_date,args.to_date,args.open_pdf === true)
       }
       case 'search_web':
         if (!String(args.query ?? '').trim()) return 'Error: query is required.'
@@ -2275,7 +2276,9 @@ function llmReportSynthesis(
   diagnosticsPath?: string,
 ): { tldr: string[]; conclusion: string } | null {
   if (!claimLines.length || process.env.VITEST) return null
-  const sys = renderPrompt(ru ? 'report.synthesis.system.ru' : 'report.synthesis.system.en')
+  const sys = renderPrompt(ru ? 'report.synthesis.system.ru' : 'report.synthesis.system.en') + '\n' + (ru
+    ? 'Указывай отдельно условия каждого измерения, оборудование, точность весов и активаций, базу сравнения и единицы, если они известны. Не объединяй результаты разных работ в диапазон. Не округляй множители. Потенциальные ускорения не выдавай за измеренные. Если прямого сравнения нет в приведённых данных, явно скажи об этом.'
+    : 'Keep hardware, weight and activation precision, units and baselines separate for each measurement when known. Never merge different results into a range or round multipliers. Distinguish potential from measured speedups. Explicitly flag missing direct comparisons in the supplied evidence.')
   const evidence = claimLines.join('\n')
   const user = renderPrompt(
     ru ? 'report.synthesis.user.ru' : 'report.synthesis.user.en',
@@ -3331,7 +3334,7 @@ function searchArxiv(
   const dateFilter = normalizedFrom || normalizedTo
     ? ` AND submittedDate:[${normalizedFrom ?? '19000101'}0000 TO ${arxivRangeEnd}2359]`
     : ''
-  const cacheParams = { queryVersion: 2, q: trimmedQuery.toLowerCase(), limit, fromDate: normalizedFrom,
+  const cacheParams = { queryVersion: 6, q: trimmedQuery.toLowerCase(), limit, fromDate: normalizedFrom,
     toDate: normalizedTo, dateFilter, sortBy: safeSortBy, sortOrder: safeSortOrder, start: startOffset }
   const cached = searchCache.get('search_arxiv', cacheParams)
   if (cached) return `[cached]\n${cached}`
@@ -3359,6 +3362,8 @@ function searchArxiv(
   // Canonical multi-word ML phrases (longest first) kept intact and quoted so the phrase —
   // not its individual words — is what arXiv matches. Acronyms are deduped against phrases.
   const AR_PHRASES: Array<{ phrase: string; drops: string[] }> = [
+    { phrase: 'retrieval-augmented generation', drops: ['rag'] },
+    { phrase: 'retrieval augmented generation', drops: ['rag'] },
     { phrase: 'reinforcement learning from human feedback', drops: ['rlhf'] },
     { phrase: 'multi-agent reinforcement learning', drops: ['marl'] },
     { phrase: 'deep reinforcement learning', drops: [] },
@@ -3400,18 +3405,39 @@ function searchArxiv(
   const surveyGroup = surveyWords.length ? ` AND (${surveyWords.map((w) => 'all:' + w).join(' OR ')})` : ''
   // Strict: AND all distinctive topical units (+ require a survey/review word if asked).
   const strictTopical = topicalUnits.length ? topicalUnits.map(arxTerm).join(' AND ') : `all:${trimmedQuery}`
-  const strictQuery = `(${strictTopical}${surveyGroup})${dateFilter}`
+  // A mention of "review" in an abstract or comment is not a review paper.
+  const titleSurvey = surveyGroup.replace(/all:/g,'ti:')
+  const strictQuery = `(${strictTopical}${titleSurvey})${dateFilter}`
   // When we recognized subject phrases, an isolated modifier must not match
   // on its own. Keep the requested date range, ordering and publication type.
-  const broadUnits = phraseUnits.length ? phraseUnits : topicalUnits
-  const broadTopical = broadUnits.length > 1 ? `(${broadUnits.map(arxTerm).join(' OR ')})` : broadUnits.map(arxTerm).join('') || strictTopical
-  const broadenedQuery = `(${broadTopical}${surveyGroup})${dateFilter}`
+  // A standalone acronym plus broad modifiers otherwise expands to e.g.
+  // "RAG OR generation OR errors", filling the entire budget with unrelated papers.
+  const broadUnits = phraseUnits.length ? phraseUnits
+    : looseTokens.includes('rag') && /\b(?:retrieval|generation|hallucination|faithfulness|grounding)\b/.test(lowerQuery)
+      ? ['retrieval augmented generation','retrieval-augmented generation'] : topicalUnits
+  let broadTopical = broadUnits.length > 1 ? `(${broadUnits.map(arxTerm).join(' OR ')})` : broadUnits.map(arxTerm).join('') || strictTopical
+  let broadSurvey = surveyGroup
+  let reviewTitleQuery = ''
+  // A review of LLM quantization must still discuss both LLMs and quantization.
+  // A bare modifier like "extreme" otherwise matches astronomical surveys.
+  if (surveyWords.length && /\b(?:llms?|large language models?)\b/.test(lowerQuery)) {
+    const subjects = topicalUnits.filter(t => !/^(?:llms?|large language models?|extreme|efficient|fast|low-bit|post-training|\d+-bit)$/.test(t))
+    if (subjects.length) {
+      const domain = '(all:llm OR all:llms OR all:"large language models") AND '
+      const terms = subjects.map(arxTerm)
+      broadTopical = domain + '(' + terms.join(' OR ') + ')'
+      broadSurvey = titleSurvey
+      reviewTitleQuery = '(' + domain + '(' + terms.map(t=>t.replace(/^all:/,'ti:')).join(' OR ') + ')' + broadSurvey + ')' + dateFilter
+    }
+  }
+  const broadenedQuery = `(${broadTopical}${broadSurvey})${dateFilter}`
 
   // Tiered recall: only the tiers AFTER the first fire, and only when the previous
   // tier returned nothing — so the common case is exactly one request and unchanged.
   type ArxivTier = { searchQuery: string; note?: string }
   const tiers: ArxivTier[] = [{ searchQuery: strictQuery }]
   if (topicalUnits.length >= 2) {
+    if (reviewTitleQuery) tiers.push({searchQuery:reviewTitleQuery,note:'no exact matches — looking for topical reviews by title'})
     tiers.push({ searchQuery: broadenedQuery, note: 'no exact matches — broadened the topical query while keeping dates and ordering' })
   }
 
@@ -3586,8 +3612,11 @@ const queryString = process.argv[2]
   const unresponsive: string[] = Array.isArray(payload?.unresponsive_engines)
     ? payload.unresponsive_engines.map((u: any) => (Array.isArray(u) ? String(u[0]) : String(u))).filter(Boolean)
     : []
-  const results = normalizeSearxngResults(payload?.results,limit)
+  const results = normalizeSearxngResults(payload?.results,limit,trimmedQuery)
   if (results.length === 0) {
+    if (payload?.results?.length && /(?:^|[\s(])-?site:/i.test(trimmedQuery)) {
+      return `No usable results matching the site restrictions in "${trimmedQuery}". The provider returned unrelated or invalid URLs. Keep the requested source restrictions. Try another permitted query or an explicitly supplied official URL.`
+    }
     // Distinguish "genuinely nothing" from "engines were throttled/unreachable" so the
     // model retries or switches tools instead of concluding the topic has no sources.
     if (unresponsive.length) {
@@ -3729,7 +3758,7 @@ const url = latestMode ? 'https://huggingface.co/papers' : 'https://huggingface.
   return `Found ${Math.min(items.length, limit)} Hugging Face Papers result(s) for "${trimmedQuery}":\n\n${lines.join('\n\n')}`
 }
 
-function searchOpenAlex(query: string, maxResults?: number, yearFrom?: number, yearTo?: number, fromDate?: string, toDate?: string): string {
+function searchOpenAlex(query: string, maxResults?: number, yearFrom?: number, yearTo?: number, fromDate?: string, toDate?: string, openPdf = false): string {
   const trimmedQuery = String(query ?? '').trim()
   if (!trimmedQuery) return 'Error: query is required.'
 
@@ -3758,6 +3787,7 @@ function searchOpenAlex(query: string, maxResults?: number, yearFrom?: number, y
   const freshnessOnly = inferredWindow.freshness && isFreshnessOnlyQuery(trimmedQuery)
   if (!freshnessOnly) params.set('search', trimmedQuery)
   const filters: string[] = []
+  if (openPdf) filters.push('is_oa:true','has_pdf_url:true')
   if (inferredWindow.fromDate) filters.push(`from_publication_date:${inferredWindow.fromDate.slice(0, 4)}-${inferredWindow.fromDate.slice(4, 6)}-${inferredWindow.fromDate.slice(6, 8)}`)
   else if (minYear !== null) filters.push(`from_publication_date:${minYear}-01-01`)
   if (inferredWindow.toDate) filters.push(`to_publication_date:${inferredWindow.toDate.slice(0, 4)}-${inferredWindow.toDate.slice(4, 6)}-${inferredWindow.toDate.slice(6, 8)}`)
@@ -3802,7 +3832,8 @@ const url = 'https://api.openalex.org/works?' + process.argv[1]
     const url = String(entry?.id || '').trim()
     const doi = String(entry?.doi || '').trim()
     const landingPage = String(entry?.primary_location?.landing_page_url || '').trim()
-    const openAccessPdf = String(entry?.primary_location?.pdf_url || '').trim()
+    const openAccessPdf = String(entry?.best_oa_location?.pdf_url || entry?.primary_location?.pdf_url ||
+      (Array.isArray(entry?.locations) && entry.locations.find((l:any)=>l?.is_oa && l.pdf_url)?.pdf_url) || '').trim()
     const year = entry?.publication_year ? String(entry.publication_year) : ''
     const venue = String(entry?.primary_location?.source?.display_name || '').trim()
     const publicationDate = String(entry?.publication_date || '').trim()
@@ -4652,6 +4683,7 @@ const MIN_FULLTEXT_CHARS = 400
 
 /** Length of the actual body of a fetchUrlTool result (after the `---` header divider). */
 function fetchedContentLength(fetched: string): number {
+  if (nonArticlePage(fetched)) return 0
   const idx = fetched.indexOf('\n\n---\n\n')
   const body = idx >= 0 ? fetched.slice(idx + '\n\n---\n\n'.length) : fetched
   return body.trim().length
@@ -4711,7 +4743,8 @@ const searchUrl = process.argv[1]
   if (pmcid) {
     try {
       const page = fetchUrlImpl(`https://www.ncbi.nlm.nih.gov/pmc/articles/${pmcid}/`, 'markdown')
-      if (!('error' in page) && page.content && page.content.trim().length >= MIN_FULLTEXT_CHARS) {
+      if (!('error' in page) && page.content && page.content.trim().length >= MIN_FULLTEXT_CHARS
+          && !nonArticlePage(`Title: ${page.title}\nURL: ${page.finalUrl}\n\n---\n\n${page.content}`)) {
         return { content: page.content, kind: 'fulltext', source: `PubMed Central (${pmcid})` }
       }
     } catch { /* fall through to abstract */ }

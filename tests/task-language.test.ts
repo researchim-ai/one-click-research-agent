@@ -58,6 +58,8 @@ it('localizes pending and failed checks as well as runtime reasons', () => {
 })
 it('detects English presentation prose while preserving exact literals, code and quoted sources', async () => {
   const { taskAnswerLanguageIssue } = await import('../electron/task-language')
+  expect(taskAnswerLanguageIssue('LEMON-4372', 'ru')).toBe(false)
+  expect(taskAnswerLanguageIssue('Found LEMON-4372', 'ru')).toBe(true)
   expect(taskAnswerLanguageIssue('Проверка: passed', 'ru')).toBe(true)
   expect(taskAnswerLanguageIssue('Результат\nAll checks passed.', 'ru')).toBe(true)
   expect(taskAnswerLanguageIssue('Источники:\n[Attention Is All You Need](https://example.invalid/paper)', 'ru')).toBe(false)

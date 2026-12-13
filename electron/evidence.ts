@@ -247,6 +247,14 @@ export function recordEvidence(
 }
 
 function parseStringList(value: unknown): string[] {
+  // Compact model schemas expose lists as strings. Some servers serialize
+  // the array into that string instead of returning CSV. Never guess an ID.
+  if (typeof value === 'string' && value.trimStart().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(value)
+      if (Array.isArray(parsed) && parsed.every(item => typeof item === 'string')) value = parsed
+    } catch { /* malformed IDs must still fail provenance checks */ }
+  }
   if (Array.isArray(value)) return value.map(String).map((s) => s.trim()).filter(Boolean)
   return String(value ?? '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean)
 }
@@ -360,6 +368,16 @@ function readLocalText(workspace: string, localPath?: string): string {
   }
 }
 
+// Only unwrap line-end word breaks in our extracted PDF body. Keep the
+// original available for matching real hyphenated compounds and literal text.
+function unwrapPdfWords(text: string): string {
+  const header = text.match(/^# [^\n]+\n\nSource: [^\n]+\nOpen-access PDF: [^\n]+\nPages: (?:\d+|unknown)\n\n---\n\n/)
+  if (!header) return text
+  return header[0] + text.slice(header[0].length)
+    .replace(/(\p{L})[-\u00ad]\r?\n[ \t]*(?=\p{Ll})/gu, '$1')
+    .replace(/(\d[-–])\r?\n[ \t]*(?=\d)/g, '$1')
+}
+
 /** Checks provenance, not semantic entailment. A real quotation may still be misinterpreted. */
 export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, corpus: CorpusEntry[]): string[] {
   const issues: string[] = []
@@ -384,7 +402,14 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
   }
   if (row.quote?.trim()) {
     const quotes=[normalized(row.quote),visible(row.quote)].map(q=>q.replace(/(?:\.\.\.|…)$/, '').trim()).filter(Boolean)
-    const texts = linked.flatMap(e => [readLocalText(workspace, e.localPath), e.snippet ?? '']).filter(Boolean)
+    if (linked.some(e=>e.title && visible(e.title).toLowerCase()===visible(row.quote!).toLowerCase())) {
+      issues.push('The quotation is only the source title. Cite a passage from the body that supports this finding.')
+    }
+    const texts = linked.flatMap(e => {
+      const raw = readLocalText(workspace, e.localPath)
+      const unwrapped = unwrapPdfWords(raw)
+      return [raw, unwrapped === raw ? '' : unwrapped, e.snippet ?? '']
+    }).filter(Boolean)
     if (!quotes.length || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text).includes(quote)))) issues.push('Quotation not found in the linked local source text or abstract; re-read and copy a real passage.')
   } else if (!(row.notes?.toLowerCase().includes('abstract') && linked.some(e => (e.snippet?.trim().length ?? 0) > 20))) {
     issues.push('No verifiable quotation or accessible abstract with an explicit abstract-only caveat.')
@@ -395,7 +420,7 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
 /** Bounded, workspace-validated context for revisiting a borderline metadata score. */
 export function corpusReviewExcerpt(workspace: string, entry: CorpusEntry): string {
   if (entry.readStatus !== 'read' && entry.status !== 'read') return ''
-  return readLocalText(workspace, entry.localPath).slice(0, 6000)
+  return unwrapPdfWords(readLocalText(workspace, entry.localPath).slice(0, 6000))
 }
 
 export function hasReadableCorpusArtifact(workspace: string, entry: CorpusEntry): boolean {

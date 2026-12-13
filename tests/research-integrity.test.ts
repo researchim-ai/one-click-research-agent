@@ -331,3 +331,13 @@ it('accepts direct fetched web documents under Web but never launders them into 
  expect(check(['search_web']).passed).toBe(true)
  expect(check(['search_arxiv']).passed).toBe(false)
 })
+
+it('rejects speedup ranges invented by combining separate measurements and estimates',async()=>{
+ const {parseGroundedSynthesis}=await import('../electron/report-grounding')
+ const a='[aaaaaaaaaa](https://example.org/a)',b='[bbbbbbbbbb](https://example.org/b)'
+ const evidence='Measured 2.1× vs FP16 '+a+'\nPotential 11.6× vs FP16 '+b
+ const check=(line:string)=>parseGroundedSynthesis(JSON.stringify({tldr:[line],conclusion:'Results differ '+a}),evidence)
+ expect(()=>check('Ускорение в ~2–11 раз '+a+' '+b)).toThrow('Unsupported multiplier')
+ expect(()=>check('Ускорение 11.6× '+a)).toThrow('Unsupported multiplier')
+ expect(check('В 2,1 раза быстрее '+a).tldr).toHaveLength(1)
+})

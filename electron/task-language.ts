@@ -54,6 +54,8 @@ export function alignRequiredAnswerCase(text: string, literals: readonly string[
 /** Inspect presentation prose only; exact literals, code, paths and quoted source text remain untouched. */
 export function taskAnswerLanguageIssue(text: string, language: 'ru' | 'en', literals: readonly string[] = [], identifiers: readonly string[] = []): boolean {
   if (language !== 'ru') return false
+  // A standalone identifier is data. Rewriting it can corrupt exact tool results.
+  if (/^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$/.test(text.trim()) && /[0-9]/.test(text)) return false
   let prose = text.replace(/```[\s\S]*?```/g, '').replace(/`[^`]*`/g, '').replace(/^\s*>.*$/gm, '')
     .replace(/\[[^\]]+\]\([^)]+\)/g, '')
     .replace(/"[^"\n]*"|'[^'\n]*'|«[^»]*»/g, '')

@@ -11,6 +11,7 @@ export interface ModelSelectionPreferences {
 }
 /** Prefer 128K; smaller machines use their largest safe context. */
 export function automaticContext(variant?: ModelVariantInfo): number {
+  if (variant?.diskContext) return variant.diskContext
   if(variant && variant.maxCtx<4096)return Math.min(16384,variant.selectableMaxCtx || 16384)
   return Math.min(AUTOMATIC_CONTEXT_TARGET, variant?.maxCtx ?? 4096)
 }

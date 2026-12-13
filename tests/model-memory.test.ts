@@ -1,10 +1,11 @@
+import { automaticContext } from "../model-selection"
 import { afterEach, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { readGGUFHeader } from '../electron/gguf'
 import { readQwen4MemoryProfile } from '../electron/model-memory'
-import { computeOptimalArgs, loadModelArch } from '../electron/resources'
+import { computeOptimalArgs, evaluateVariants, loadModelArch } from '../electron/resources'
 
 const roots: string[] = []
 const u32=(n:number)=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b}
@@ -54,4 +55,25 @@ it('keeps Qwen4 compute on a 24GB GPU while budgeting the PLE table on the host'
 })
 it('rejects a missing shard instead of underestimating resident host weights',()=>{
   const files=fixture();fs.unlinkSync(files[1]);expect(()=>readQwen4MemoryProfile(files[0],40)).toThrow()
+})
+
+it('offers SSD paging separately from resident fit for Qwen4 Q3 on a CUDA laptop',()=>{
+  const gpu={index:0,name:'RTX Laptop',vramTotalMb:8192,vramFreeMb:7936}
+  const laptop={gpus:[gpu],cpuModel:'test',cpuCores:8,cpuThreads:16,ramTotalMb:16384,ramAvailableMb:12288,cudaAvailable:true,cudaVersion:'12.8',hasAmdGpu:false,totalVramMb:8192,platform:'win32' as const,arch:'x64'}
+  const quant='4-UD-Q3_K_XL'
+  for (const file of [null,fixture()[0]]) {
+    if(file)loadModelArch(file)
+    const variants=evaluateVariants(laptop)
+    expect(variants.filter(v=>v.diskContext).map(v=>v.quant)).toEqual([quant])
+    const q3=variants.find(v=>v.quant===quant)!
+    expect(q3).toMatchObject({fits:false,recommended:false,diskContext:131072})
+    expect(automaticContext(q3)).toBe(131072)
+    expect(()=>computeOptimalArgs(laptop,quant)).toThrow(/Insufficient/)
+    expect(computeOptimalArgs(laptop,quant,null,true)).toMatchObject({ctxSize:131072,diskBacked:true})
+    expect(computeOptimalArgs(laptop,quant,24576,true).ctxSize).toBe(24576)
+    expect(computeOptimalArgs({...laptop,ramAvailableMb:11000},quant,null,true).ctxSize).toBe(32768)
+    for(const change of [{cudaAvailable:false},{ramAvailableMb:8000},{gpus:[{...gpu,sharedMemory:true}]},{gpus:[gpu,gpu]}]){
+      expect(computeOptimalArgs({...laptop,...change},quant,null,true).diskBacked).toBeFalsy()
+    }
+  }
 })

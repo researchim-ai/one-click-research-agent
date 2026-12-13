@@ -845,7 +845,7 @@ function registerIpcHandlers() {
           if (run.cancelRequested || !mainWindow || mainWindow.isDestroyed()) { desktopRuns.release(target, run); resolve('Canceled'); return }
           const workerPath = packagedAgentWorkerPath()
           const agentBrowser = new AgentBrowser(), runConfig = config.load()
-          startDesktopAgentWorker(target, run, { message: msg, workspace, config: runConfig, apiUrl: serverManager.llamaApiUrl(), ctxSize: serverManager.getCtxSize() || 32768, sessionPath }, {
+          startDesktopAgentWorker(target, run, { message: msg, workspace, config: { ...runConfig, diskBackedInference: serverManager.isDiskBacked() }, apiUrl: serverManager.llamaApiUrl(), ctxSize: serverManager.getCtxSize() || 32768, sessionPath }, {
             workerPath,
             browserAction: args => agentBrowser.action(args),
             ensureWebSearch: progress => prepareAppWebSearch(runConfig, progress),

@@ -346,6 +346,19 @@ export function memoryBudgets(res: SystemResources) {
   return { shared, ramMb: ram, gpuMb: gpu, capacityMb: ram+gpu }
 }
 
+// Only the tested Q3 layout: ~11 GiB of lazy token embeddings and ~18 GiB
+// of other tensors. Page faults remain possible. Never count SSD as resident
+// capacity for model recommendations or strict memory checks.
+function diskContextFor(res: SystemResources, quant: string | undefined, budget: ReturnType<typeof memoryBudgets>) {
+  if (quant !== '4-UD-Q3_K_XL' || budget.shared || res.gpus.length !== 1 ||
+      !res.cudaAvailable || res.gpus[0].backend === 'vulkan' ||
+      budget.gpuMb < 6144 || budget.ramMb < 10240) return undefined
+  // Approximate the measured 12 GiB host + 6400 MiB GPU working set,
+  // keeping 1536 MiB of free device memory for display and overhead.
+  const target = budget.capacityMb >= 12288 + 6400 + 1536 ? AUTOMATIC_CONTEXT_TARGET : 32768
+  return Math.min(target, getArch(FAMILY_QWEN4_35B).contextLength)
+}
+
 export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
   const budget = memoryBudgets(res)
   const freeVram = budget.gpuMb
@@ -353,7 +366,7 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
   const totalMem = budget.capacityMb
   const kvType = { cacheTypeK: 'q8_0', cacheTypeV: 'q8_0' }
 
-  const results = MODEL_VARIANTS.map((v) => {
+  const results: ModelVariantInfo[] = MODEL_VARIANTS.map((v) => {
     const arch = getArch(v.family)
     const memMb = modelMemoryMb(v)
     const gpuMb = gpuMemoryMb(v)
@@ -380,7 +393,8 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
       else if (preset.nGpuLayers > 0) mode = 'hybrid'
     }
 
-    return { ...v, fits, maxCtx, selectableMaxCtx, fullGpuMaxCtx, mode, recommended: false }
+    const diskContext = fits ? undefined : diskContextFor(res, v.quant, budget)
+    return { ...v, fits, diskContext, maxCtx, selectableMaxCtx, fullGpuMaxCtx, mode, recommended: false }
   })
 
   // Prefer a usable 3+ bit model with an accelerator-resident working set.
@@ -689,6 +703,7 @@ export function computeOptimalArgs(
         : selectMaximumContextPreset(ram,0,false,modelMemoryMb(variant),gpuMemoryMb(variant),layerVramMb(variant),SAFE_CALC_OPTIONS,arch,AUTOMATIC_CONTEXT_TARGET)
     }
   }
+  const diskContext = preset.ctxSize < 4096 && allowAttempt ? diskContextFor(res, quant, budget) : undefined
   if (preset.ctxSize < 4096) {
     if(!allowAttempt)throw new Error('Insufficient available memory for this model and a 4K context')
     const variant=MODEL_VARIANTS.find(v=>v.quant===quant)
@@ -699,9 +714,10 @@ export function computeOptimalArgs(
   }
   const ctxSize = (userCtxSize && userCtxSize > 0)
     ? allowAttempt ? userCtxSize : Math.min(userCtxSize, preset.ctxSize)
-    : preset.ctxSize
+    : diskContext ?? preset.ctxSize
 
   return {
+    ...(diskContext && { diskBacked: true }),
     nGpuLayers: preset.nGpuLayers,
     ctxSize,
     threads,

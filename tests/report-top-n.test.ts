@@ -36,6 +36,18 @@ afterEach(() => {
 })
 
 describe('composeSynthesisReport report-source limit', () => {
+  it('fills top N with distinct papers across preprint and conference DOIs', () => {
+    const paper = { ...makeEntry(1, 100), title: 'Ragas: Automated Evaluation', authors: 'A. One, B. Two', doi: '10.48550/arxiv.2501.1001' }
+    const published = { ...paper, id: 'conference', title: 'RAGAs: Automated Evaluation', url: 'https://doi.org/10.18653/v1/demo.16', doi: '10.18653/v1/demo.16', score: 90 }
+    const other = { ...makeEntry(3, 80), title: paper.title, authors: 'C. Three' }
+    fs.writeFileSync(path.join(ws, OUT, 'corpus.jsonl'), [paper, published, other].map(e => JSON.stringify(e)).join('\n'))
+    ensureResearchRunSpec(ws, OUT, { thresholds: { minSelected: 2 } })
+    const report = composeSynthesisReport(ws, 'Test', OUT, true)
+    expect(report).toContain('id01')
+    expect(report).toContain('id03')
+    expect(report).not.toContain(published.url)
+  })
+
   it('keeps research limitations readable while leaving internal check names to the appendix', () => {
     ensureResearchRunSpec(ws, OUT, { downgradedGates: ['full_text_coverage'], thresholds: { minSelected: 3 } })
     const report = composeSynthesisReport(ws, 'Test', OUT, true)

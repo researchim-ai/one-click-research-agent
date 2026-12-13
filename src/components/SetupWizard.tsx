@@ -629,6 +629,8 @@ export function SetupWizard({
                             : L
                               ? "Подходит"
                               : "Available"
+                          : variantsForFamily(variants, f.id).some(v => v.diskContext)
+                            ? L ? "Подгрузка с диска · нужен SSD" : "Disk paging · SSD required"
                           : L
                             ? "Требует больше памяти"
                             : "Needs more memory"}
@@ -659,7 +661,7 @@ export function SetupWizard({
                             >
                               {displayQuant(v.quant)} ·{" "}
                               {formatSize(v.sizeMb, appLanguage)}
-                              {!v.fits ? L ? ' · память уточнится при запуске' : ' · memory checked at launch' : ''}
+                              {v.diskContext ? (L ? ' · с SSD, скорость зависит от диска' : ' · SSD paging, speed varies') : !v.fits ? L ? ' · память уточнится при запуске' : ' · memory checked at launch' : ''}
                               {v.recommended
                                 ? L
                                   ? " · рекомендуется"

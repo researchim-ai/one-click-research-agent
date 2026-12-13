@@ -99,9 +99,12 @@ it('shows decode throughput reported by llama-server instead of averaging over p
   expect(f.events.filter(event => event.type === 'stream_stats').at(-1)?.tokensPerSecond).toBe(32)
 }, REQUEST_FAILURE_TEST_TIMEOUT_MS)
 
-it.each([16384,24576,32768,65536,131072,262144])('starts a Russian 27B task at context %i with bounded tools and discovers research capabilities',async ctx=>{
+it.each([
+ ...[16384,24576,32768,65536,131072,262144].map(ctx=>({ctx,lastQuant:'27-UD-IQ2_XXS',diskBackedInference:false})),
+ {ctx:131072,lastQuant:'4-UD-Q3_K_XL',diskBackedInference:true},
+])('starts a Russian $lastQuant task at context $ctx with bounded tools and discovers research capabilities',async ({ctx,lastQuant,diskBackedInference})=>{
  const f=fixture('laptop-context-'+ctx);f.bridge.getCtxSize=()=>ctx
- Object.assign(f.cfg,{lastQuant:'27-UD-IQ2_XXS',systemPrompt:'',selectedPreset:'ml-ai',appLanguage:'ru',phaseToolLoadouts:true})
+ Object.assign(f.cfg,{lastQuant,diskBackedInference,systemPrompt:'',selectedPreset:'ml-ai',appLanguage:'ru',phaseToolLoadouts:true})
  let requests=0
  transport((_url,body)=>{
   requests++

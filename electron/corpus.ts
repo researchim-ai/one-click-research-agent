@@ -207,14 +207,47 @@ export function uniqueCorpusWorks(entries: CorpusEntry[]): CorpusEntry[] {
   return entries.filter(entry => {
     const arxiv = entry.arxivId || extractArxivId(`${entry.doi ?? ''} ${entry.url}`)
     const key = arxiv ? `arxiv:${arxiv.toLowerCase().replace(/v\d+$/, '')}` : keyFor(entry)
-    if (seen.has(key)) return false
-    seen.add(key); return true
+    // A conference DOI often has no arXiv identifier. Require both the
+    // complete title and author list to agree before joining across IDs.
+    const normalize = (s: string) => s.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ')
+    const authors = normalize(entry.authors || '')
+    const title = normalize(entry.title || '')
+    const alias = (arxiv || entry.doi) && title && authors && !/^(?:unknown|anonymous|n\/a)$/.test(authors)
+      ? JSON.stringify([title, authors]) : undefined
+    const duplicate = seen.has(key) || (alias && seen.has(alias))
+    seen.add(key)
+    if (alias) seen.add(alias)
+    return !duplicate
   })
 }
 
 export function isFullTextRead(entry: CorpusEntry): boolean {
   return (entry.readStatus ? entry.readStatus === 'read' : entry.status === 'read') && entry.textKind !== 'abstract'
     && !/abstract[- ]only|metadata[- ]only/i.test(entry.readReason ?? '')
+}
+
+/** A publisher may return HTTP 200 and substantial Markdown for a challenge
+ * or a bibliographic card. Neither is the paper. Match the fetch envelope
+ * rather than incidental words like "captcha" or "abstract" in real articles. */
+export function nonArticlePage(markdown: string): 'challenge' | 'metadata' | null {
+  const opening = markdown.slice(0, 16000).replace(/^\[cached\]\r?\n/, '')
+  const header = opening.split(/\r?\n\r?\n---\r?\n/)[0]
+  if (!header.startsWith('Title: ')) return null
+  const title = header.split(/\r?\n/)[0].slice(7).trim()
+  if (/^(?:making sure you['’]re not a bot|just a moment|verify you are human|attention required! \| cloudflare|checking your browser|access denied)[!.…]*$/i.test(title)) return 'challenge'
+  const url = header.match(/^URL: (https?:\/\/\S+)/m)?.[1]
+  if (!url) return null
+  const body = opening.slice(header.length).replace(/^\s*---\s*/, '')
+  if (/^https?:\/\/(?:www\.)?proceedings\.com\//i.test(url)
+      && /Format:\*\*\s*PDF Paper Download/i.test(body)) return 'metadata'
+  if (/^https?:\/\/link\.springer\.com\/(?:chapter|article)\//i.test(url)
+      && /^#{1,6}\s*(?:References|Bibliography)\s*\n/i.test(body)) return 'metadata'
+  if (/^https?:\/\/(?:www\.)?aclanthology\.org\/[^/?#]+\/?(?:[?#].*)?$/i.test(url)
+      && /^Anthology ID:/mi.test(opening)) return 'metadata'
+  if (/^https?:\/\/(?:www\.)?scitepress\.org\/Link\.aspx\?/i.test(url)
+      && /^Paper citation in several formats:/mi.test(opening)) return 'metadata'
+  if (/^https?:\/\/(?:export\.)?arxiv\.org\/abs\//i.test(url)) return 'metadata'
+  return null
 }
 
 export function loadCorpus(workspace: string, outputDir?: string): CorpusEntry[] {
@@ -232,13 +265,22 @@ export function loadCorpus(workspace: string, outputDir?: string): CorpusEntry[]
  * Reassess only explicit self-description in the opening of a saved full text;
  * mentions of surveys in related work or references do not classify the paper. */
 function classifyReadReview(workspace: string, entry: CorpusEntry): CorpusEntry {
-  if (isReviewLike(entry) || !isFullTextRead(entry) || !entry.localPath) return entry
+  if (!entry.localPath || entry.textKind === 'abstract') return entry
+  const review = isReviewLike(entry)
+  if ((review || !isFullTextRead(entry)) && !entry.localPath.endsWith('.md')) return entry
   let fd: number | undefined
   try {
-    fd = fs.openSync(path.resolve(workspace, entry.localPath), 'r')
+    const file = fs.realpathSync(path.resolve(workspace, entry.localPath))
+    const relative = path.relative(fs.realpathSync(workspace), file)
+    if (path.isAbsolute(relative) || relative.startsWith('..' + path.sep) || !fs.statSync(file).isFile()) return entry
+    fd = fs.openSync(file, 'r')
     const buffer = Buffer.alloc(16000)
-    const opening = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8')
-      .split(/(?:^|\n)#{1,6}\s*(?:\d+[.\s]*)?(?:related work|references|bibliography)\b/i)[0]
+    const raw = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8')
+    const opening = raw.split(/(?:^|\n)#{1,6}\s*(?:\d+[.\s]*)?(?:related work|references|bibliography)\b/i)[0]
+    const rejected = nonArticlePage(raw)
+    if (rejected) return { ...entry, localPath: undefined, textKind: undefined, readStatus: 'failed',
+      status: entry.status === 'rejected' ? 'rejected' : 'candidate', readReason: 'Cached publisher page is not full text: ' + rejected }
+    if (review || !isFullTextRead(entry)) return entry
     const selfDescription = opening.match(/\b(?:this|our|the present)\s+(?:(?:paper|work|article)\s+(?:presents?|provides?|offers?|is)\s+(?:a\s+)?(?:(?:comprehensive|systematic|critical|scoping)\s+)*)?(survey|review|overview)\b/i)
     if (selfDescription) return { ...entry, publicationType: /survey/i.test(selfDescription[1]) ? 'survey' : 'review' }
   } catch { /* Missing/unreadable artifacts are handled by integrity gates. */ }
@@ -550,7 +592,7 @@ function extractNumberLineValue(text: string, label: string): number | undefined
 
 function classifyPublicationType(entry: Pick<CorpusEntry, 'title' | 'snippet' | 'venue' | 'url'>): CorpusEntry['publicationType'] {
   const text = `${entry.title} ${entry.snippet ?? ''} ${entry.venue ?? ''} ${entry.url ?? ''}`.toLowerCase()
-  if (/\b(systematic\s+review|meta[- ]analysis|survey|review|overview|state[- ]of[- ]the[- ]art)\b/i.test(text)) return /survey/i.test(text) ? 'survey' : 'review'
+  if (/\b(systematic\s+review|meta[- ]analysis|survey|review|overview)\b/i.test(text)) return /survey/i.test(text) ? 'survey' : 'review'
   if (/\bbenchmark|leaderboard|evaluation suite|dataset\b/i.test(text)) return 'benchmark'
   if (/\bframework|library|toolkit|open-source|github|trl|openrlhf|verl|vllm\b/i.test(text)) return 'tool'
   if (/\bsafety|alignment|poison|bias|jailbreak|harm|robustness\b/i.test(text)) return 'safety'
@@ -561,7 +603,7 @@ function classifyPublicationType(entry: Pick<CorpusEntry, 'title' | 'snippet' | 
 export function isReviewLike(entry: Pick<CorpusEntry, 'publicationType' | 'title' | 'snippet'>): boolean {
   return entry.publicationType === 'survey'
     || entry.publicationType === 'review'
-    || /\b(survey|review|overview|systematic|meta[- ]analysis|state[- ]of[- ]the[- ]art)\b/i.test(`${entry.title} ${entry.snippet ?? ''}`)
+    || /\b(survey|review|overview|systematic review|meta[- ]analysis)\b/i.test(`${entry.title} ${entry.snippet ?? ''}`)
 }
 
 /**
@@ -1195,10 +1237,10 @@ export function markCorpusItemRead(workspace: string, id: string, localPath: str
 export function fullTextStatus(workspace: string, outputDir?: string): string {
   const entries = loadCorpus(workspace, outputDir).filter((e) => e.screeningStatus === 'selected')
   if (entries.length === 0) return 'No selected corpus items. Run screen_corpus first.'
-  const read = entries.filter((e) => e.readStatus === 'read').length
+  const read = entries.filter(isFullTextRead).length
   const failed = entries.filter((e) => e.readStatus === 'failed').length
   const high = entries.filter((e) => e.readPriority === 'high')
-  const highRead = high.filter((e) => e.readStatus === 'read').length
+  const highRead = high.filter(isFullTextRead).length
   const lines = [
     `Full-text status: ${read}/${entries.length} selected read; ${failed} failed; high-priority ${highRead}/${high.length} read.`,
     '',

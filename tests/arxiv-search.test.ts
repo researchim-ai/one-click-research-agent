@@ -44,3 +44,30 @@ it('uses concrete arXiv API dates when only one bound is provided', () => {
     '(all:flashattention) AND submittedDate:[190001010000 TO 202501012359]',
   ])
 })
+it('retains the RAG subject in fallback searches instead of OR-ing generic terms',()=>{
+ for (const query of ['retrieval-augmented generation errors survey','retrieval augmented generation diagnosis survey','RAG hallucination generation survey']){
+  run.mockClear()
+  executeTool('search_arxiv',{query},process.cwd())
+  const broad=(run.mock.calls[1][1] as string[])[2]
+  expect(broad).toMatch(/all:"retrieval[- ]augmented generation"/)
+  expect(broad).toContain('all:survey')
+  expect(broad).not.toContain('OR all:generation')
+ }
+})
+
+it('keeps both the LLM domain and subject when broadening a survey request', () => {
+  for (const query of ['extreme low-bit quantization LLM survey', 'large language models quantization survey']) {
+    run.mockClear()
+    executeTool('search_arxiv', { query, from_date: '2025-01-01', sort_by: 'submittedDate' }, process.cwd())
+    const args = run.mock.calls[2][1] as string[]
+    expect((run.mock.calls[1][1] as string[])[2]).toContain('(ti:quantization) AND (ti:survey)')
+    expect(args[2]).toContain('(all:llm OR all:llms OR all:"large language models") AND (all:quantization) AND (ti:survey)')
+    expect(args[2]).not.toContain('all:extreme')
+    expect(args[2]).toContain('submittedDate:[202501010000 TO ')
+    expect(args[4]).toBe('submittedDate')
+  }
+})
+it('does not accept incidental review mentions in the first arXiv query',()=>{
+ executeTool('search_arxiv',{query:'extreme low-bit quantization LLM survey review'},process.cwd())
+ expect((run.mock.calls[0][1] as string[])[2]).toContain('(ti:survey OR ti:review)')
+})

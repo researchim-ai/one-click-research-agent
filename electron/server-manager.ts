@@ -20,6 +20,8 @@ import { runtimeErrorDetail } from './managed-python'
 
 let lastServerLog: string[] = []
 let activeCtxSize = 0
+let activeDiskBacked = false
+export function isDiskBacked(): boolean { return activeDiskBacked }
 let servingValidated = false
 const SERVER_LOG_FILE = path.join(dataDir(), 'server-debug.log')
 
@@ -485,7 +487,7 @@ export async function queryActualCtxSize(): Promise<number | null> {
 }
 
 /** Validate launch options without stopping a running server or loading weights. */
-export function validateInferenceSettings(cfg: config.AppConfig, quant?: string): { extraFlags: string[]; reserve: number; nativeFit: boolean } {
+export function validateInferenceSettings(cfg: config.AppConfig, quant?: string): { extraFlags: string[]; reserve: number; nativeFit: boolean; ramCacheFlag: boolean } {
   if (!['auto', 'on', 'off'].includes(cfg.cudaGraphs ?? 'auto')) throw new Error('CUDA graphs: укажите auto, on или off.')
   physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch)
   const bin = findServerBin()
@@ -532,7 +534,7 @@ export function validateInferenceSettings(cfg: config.AppConfig, quant?: string)
   // Reserve it on every participating GPU;
   // this is conservative on split setups until measured backend allocation is available.
   const reserve = cfg.speculativeDecoding !== 'off' ? 2048 + draftWeightMb : 0
-  return { extraFlags, reserve, nativeFit }
+  return { extraFlags, reserve, nativeFit, ramCacheFlag: help.includes('--cache-ram') }
 }
 
 export function start(
@@ -550,13 +552,24 @@ export function start(
   const detected = detectedResources ?? detect(bin)
   const effectiveResources = applyGpuPreferences(detected, cfg.gpuMode, cfg.gpuIndex)
   const selectedGpu = effectiveResources.gpus[0] ?? null
-  const { extraFlags, reserve, nativeFit } = validateInferenceSettings(cfg, quant)
+  const { extraFlags, reserve, nativeFit, ramCacheFlag } = validateInferenceSettings(cfg, quant)
   const budgetResources = { ...effectiveResources,
     ramAvailableMb: Math.max(0, effectiveResources.ramAvailableMb - reserve),
     gpus: effectiveResources.gpus.map((gpu) => ({ ...gpu, vramFreeMb: Math.max(0, gpu.vramFreeMb - reserve) })),
   }
   const la = { ...(args ?? computeOptimalArgs(budgetResources, quant, userCtxSize, true)) }
   const nativeGpuFit=nativeFit && !args && effectiveResources.gpus.length>0
+  const diskBacked = la.diskBacked && nativeGpuFit && backendOf(getInstalledVariant()) === 'cuda'
+  if (diskBacked) {
+    extraFlags[extraFlags.indexOf('--fit-target') + 1] = '1536'
+    // Keep active slot KV reuse, leave host RAM for the mapped GGUF pages.
+    if (ramCacheFlag) extraFlags.push('--cache-ram', '0')
+    la.flashAttn = true
+    la.cacheTypeK = la.cacheTypeV = 'q8_0'
+    appendServerDebug('placement: SSD-backed Qwen4, lazy mmap, 1536 MiB device margin')
+  } else if (la.diskBacked && !args && userCtxSize == null) {
+    la.ctxSize = Math.min(16384, la.ctxSize)
+  }
   const usingGpu=la.nGpuLayers>0 || nativeGpuFit
   if (!args && userCtxSize == null && backendOf(getInstalledVariant()) === 'vulkan'
       && effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name))) {
@@ -564,6 +577,7 @@ export function start(
   }
   assertStableGpuLaunch(backendOf(getInstalledVariant()), effectiveResources.gpus.some(g => /nvidia|geforce|quadro|tesla/i.test(g.name)), la.ctxSize, usingGpu ? Math.max(1,la.nGpuLayers) : 0)
   activeCtxSize = la.ctxSize
+  activeDiskBacked = Boolean(diskBacked)
   // Loud warning if we're about to run on a CPU-only build while a GPU is present: `--n-gpu-layers`
   // is silently ignored by CPU builds, so the app would otherwise look like it's using the GPU
   // (GPU selected in UI, layers=999) while actually running on CPU at a few tok/s.
@@ -598,7 +612,7 @@ export function start(
   // Keep the logical batch large; use a smaller physical batch on Vulkan to
   // reduce transient memory use and the duration of individual GPU submissions.
   if (usingGpu) {
-    const ubatch = physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch,
+    const ubatch = physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch ?? (diskBacked ? 256 : null),
       Math.min(...effectiveResources.gpus.map(g=>Math.min(g.vramFreeMb,g.vramTotalMb))))
     cmdArgs.push('--batch-size', '2048', '--ubatch-size', String(ubatch))
   }
@@ -615,7 +629,7 @@ export function start(
   appendServerDebug(`args=${cmdArgs.map((a) => JSON.stringify(a)).join(' ')}`)
   appendServerDebug(`gpuMode=${cfg.gpuMode}, gpuIndex=${cfg.gpuIndex}, detectedGpus=${detected.gpus.map((gpu) => `${gpu.index}:${gpu.name}:${gpu.vramFreeMb}/${gpu.vramTotalMb}MB`).join('; ')}`)
   appendServerDebug(`launch: nGpuLayers=${la.nGpuLayers}, ctx=${la.ctxSize}, threads=${la.threads}, cache=${la.cacheTypeK}/${la.cacheTypeV}, tensorSplit=${la.tensorSplit ?? '-'}, flashAttn=${la.flashAttn}`)
-  if (nativeFit && !args && effectiveResources.gpus.length>0) appendServerDebug('placement: native tensor-aware GPU fit, fixed requested context, 2048 MiB device margin')
+  if (nativeGpuFit && !diskBacked) appendServerDebug('placement: native tensor-aware GPU fit, fixed requested context, 2048 MiB device margin')
   // CUDA graphs give a meaningful (~5–15%) decode speedup on a single GPU, but can be
   // unstable across multiple GPUs (P2P). Only disable them when we're actually spanning
   // more than one device; keep them ON for the common single-GPU case.
@@ -639,7 +653,7 @@ export function start(
 
   const spawnEnv: NodeJS.ProcessEnv = { ...process.env }
   // Bound CPU prefix snapshots explicitly; keep normal in-slot prompt/KV reuse.
-  spawnEnv.LLAMA_ARG_CACHE_RAM = String(hostPromptCacheMb(effectiveResources.ramAvailableMb))
+  spawnEnv.LLAMA_ARG_CACHE_RAM = diskBacked ? '0' : String(hostPromptCacheMb(effectiveResources.ramAvailableMb))
   appendServerDebug(`host prompt cache: ${spawnEnv.LLAMA_ARG_CACHE_RAM} MiB`)
   if (disableGraphs) spawnEnv.GGML_CUDA_DISABLE_GRAPHS = '1'
   else delete spawnEnv.GGML_CUDA_DISABLE_GRAPHS

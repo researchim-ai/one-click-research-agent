@@ -27,6 +27,8 @@ export interface CustomTool {
 }
 
 export interface AppConfig {
+  /** Per-run hint from the live server, never persisted by the launcher. */
+  diskBackedInference?: boolean
   /** Managed research and small-context chats: defer unrelated schemas until discovered. */
   phaseToolLoadouts: boolean
   lastQuant: string

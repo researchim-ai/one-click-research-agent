@@ -241,3 +241,67 @@ it('keeps a non-retriable failure after queueing and rebuilding the corpus',asyn
   expect(await executeToolAsync('read_corpus_item',{id:'item1',output_dir:OUT},ws)).toContain('already failed')
  }
 })
+
+it('respects the plain-text screening cap in the live research harness',async()=>{
+  const { managedKickoffScreenParams } = await import('../electron/research-resume')
+  const kickoff = '# Start managed research run\nResearch artifact directory: '+OUT+'\nscreen_corpus: min_selected 4, max_selected 6, research_kind \'academic\'.'
+  expect(managedKickoffScreenParams(kickoff,OUT)?.maxSelected).toBe(6)
+})
+
+it('excludes publisher cards, bot challenges and abstracts from full-text counts on resume',async()=>{
+  const {nonArticlePage, fullTextStatus, isFullTextRead}=await import('../electron/corpus')
+  const fixtures=[
+    "Title: Making sure you're not a bot!\nURL: https://ojs.aaai.org/index.php/AAAI/article/view/29728",
+    '[cached]\nTitle: BERGEN\nURL: https://aclanthology.org/2024.findings-emnlp.449/\n\n---\n\n##### Abstract\n\nAnthology ID: 123',
+    'Title: SCITEPRESS\nURL: https://www.scitepress.org/Link.aspx?doi=10.5220/0013065700003838\n\n---\n\nPaper citation in several formats:',
+    'Title: Full study on detection\nURL: https://arxiv.org/html/2407.11005\n\n---\n\nAbstract\nMaking sure you are human',
+    'Title: Abstract only\nURL: https://example.org',
+  ]
+  fs.mkdirSync(path.join(ws,OUT),{recursive:true})
+  writeCorpus(fixtures.map((header,i)=>{
+    const localPath=OUT+'/'+i+'.md'
+    const text=header+'\n\n---\n\n'+'sample text '.repeat(100)
+    expect(Boolean(nonArticlePage(text))).toBe(i<3)
+    fs.writeFileSync(path.join(ws,localPath),text)
+    return corpusEntry({id:String(i),localPath,readStatus:'read',status:'read',textKind:i===4?'abstract':'fulltext',publicationType:'review'})
+  }))
+  const rows=loadCorpus(ws,OUT)
+  expect(rows.filter(isFullTextRead).map(r=>r.id)).toEqual(['3'])
+  expect(rows.slice(0,3).every(r=>!r.localPath && r.readStatus==='failed')).toBe(true)
+  expect(fullTextStatus(ws,OUT)).toContain('1/5 selected read; 3 failed; high-priority 1/5 read')
+})
+it('rejects a references-only publisher page and a PDF store listing, including when cached',async()=>{
+ const {nonArticlePage}=await import('../electron/corpus')
+ const ref='Title: Study\nURL: https://link.springer.com/chapter/10.1/test\n\n---\n\n## References\n\n1. Other paper'
+ const shop='Title: Study\nURL: https://www.proceedings.com/123.html\n\n---\n\n* **Format:** PDF Paper Download'
+ const paper=ref.replace('## References','## Methods\n\nWe measured results.\n\n## References')
+ fs.mkdirSync(path.join(ws,OUT),{recursive:true})
+ writeCorpus([ref,shop,paper].map((text,i)=>{
+  const localPath=OUT+'/article'+i+'.md'
+  expect(nonArticlePage(text)).toBe(i===2?null:'metadata')
+  fs.writeFileSync(path.join(ws,localPath),text)
+  return corpusEntry({id:String(i),localPath,readStatus:'read',status:'read'})
+ }))
+ expect(loadCorpus(ws,OUT).map(e=>e.readStatus)).toEqual(['failed','failed','read'])
+})
+
+it('repairs one claim when the model serializes corpus IDs into a JSON string and still rejects unknown IDs',async()=>{
+ const {loadEvidence}=await import('../electron/evidence')
+ const quote='The study measured the retrieval and generation stages independently.'
+ writeCorpus([corpusEntry({id:'f1aa28bca9',localPath:'source.md',readStatus:'read',status:'read'})])
+ fs.writeFileSync(path.join(ws,'source.md'),quote)
+ const args={output_dir:OUT,claim:'Measured independently',corpus_ids:'f1aa28bca9',quote:'Not in source',plan_item_id:'Q2'}
+ executeTool('record_evidence',args,ws)
+ const id=loadEvidence(ws,OUT)[0].id
+ const update=(ids:string)=>executeTool('record_evidence',{...args,claim_id:id,corpus_ids:ids,quote},ws)
+ expect(update('["f1aa28bca9"]')).toContain('supported, confidence')
+ expect(loadEvidence(ws,OUT)).toMatchObject([{id,corpusIds:['f1aa28bca9'],status:'supported'}])
+ expect(update('["unknown"]')).toContain('Unknown corpus IDs')
+ expect(update('[broken')).toContain('Unknown corpus IDs')
+})
+it('distinguishes a performance claim from an actual survey',async()=>{
+ const {sourceToCorpusEntry,isReviewLike}=await import('../electron/corpus')
+ const entry=sourceToCorpusEntry({title:'Benchmarking retrieval',snippet:'We achieved state-of-the-art performance.',sourceTool:'search_openalex',url:'https://example.org/study'})
+ expect(isReviewLike(entry)).toBe(false)
+ expect(isReviewLike({...entry,title:'A systematic review of retrieval methods'})).toBe(true)
+})

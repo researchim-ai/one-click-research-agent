@@ -33,6 +33,7 @@ export interface BinarySelection {
 }
 
 export interface ServerLaunchArgs {
+  diskBacked?: boolean
   nGpuLayers: number
   ctxSize: number
   threads: number
@@ -157,6 +158,7 @@ export interface ModelVariantInfo extends ModelVariant {
   maxCtx: number
   /** Maximum offered by the context selector; uses the same memory reserves. */
   selectableMaxCtx: number
+  diskContext?: number
   fullGpuMaxCtx: number
   mode: 'cpu' | 'hybrid' | 'full_gpu'
   recommended: boolean

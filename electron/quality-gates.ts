@@ -117,6 +117,10 @@ function reconcilePlanFromEvidence(workspace: string, outputDir: string | undefi
   } catch {}
 }
 
+export function reviewTarget(minSelected:number, override?:unknown) {
+  return Math.max(1, Math.min(3, Number(override) || Math.ceil(minSelected * 0.12)))
+}
+
 export function runQualityGates(workspace: string, sessionId?: string, opts?: { minSources?: number; minEvidence?: number; requirePlanCompletion?: boolean; outputDir?: string; researchKind?: string }): { results: GateResult[]; summary: string } {
   // 'general' = non-academic web research. It reuses the whole tuned pipeline but
   // relaxes the academic-only gates (survey/review coverage and recency), because
@@ -128,7 +132,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
   const minSelected = numericThreshold((opts as any)?.minSelected, Math.min(12, minSources), 1)
   const minFullTextReads = numericThreshold((opts as any)?.minFullTextReads, Math.min(8, Math.ceil(minSelected * 0.6)), 0)
   const evidencePerSection = Math.max(1, Number((opts as any)?.evidencePerSection) || 2)
-  const minReviewLike = Math.max(1, Math.min(3, Number((opts as any)?.minReviewLike) || Math.ceil(minSelected * 0.12)))
+  const minReviewLike = reviewTarget(minSelected, (opts as any)?.minReviewLike)
   const results: GateResult[] = []
 
   // Invariant: any read source cited by supported evidence counts as selected. Run this

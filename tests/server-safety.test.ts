@@ -15,7 +15,7 @@ vi.mock('../electron/resources', () => ({
   detect: () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
   detectAsync: async () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
   applyGpuPreferences: (r: any) => r,
-  computeOptimalArgs: () => ({ nGpuLayers: 999, ctxSize: state.ctx, threads: 12, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', flashAttn: true, tensorSplit: null }),
+  computeOptimalArgs: () => ({ diskBacked: state.vram === 7936, nGpuLayers: 999, ctxSize: state.ctx, threads: 12, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', flashAttn: true, tensorSplit: null }),
 }))
 vi.mock('../electron/gpu-safety', async importOriginal => ({
   ...await importOriginal<typeof import('../electron/gpu-safety')>(),
@@ -216,4 +216,21 @@ it('bounds server host prompt snapshots instead of inheriting an unbounded envir
   expect(state.spawn.mock.calls[0][2].env.LLAMA_ARG_CACHE_RAM).toBe('1024')
   state.children[0].finish(0,null)
  }finally{vi.unstubAllEnvs()}
+})
+
+it.each([true,false])('keeps SSD paging compatible with cache-ram support=%s',async supported=>{
+  const server=await import('../electron/server-manager'),cp=await import('child_process')
+  state.vram=7936
+  fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),'win-cuda-12.8-x64')
+  fs.writeFileSync(path.join(state.dir,'llama-bin','.release-tag'),'b13171')
+  vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx'+(supported?' --cache-ram':''))
+  server.start('model.gguf',undefined,undefined,'4-UD-Q3_K_XL')
+  const args=state.spawn.mock.calls[0][1] as string[]
+  expect(server.isDiskBacked()).toBe(true)
+  expect(state.spawn.mock.calls[0][2].env.LLAMA_ARG_CACHE_RAM).toBe('0')
+  expect(args[args.indexOf('--fit-target')+1]).toBe('1536')
+  expect(args[args.indexOf('--ubatch-size')+1]).toBe('256')
+  expect(args.includes('--cache-ram')).toBe(supported)
+  if(supported)expect(args[args.indexOf('--cache-ram')+1]).toBe('0')
+  expect(args).not.toContain('--mlock')
 })

@@ -260,7 +260,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
   if (!cfg) return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-6" role="dialog" aria-modal="true" aria-label={appLanguage === 'ru' ? 'Настройки' : 'Settings'}><div className="rounded-xl border border-zinc-800 bg-zinc-950 p-6 text-sm text-zinc-300"><p role={loadError ? 'alert' : 'status'}>{loadError || (appLanguage === 'ru' ? 'Загрузка настроек…' : 'Loading settings…')}</p><button className="mt-4 rounded border border-zinc-700 px-3 py-2" onClick={onClose}>{appLanguage === 'ru' ? 'Закрыть' : 'Close'}</button></div></div>
 
   const currentVariant = variants.find((v) => v.quant === selectedQuant)
-  const maxCtx = currentVariant?.maxCtx ?? 262144
+  const maxCtx = currentVariant?.diskContext ?? currentVariant?.maxCtx ?? 262144
   const selectableMaxCtx = currentVariant?.selectableMaxCtx ?? maxCtx
   const availableGpus = resources?.gpus ?? []
   const hasMultipleGpus = availableGpus.length > 1
@@ -915,7 +915,7 @@ function ModelTab({
                     )}
                     {!anyFit && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 font-medium">
-                        {appLanguage === 'ru' ? 'мало памяти' : 'tight memory'}
+                        {famVariants.some(v => v.diskContext) ? (appLanguage === 'ru' ? 'нужен SSD' : 'SSD required') : appLanguage === 'ru' ? 'мало памяти' : 'tight memory'}
                       </span>
                     )}
                   </div>
@@ -971,7 +971,7 @@ function ModelTab({
                   <div className={`text-[11px] mt-0.5 ${v.fits ? 'text-zinc-500' : 'text-amber-400'}`}>
                     {formatSize(v.sizeMb, appLanguage)}
                     {v.fits && <> · {appLanguage === 'ru' ? 'макс.' : 'max'} ctx {formatCtx(v.maxCtx)} · {v.mode === 'full_gpu' ? 'GPU' : v.mode === 'hybrid' ? 'GPU+CPU' : 'CPU'}</>}
-                    {!v.fits && (appLanguage === 'ru' ? ' · расчёт не подтвердил размещение; можно попробовать' : ' · placement estimate uncertain; launch can be attempted')}
+                    {v.diskContext ? (appLanguage === 'ru' ? ' · подгрузка с SSD, скорость зависит от диска' : ' · SSD paging, speed varies') : !v.fits && (appLanguage === 'ru' ? ' · расчёт не подтвердил размещение; можно попробовать' : ' · placement estimate uncertain; launch can be attempted')}
                   </div>
                 </div>
                 {isSel && <span className="text-blue-400 shrink-0 text-sm">✓</span>}

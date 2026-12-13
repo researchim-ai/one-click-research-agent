@@ -33,3 +33,10 @@ it('lets a newly narrowed search run after a legacy year-wide query, then dedupl
  const duplicate=registerResearchSearch(fresh.signatures,0,'search_openalex',researchSearchArguments('search_openalex',{...args,from_date:policy.fromDate,to_date:policy.toDate},policy))
  expect(duplicate.duplicate).toBe(true)
 })
+it('limits full-text discovery to open PDFs without losing dates and uses the repository PDF',()=>{
+ vi.mocked(execFileSync).mockReturnValue(JSON.stringify({results:[{display_name:'Paper',doi:'https://doi.org/10.1234/abc',best_oa_location:{pdf_url:'https://example.org/open.pdf'}}]}))
+ const result=executeTool('search_openalex',{query:'quantization',open_pdf:true,from_date:'2025-01-01'},ws)
+ const args=vi.mocked(execFileSync).mock.calls.at(-1)![1] as string[]
+ expect(new URLSearchParams(args[2]).get('filter')).toBe('is_oa:true,has_pdf_url:true,from_publication_date:2025-01-01')
+ expect(result).toContain('Open PDF: https://example.org/open.pdf')
+})

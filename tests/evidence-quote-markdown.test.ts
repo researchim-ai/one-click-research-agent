@@ -35,3 +35,27 @@ it('preserves underscores and Markdown-like symbols inside literal code',()=>{
   expect(check('Call init before evaluating a * b with argument x_y.')).not.toEqual([])
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 })
+it('does not count the title alone as a supporting passage',()=>{
+ const title='A Survey of Retrieval and Generation'
+ const corpus=[{id:'doc',title,snippet:title+'\nWe tested four retrieval methods.'}] as any
+ const check=(quote:string)=>evidenceProvenanceIssues('.', {id:'claim',corpusIds:['doc'],quote} as any,corpus)
+ expect(check(title).join(' ')).toContain('source title')
+ expect(check('We tested four retrieval methods.')).toEqual([])
+})
+it('recognizes PDF word wraps without erasing negation, numeric ranges or inline hyphens',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'quote-pdf-'))
+ const body='18,000 nat-\nurally generated responses did not improve Top-5 doc-\r\nument retrieval. Range 1-\n2.'
+ const file=path.join(root,'source.md')
+ const check=(quote:string)=>evidenceProvenanceIssues(root,{id:'claim',corpusIds:['doc'],quote} as any,[{id:'doc',localPath:'source.md'}] as any)
+ try{
+  fs.writeFileSync(file,'# Paper\n\nSource: https://example.org\nOpen-access PDF: https://example.org/p.pdf\nPages: 17\n\n---\n\n'+body)
+  const quote='18,000 naturally generated responses did not improve Top-5 document retrieval.'
+  expect(check(quote)).toEqual([])
+  expect(check(body)).toEqual([])
+  expect(check('Range 1-2.')).toEqual([])
+  expect(check('Range 1-3.')).not.toEqual([])
+  for(const changed of [quote.replace(' not',''),quote.replace('18','19'),quote.replace('Top-5','Top5'),'Range 12.']) expect(check(changed)).not.toEqual([])
+  fs.writeFileSync(file,body)
+  expect(check(quote)).not.toEqual([])
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
