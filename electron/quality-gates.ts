@@ -2,13 +2,14 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { createHash } from 'node:crypto'
 import { isReviewLike, loadCorpus, corpusStats, uniqueCorpusWorks, isFullTextRead, MIN_SELECTABLE_TOPICAL_PRECISION, violatesStrictCorpusDateWindow } from './corpus'
-import { evidenceStats, loadEvidence, loadActiveEvidence, verifyClaims, reconcileSelectedFromEvidence, evidenceProvenanceIssues, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, normalizeClaimKey } from './evidence'
+import { evidenceStats, loadEvidence, loadActiveEvidence, verifyClaims, reconcileSelectedFromEvidence, evidenceProvenanceFindings, type EvidenceClaim, type ProvenanceCode, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, normalizeClaimKey } from './evidence'
 import { getSourceTracker } from './sources'
 import { parsePlan, planProgress, updatePlanItem, type PlanItem } from './planner'
 import { resolveResearchDir } from '../research-paths'
 import { normalizeAllowedSearchTools, isAllowedDiscoverySource } from '../search-sources'
 
 export interface GateResult {
+  claimFailures?: Array<{ id: string, status: EvidenceClaim['status'], codes: ProvenanceCode[] }>
   synthesisFailed?: boolean
   gate: string
   passed: boolean
@@ -170,7 +171,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
 
   const claims = uniqueClaims(loadActiveEvidence(workspace, opts?.outputDir))
   const provenanceCorpus = loadCorpus(workspace, opts?.outputDir)
-  const provenance = new Map(claims.map(c => [c.id, evidenceProvenanceIssues(workspace, c, provenanceCorpus)]))
+  const provenance = new Map(claims.map(c => [c.id, evidenceProvenanceFindings(workspace, c, provenanceCorpus)]))
   const groundedCount = claims.filter(c => c.status === 'supported' && !provenance.get(c.id)?.length).length
   results.push(groundedCount > 0 ? pass('evidence_base_integrity', 100)
     : fail('evidence_base_integrity', ['No grounded evidence claim is available. Read an accessible source and record a verifiable passage; an empty report cannot satisfy research completion.']))
@@ -180,7 +181,14 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
   })
   results.push(unresolved.length === 0
     ? pass('claim_support', 100)
-    : fail('claim_support', unresolved.slice(0, 5).map((c: any) => `${c.id}: ${c.status}; ${(provenance.get(c.id) ?? []).join(' ')}`), Math.max(0, 100 - unresolved.length * 20)))
+    : {
+        ...fail('claim_support', unresolved.slice(0, 5).map(c =>
+          `${c.id}: ${c.status}; ${(provenance.get(c.id) ?? []).map(issue => issue.message).join(' ')}`),
+          Math.max(0, 100 - unresolved.length * 20)),
+        claimFailures: unresolved.map(c => ({
+          id: c.id, status: c.status, codes: (provenance.get(c.id) ?? []).map(issue => issue.code),
+        })),
+      })
 
   const plan = parsePlan(workspace, opts?.outputDir)
   const progress = planProgress(plan)
@@ -446,6 +454,24 @@ function readQualityGateFile(workspace: string, outputDir?: string): QualityGate
   } catch {
     return null
   }
+}
+
+/** New snapshots carry all claim IDs independently of the five displayed examples.
+ * Only legacy snapshots require decoding the original English diagnostic. */
+export function rejectedQuotationIds(failure?: GateResult): Set<string> {
+  const ids = new Set<string>()
+  if (!failure || failure.passed || failure.gate !== 'claim_support') return ids
+  if (failure.claimFailures !== undefined) {
+    if (Array.isArray(failure.claimFailures)) for (const row of failure.claimFailures) {
+      if (row?.status === 'needs_review' && row.codes?.length === 1 && row.codes[0] === 'quote_not_found') ids.add(row.id)
+    }
+    return ids
+  }
+  const suffix = ': needs_review; Quotation not found in the linked local source text or abstract; re-read and copy a real passage.'
+  for (const line of failure.blockers) {
+    if (line.startsWith('C-') && line.endsWith(suffix)) ids.add(line.slice(0, -suffix.length))
+  }
+  return ids
 }
 
 export function readQualityGateSnapshot(workspace: string, outputDir?: string): {

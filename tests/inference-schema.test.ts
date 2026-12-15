@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest'
-import { inferenceSchema, inferenceToolDefinitions } from '../electron/inference-schema'
+import { inferenceSchema, inferenceToolDefinitions, workspaceToolDefinitions } from '../electron/inference-schema'
 import { classifyLlmError, LlmHttpError } from '../electron/inference-errors'
 import { TASK_TOOLS } from '../electron/task-tools'
 import { ToolRegistry } from '../electron/tool-registry'
@@ -36,4 +36,20 @@ it('classifies grammar errors ahead of context words and does not infer context 
   expect(classifyLlmError(Error('HTTP 400: invalid context configuration'))).toBe('other')
   expect(classifyLlmError(Error('HTTP 400: request exceeds the available context size; n_ctx=8192'))).toBe('context')
   expect(classifyLlmError(Error('maximum context length is 8192 tokens, but the request exceeds this limit'))).toBe('context')
+})
+
+it('shortens workspace guidance without changing JSON grammar or connector documentation', () => {
+  const connector = { ...TASK_TOOLS[0], function: { ...TASK_TOOLS[0].function, name: 'my_connector', description: 'Keep my workflow.' } }
+  const input = [...TASK_TOOLS, connector]
+  const original = structuredClone(input)
+  const full = inferenceToolDefinitions(input)
+  const short = workspaceToolDefinitions(input, 'ru')
+  const grammar = (tools: unknown) => JSON.stringify(tools, (key, value) => key === 'description' ? undefined : value)
+  expect(grammar(short)).toBe(grammar(full))
+  expect(short.at(-1)).toEqual(full.at(-1))
+  expect(short[0].function.description).toContain('по-русски')
+  expect(short[0].function.parameters.properties.steps.description).toBe('1..12 items')
+  expect(short[2].function.parameters.properties.evidence.items.properties.quote.description).toBe('1..2000 chars')
+  expect(JSON.stringify(short).length).toBeLessThan(JSON.stringify(full).length)
+  expect(input).toEqual(original)
 })

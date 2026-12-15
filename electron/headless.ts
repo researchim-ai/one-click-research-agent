@@ -45,6 +45,9 @@ export interface HeadlessOptions {
   outputDir: string
   timeoutMs?: number
   config?: Partial<AppConfig>
+  /** In-process harness override. Never loaded from model or config JSON. */
+  approvalPolicy?: (tool: string, args: Record<string, any>) => boolean
+  approvalGuidance?: string
   allowFileWrites?: boolean
   allowCommands?: boolean
   allowProjectCommands?: boolean
@@ -81,16 +84,18 @@ export async function runHeadless(options: HeadlessOptions) {
   fs.writeFileSync(eventsPath, '')
   let canceled = false
   const bridge: AgentBridge = {
-    executionGuidance: `File writes: ${options.allowFileWrites ? 'authorized' : 'not authorized'}. ` + (options.allowCommands
+    executionGuidance: options.approvalGuidance ?? `File writes: ${options.allowFileWrites ? 'authorized' : 'not authorized'}. ` + (options.allowCommands
       ? 'Commands are authorized subject to project policy.' : options.allowProjectCommands
       ? 'Only exact command_succeeded project gate commands are authorized. Send command exactly as declared; use working_directory separately. Do not add cd, echo, redirections or shell operators. execute_command already captures exit status, stdout and stderr.'
       : 'Commands are not authorized. Do not request them repeatedly.'),
     emit(event) { events.push(event); fs.appendFileSync(eventsPath, JSON.stringify(event) + '\n') },
     async requestApproval(name, args) {
+      if (options.approvalPolicy) return options.approvalPolicy(name, args)
       if (['execute_command','start_job'].includes(name) && options.allowProjectCommands === true && projectCommands.some(g => g.command === args.command && commandDirectory(workspace,g.cwd) === commandDirectory(workspace,args.working_directory))) return true
       return (options.allowCommands === true && ['execute_command','start_job'].includes(name)) || options.allowFileWrites === true && ['write_file', 'edit_file', 'append_file', 'create_directory', 'apply_patch', 'project_memory'].includes(name)
     },
     approvalDenialReason(name) {
+      if (options.approvalPolicy) return "Action denied. " + (options.approvalGuidance ?? "Follow the harness policy.")
       if (['execute_command','start_job'].includes(name) && options.allowProjectCommands) return 'Headless authorization denied this command. Only these exact project commands are allowed: '
         + JSON.stringify(projectCommands.map(g => ({ command: g.command, working_directory: g.cwd || '.' })))
         + '. Send the command exactly, without cd, redirections, echo or shell operators. Use working_directory separately. The denied command did not run; do not retry it unchanged.'

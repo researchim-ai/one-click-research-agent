@@ -37,10 +37,16 @@ export function validateTaskLanguage(patch: TaskPatch, language: 'ru' | 'en'): s
   return invalid.length ? `Выбран русский язык. Перепишите пользовательские поля ${invalid.join(', ')} по-русски. Имена файлов, идентификаторы, код и точные проверяемые значения сохраняйте без изменений.` : null
 }
 
+// A valid JSON response is a machine-readable payload, including true/false/null.
+function structuredAnswer(text: string) {
+  if (!/^\s*[\[{]/.test(text)) return false
+  try { JSON.parse(text); return true } catch { return false }
+}
+
 /** Localize known status labels in prose without rewriting code, quotations,
  * links or required literal payloads. This is not a general translation pass. */
 export function localizeTaskStatusWords(text: string, language: 'ru' | 'en', literals: readonly string[] = []): string {
-  if (language !== 'ru') return text
+  if (language !== 'ru' || structuredAnswer(text)) return text
   const statusPattern = /\b(?:watched inputs unchanged|verification complete|task complete|exit code|exit status|passed|failed|completed|successfully|successful|pending)\b/gi
   const protectedPattern = /```[\s\S]*?```|`[^`\n]*`|\[[^\]\n]*\]\([^\)\n]*\)|https?:\/\/[^\s)]+|"[^"\n]*"|'[^'\n]*'|«[^»]*»|^[ \t]*>.*$/gm
   // Translating a few labels must not make an otherwise English answer appear Russian.
@@ -58,6 +64,7 @@ export function localizeTaskStatusWords(text: string, language: 'ru' | 'en', lit
 /** Fix capitalization of required answer literals only where the model already
  * wrote the same text in prose. Never change code, source quotes or URLs. */
 export function alignRequiredAnswerCase(text: string, literals: readonly string[]): string {
+  if (structuredAnswer(text)) return text
   for (const literal of literals.filter(Boolean)) {
     if (text.includes(literal)) continue
     const ranges=[...text.matchAll(/```[\s\S]*?```|`[^`\n]*`|\[[^\]\n]*\]\([^\)\n]*\)|https?:\/\/[^\s)]+|"[^"\n]*"|'[^'\n]*'|«[^»]*»|^[ \t]*>.*$/gm)].map(m=>[m.index!,m.index!+m[0].length])
@@ -69,7 +76,7 @@ export function alignRequiredAnswerCase(text: string, literals: readonly string[
 
 /** Inspect presentation prose only; exact literals, code, paths and quoted source text remain untouched. */
 export function taskAnswerLanguageIssue(text: string, language: 'ru' | 'en', literals: readonly string[] = [], identifiers: readonly string[] = []): boolean {
-  if (language !== 'ru') return false
+  if (language !== 'ru' || structuredAnswer(text)) return false
   // A standalone identifier is data. Rewriting it can corrupt exact tool results.
   if (/^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$/.test(text.trim()) && /[0-9]/.test(text)) return false
   let prose = text.replace(/```[\s\S]*?```/g, '').replace(/`[^`]*`/g, '').replace(/^\s*>.*$/gm, '')
@@ -120,4 +127,38 @@ export function preservesAnswerPayload(original: string, candidate: string, lite
   for (const value of numbers(candidate)) counts.set(value,(counts.get(value)??0)+1)
   for (const value of numbers(original)) { const count=counts.get(value)??0; if(!count)return false; counts.set(value,count-1) }
   return true
+}
+
+/** Only explicit machine-output contracts activate JSON normalization. */
+export function wantsJsonAnswer(request: string): boolean {
+  return /(?:только|исключительно|строго|only|strictly)\s+(?:в\s+формате\s+|valid\s+)?json\b|\bjson\s+only\b/iu.test(request)
+}
+
+/** A leading + is not valid on a JSON number. Do not touch quoted literals,
+ * exponent signs or malformed prose. Keep the original unless all of it parses. */
+export function normalizeJsonAnswer(text: string): string {
+  const raw = text.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, '$1')
+  if (structuredAnswer(raw)) return raw
+  if (!/^[\[{]/.test(raw)) return text
+  const corrected = raw.replace(/"(?:\\.|[^"\\])*"|([:,\[]\s*)\+(?=\d)/g,
+    (match, prefix) => prefix ?? match)
+  return structuredAnswer(corrected) ? corrected : text
+}
+
+/** Request a single correction for an unambiguous numeric ordering contract.
+ * The engine never reorders or coerces the model's data itself. */
+export function jsonOrderIssue(request: string, text: string): string | undefined {
+  const orders = [...request.matchAll(/по\s+(убыванию|возрастанию)\s+[`"']?([\w-]+)|(?:sort(?:ed)?\s+)?by\s+[`"']?([\w-]+)[`"']?\s+(asc(?:ending)?|desc(?:ending)?)\b/gi)]
+  if (orders.length !== 1 || !wantsJsonAnswer(request)) return
+  const [,ru,ruKey,enKey,en] = orders[0]
+  const field = ruKey || enKey
+  const descending = /^(убыванию|desc)/i.test(ru || en)
+  let data
+  try { data = JSON.parse(text) } catch { return }
+  const lists = Array.isArray(data) ? [data] : Object.values(data ?? {}).filter(Array.isArray)
+  if (lists.length !== 1 || lists[0].length < 2) return
+  const values = lists[0].map((row: any) => row?.[field])
+  if (!values.every(Number.isFinite)) return
+  if (values.some((v:number,i:number)=>i>0 && (descending ? values[i-1]<v : values[i-1]>v)))
+    return 'Sort the records by '+field+(descending?' descending (largest first).':' ascending (smallest first).')
 }

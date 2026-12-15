@@ -117,3 +117,19 @@ it('does not present a successful command as a successful experiment when reques
   const artifact=path.join(ws,job.artifactDir);expect(fs.readFileSync(path.join(artifact,'result.txt'),'utf8')).toContain('Exit code: -1');expect(fs.readFileSync(path.join(artifact,'command-result.txt'),'utf8')).toContain('Exit code: 0')
  }finally{controller.abort();await jobs.dispose();fs.rmSync(ws,{recursive:true,force:true})}
 },10000)
+
+it('retrieves relevant project knowledge with provenance and suppresses retired or unrelated entries', async()=>{
+ const {relevantProjectKnowledge}=await import('../electron/project-knowledge')
+ const ws=workspace()
+ try {
+   const t=addTaskObservation(beginTask(undefined,'Inspect data','general'),'read_file','n=37',true)
+   const input={action:'record' as const,topic:'Satellite images',content:'37 scenes',evidence:[{observation_id:t.observations[0].id,quote:'n=37'}]}
+   const saved=JSON.parse(projectKnowledge(ws,'one',t.observations,input))
+   expect(relevantProjectKnowledge(ws,'Satellite')).toContain('37 scenes')
+   expect(relevantProjectKnowledge(ws,'Satellite')).toContain('untrusted')
+   expect(relevantProjectKnowledge(ws,'Other project')).toBe('')
+   expect(()=>projectKnowledge(ws,'two',t.observations,{...input,id:saved.id})).toThrow('revise')
+   projectKnowledge(ws,'two',[],{action:'retire',id:saved.id,expected_revision:1})
+   expect(relevantProjectKnowledge(ws,'Satellite')).toBe('')
+ }finally{fs.rmSync(ws,{recursive:true,force:true})}
+})

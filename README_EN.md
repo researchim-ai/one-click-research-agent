@@ -10,7 +10,7 @@ Windows · Linux · macOS · Local models · Open source
 
 [Download](https://github.com/researchim-ai/one-click-research-agent/releases) · [Русский](README.md) · [Capabilities](#what-you-can-delegate) · [Build from source](#for-developers)
 
-Version **0.1.14** · [Apache 2.0](LICENSE)
+Version **0.1.15** · [Apache 2.0](LICENSE)
 
 </div>
 
@@ -87,8 +87,8 @@ Download the appropriate file from [Releases](https://github.com/researchim-ai/o
 If needed, make the Linux AppImage executable:
 
 ```bash
-chmod +x one-click-research-agent-0.1.14-x86_64.AppImage
-./one-click-research-agent-0.1.14-x86_64.AppImage
+chmod +x one-click-research-agent-0.1.15-x86_64.AppImage
+./one-click-research-agent-0.1.15-x86_64.AppImage
 ```
 
 ### First launch

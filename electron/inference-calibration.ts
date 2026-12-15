@@ -52,32 +52,38 @@ export function inferenceCalibration(root: string, key: string, plan: TuningPlan
     (cpu ? profile.baseline.decode < 8 : profile.baseline.prompt < (plan.disk ? 128 : 409.6))
   const faster = !!profile && valid(profile.trial) && better(profile.baseline, profile.trial)
   const value = trying || faster ? smaller : plan.initial
+  // Cached agent turns often evaluate only a few hundred new tokens. Compare
+  // like-sized workloads across launches instead of mixing them with full prompts.
   const samples: Speed[] = []
+  const cached: Speed[] = []
   let pending = 0, input = 0
   let cold = true
   return {
     value,
     reason: trying ? 'trial' : faster ? 'measured' : 'default',
     observe(line: string) {
-      if ((profile && !trying) || samples.length >= 15) return
+      if ((profile && !trying) || (samples.length >= 15 && cached.length >= 15)) return
       const match = line.match(/\b(prompt +)?eval time\s*=\s*([\d.]+) ms\s*\/\s*(\d+) tokens?\b/i)
       if (!match) return
       const n = Number(match[3]), rate = 1000*n/Number(match[2])
       if (match[1]) {
         input = n
-        pending = !cold && n >= 2048 && n <= 16384 ? rate : 0
+        pending = !cold && n >= 512 && n <= 16384 ? rate : 0
         cold = false
       } else {
         const sample = {prompt:pending,decode:rate,input,output:n}
         pending = 0
-        if (n >= 64 && valid(sample)) samples.push(sample)
+        const bucket = input < 2048 ? cached : samples
+        if (bucket.length < 15 && n >= 64 && valid(sample)) bucket.push(sample)
       }
     },
     finish() {
       if (profile && !trying) return
-      const speed = samples.length >= 5 ? {
-        prompt:median(samples.map(s=>s.prompt)),decode:median(samples.map(s=>s.decode)),
-        input:median(samples.map(s=>s.input)),output:median(samples.map(s=>s.output)),
+      const useCached = profile ? profile.baseline.input < 2048 : samples.length < 5
+      const selected = useCached ? cached : samples
+      const speed = selected.length >= 5 ? {
+        prompt:median(selected.map(s=>s.prompt)),decode:median(selected.map(s=>s.decode)),
+        input:median(selected.map(s=>s.input)),output:median(selected.map(s=>s.output)),
       } : null
       if (!profile && !speed) return
       // An inconclusive trial returns to the default instead of repeatedly

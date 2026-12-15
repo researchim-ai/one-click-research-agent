@@ -10,7 +10,7 @@ Windows · Linux · macOS · Локальные модели · Открытый
 
 [Скачать](https://github.com/researchim-ai/one-click-research-agent/releases) · [English](README_EN.md) · [Возможности](#что-можно-поручить-агенту) · [Запуск из исходников](#для-разработчиков)
 
-Версия **0.1.14** · [Apache 2.0](LICENSE)
+Версия **0.1.15** · [Apache 2.0](LICENSE)
 
 </div>
 
@@ -87,8 +87,8 @@ One-Click Research Agent — настольное приложение для р
 Для Linux AppImage при необходимости разрешите запуск файла:
 
 ```bash
-chmod +x one-click-research-agent-0.1.14-x86_64.AppImage
-./one-click-research-agent-0.1.14-x86_64.AppImage
+chmod +x one-click-research-agent-0.1.15-x86_64.AppImage
+./one-click-research-agent-0.1.15-x86_64.AppImage
 ```
 
 ### Первый запуск
@@ -189,3 +189,7 @@ npm run engine -- --workspace /path/to/project \
 Проект развивается. При сообщении об ошибке укажите ОС, версию приложения и движка, модель, квантование и шаги воспроизведения. Перед публикацией логов удалите личные данные и секреты.
 
 Скриншоты показывают компоненты интерфейса 0.1.13. Исследовательские экраны используют сохранённые результаты реального локального прогона; экраны работы с кодом и командами — демонстрационный проект. [Подробнее о скриншотах](docs/images/README.md).
+
+## Бенчмарк агента
+
+[50 воспроизводимых задач без UI и сравнение моделей](docs/AGENT_BENCHMARK.md) · `npm run bench:agent -- --list`

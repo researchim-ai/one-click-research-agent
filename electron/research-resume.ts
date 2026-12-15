@@ -21,7 +21,15 @@ function normalizeExtractedOutputDir(value: string): string | null {
 }
 
 export function isResearchResumeMessage(text: string): boolean {
-  return RESUME_RE.test(String(text || '').trim())
+  return researchResumeIntent(text) !== 'none'
+}
+
+/** A qualified continuation must reach the model before any automatic repair. */
+export function researchResumeIntent(text: string): 'none' | 'plain' | 'qualified' {
+  const input = String(text || '').trim()
+  const command = RESUME_RE.exec(input)
+  if (!command) return 'none'
+  return /^[.!…]*$/.test(input.slice(command[0].length)) ? 'plain' : 'qualified'
 }
 
 /** User asks to continue with minimal GPU context (e.g. «продолжай меленький»). */

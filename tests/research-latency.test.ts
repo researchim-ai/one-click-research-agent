@@ -27,7 +27,7 @@ it('bounds state growth and avoids appending an identical snapshot on transport 
 it('makes quotation repair available instead of a read-only evidence checklist',()=>{
   const tools=repairToolsForGate('claim_support')
   expect(tools).toContain('repair_evidence_quotes');expect(tools).not.toContain('extract_evidence_batch')
-  const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,blockers:'Quotation not found in the linked source',selectedRead:27,unreadSelected:0,failedSelected:1,evidenceSupported:10,stalled:true,researchKind:'academic',corpusTotal:70,gatheredSources:70})
+  const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,failedGates:['report_citation_coverage'],selectedRead:27,unreadSelected:0,failedSelected:1,evidenceSupported:10,stalled:true,researchKind:'academic',corpusTotal:70,gatheredSources:70})
   expect(action).toContain('repair_evidence_quotes')
 })
 it('keeps actionable failing claim IDs when a long quality report is compressed',()=>{
@@ -63,7 +63,7 @@ it('bounds stale research snapshots under pressure without losing user steering 
   expect(compact.indexOf(reply)).toBe(compact.indexOf(call)+1)
 })
 it('directs needs-review claims to explicit source-backed updates rather than another automatic repair',()=>{
-  const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,blockers:'C-123: needs_review; Quotation not found',selectedRead:14,unreadSelected:0,failedSelected:0,evidenceSupported:6,stalled:true,researchKind:'academic',corpusTotal:41,gatheredSources:41})
+  const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,failedGates:['claim_support'],selectedRead:14,unreadSelected:0,failedSelected:0,evidenceSupported:6,stalled:true,researchKind:'academic',corpusTotal:41,gatheredSources:41})
   expect(action).toContain('record_evidence')
   expect(action).toContain('same claim')
   expect(action).not.toContain('with repair_evidence_quotes')
@@ -96,10 +96,10 @@ it('observes real evidence changes behind a canonical research run alias',()=>{
 })
 
 it('merges newly discovered review candidates before repeating searches against an unchanged corpus',()=>{
-  const state={state:'GATES_FAILED',reportExists:false,blockers:'review_source_coverage: Only 0 selected review/survey sources.',selectedRead:17,unreadSelected:0,failedSelected:0,evidenceSupported:14,stalled:false,researchKind:'academic',corpusTotal:33,gatheredSources:60,unbuiltSearches:true}
+  const state={state:'GATES_FAILED',reportExists:false,failedGates:['review_source_coverage'],selectedRead:17,unreadSelected:0,failedSelected:0,evidenceSupported:14,stalled:false,researchKind:'academic',corpusTotal:33,gatheredSources:60,unbuiltSearches:true}
   expect(primaryNextAction(state)).toContain('Call build_corpus once NOW')
   expect(primaryNextAction({...state,unbuiltSearches:false})).not.toContain('Call build_corpus once NOW')
-  expect(primaryNextAction({...state,blockers:'claim_support: C-1 needs_review; missing quote'})).toContain('claim_id')
+  expect(primaryNextAction({...state,failedGates:['claim_support']})).toContain('claim_id')
 })
 
 it('counts new full-text inspection once but never counts repeated reads or corpus checklists as progress',()=>{

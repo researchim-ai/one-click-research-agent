@@ -101,3 +101,32 @@ it('accepts technical thresholds and names the actual invalid experiment fields'
   }
   expect(experimentLanguageIssue({success_criterion:'More matches than baseline'},'ru')).toContain('success_criterion')
 })
+
+it('does not append a translation warning or rewrite JSON booleans and status fields',async()=>{
+  const { taskAnswerLanguageIssue } = await import('../electron/task-language')
+  for(const payload of ['{"conflict":true,"passed":false,"id":null}', '[{"status":"failed","active":true}]']){
+    expect(taskAnswerLanguageIssue(payload,'ru')).toBe(false)
+    expect(localizeTaskStatusWords(payload,'ru')).toBe(payload)
+    expect(alignRequiredAnswerCase(payload,['TRUE'])).toBe(payload)
+  }
+  expect(taskAnswerLanguageIssue('{"value":true}\nThis is the result','ru')).toBe(true)
+})
+
+it('normalizes only explicit JSON payloads without changing quoted signs, exponents or trailing commentary',async()=>{
+ const {normalizeJsonAnswer,wantsJsonAnswer}=await import('../electron/task-language')
+ expect(wantsJsonAnswer('Ответь только JSON вида {...}')).toBe(true)
+ expect(wantsJsonAnswer('Summarize this JSON file.')).toBe(false)
+ expect(normalizeJsonAnswer('{"delta":+5,"text":"a: +7","values":[+1, 2e+3]}')).toBe('{"delta":5,"text":"a: +7","values":[1, 2e+3]}')
+ expect(normalizeJsonAnswer('{"id":"+7","text":"\\\"+2"}')).toBe('{"id":"+7","text":"\\\"+2"}')
+ expect(normalizeJsonAnswer('{"delta":+4} trailing')).toBe('{"delta":+4} trailing')
+})
+
+it('flags explicit unambiguous numeric sort errors only',async()=>{
+  const {jsonOrderIssue}=await import('../electron/task-language')
+  const rows='[{"size":12},{"size":100}]'
+  expect(jsonOrderIssue('Ответь только JSON по убыванию size',rows)).toContain('largest first')
+  expect(jsonOrderIssue('JSON only, sorted by size ascending',rows)).toBeUndefined()
+  expect(jsonOrderIssue('JSON only, sorted by size descending',rows)).toContain('largest first')
+  expect(jsonOrderIssue('JSON only, sorted by size descending','{"a":'+rows+',"b":[]}')).toBeUndefined()
+  expect(jsonOrderIssue('по убыванию size',rows)).toBeUndefined()
+})

@@ -71,6 +71,14 @@ it('offers SSD paging separately from resident fit for Qwen4 Q3 on a CUDA laptop
     expect(()=>computeOptimalArgs(laptop,quant)).toThrow(/Insufficient/)
     expect(computeOptimalArgs(laptop,quant,null,true)).toMatchObject({ctxSize:131072,diskBacked:true})
     expect(computeOptimalArgs(laptop,quant,24576,true).ctxSize).toBe(24576)
+    for (const [vramFreeMb,ramAvailableMb,expected] of [[7168,12288,32768],[7935,12288,32768],[7168,13312,131072]]) {
+      const limited = {...laptop,ramAvailableMb,gpus:[{...gpu,vramFreeMb}]}
+      const selected = evaluateVariants(limited).find(v=>v.quant===quant)!
+      expect(selected.fits).toBe(false)
+      expect(automaticContext(selected)).toBe(expected)
+      expect(computeOptimalArgs(limited,quant,null,true)).toMatchObject({ctxSize:expected,diskBacked:true})
+      expect(computeOptimalArgs(limited,quant,24576,true).ctxSize).toBe(24576)
+    }
     expect(computeOptimalArgs({...laptop,ramAvailableMb:11000},quant,null,true).ctxSize).toBe(32768)
     for(const change of [{cudaAvailable:false},{ramAvailableMb:8000},{gpus:[{...gpu,sharedMemory:true}]},{gpus:[gpu,gpu]}]){
       expect(computeOptimalArgs({...laptop,...change},quant,null,true).diskBacked).toBeFalsy()

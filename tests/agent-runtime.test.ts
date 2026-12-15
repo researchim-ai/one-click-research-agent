@@ -70,6 +70,49 @@ function transport(action: (url: string, body: any, signal: AbortSignal) => Resp
   })
 }
 
+it('uses a compact SSD prompt and sends a long objective once without changing the saved task', async () => {
+  const f = fixture('ssd-prompt')
+  f.bridge.getCtxSize = () => 131072
+  Object.assign(f.cfg,{ selectedPreset:'universal', lastQuant:'4-UD-Q3_K_XL', diskBackedInference:true, systemPrompt:'' })
+  const {defaultPromptText} = await import('../electron/prompts')
+  const objective = 'Inspect the listed files and report the names. ' + 'Keep the original file order. '.repeat(12).trimEnd()
+  const requests:any[] = []
+  transport((_url,body) => {
+    requests.push(body)
+    return requests.length === 1 ? stream({tool_calls:[call('list_directory',{})]},'tool_calls') : stream({content:'Ready.'})
+  })
+  await f.engine.run(objective,f.ws,{protocol:'general'})
+  expect(requests).toHaveLength(2)
+  for(const {messages} of requests) {
+    expect(messages[0].content).toContain(defaultPromptText('system.compact').trim())
+    expect(messages[0].content).toContain('load_research_skill')
+    expect(messages[0].content).not.toContain('## Active Research Profile')
+    expect(messages.filter((m:any)=>m.content?.includes(objective))).toHaveLength(1)
+    expect(messages.at(-1).content).toContain('[See original user request above]')
+  }
+  const tools = requests[0].tools
+  expect(tools.find((t:any)=>t.function.name==='execute_command').function.description).toContain('Never detach')
+  expect(tools.find((t:any)=>t.function.name==='update_task').function.parameters.properties.steps.description).toBe('1..12 items')
+  expect(f.session.task?.objective).toBe(objective.trim())
+}, TOOL_DISCOVERY_TEST_TIMEOUT_MS)
+
+it('projects the latest SSD verification once at completion and retains the original tool result',async()=>{
+  const f=fixture('ssd-final')
+  Object.assign(f.cfg,{diskBackedInference:true,selectedPreset:'universal'})
+  fs.writeFileSync(path.join(f.ws,'result.json'),'{"test":1}')
+  let turn=0
+  transport((_url,body)=>{
+    if(turn++===0)return stream({tool_calls:[call('update_task',{criteria:[{id:'json',title:'Result JSON checked'}]})]},'tool_calls')
+    if(turn===2)return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'json',kind:'json_valid',target:'result.json',expected:''}]},'verify-id')]},'tool_calls')
+    expect(body.tool_choice).toBe('none')
+    expect(body.messages.find((m:any)=>m.tool_call_id==='verify-id').content).toContain('Checks passed')
+    expect(body.messages.at(-1).content).toContain('"passed":true')
+    return stream({content:'Valid JSON.'})
+  })
+  expect(await f.engine.run('Check the current result.json.',f.ws,{protocol:'general'})).toBe('Valid JSON.')
+  expect(f.session.messages.find(m=>m.tool_call_id==='verify-id')?.content).toContain('[Task state')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
 it('sends fresh search guidance to a saved chat without rewriting its system prompt', async () => {
   const f = fixture('saved-search-chat')
   const savedPrompt = 'Custom instructions\n\n## Environment\n- **Today**: 2020-01-01'
@@ -2035,3 +2078,221 @@ it('stops a report experiment during approval at its absolute deadline, even wit
     expect(fs.existsSync(path.join(f.ws,'late.txt'))).toBe(false)
   } finally {vi.useRealTimers()}
 })
+
+it.each([32768, 65536, 131072, 262144])('reuses the local SSD prefix only when it fits and requests no final actions at %i', async ctx => {
+  const f = fixture('ssd-cache-final')
+  f.bridge.getCtxSize = () => ctx
+  f.bridge.getApiUrl = () => 'http://127.0.0.1:7863/v1/chat/completions'
+  Object.assign(f.cfg, { diskBackedInference: true, selectedPreset: 'universal', lastQuant: '4-UD-Q3_K_XL' })
+  fs.writeFileSync(path.join(f.ws, 'data.json'), '{}')
+  const requests: any[] = []
+  const service = await import('../electron/service-http')
+  const direct = vi.spyOn(service, 'directLoopbackFetch').mockImplementation((url, init) => fetch(url, init))
+  // Simulate a near-full window only when the optional final replay is present.
+  let pressure = false
+  const tokenizer = vi.spyOn(service, 'serviceFetch').mockImplementation(async (url, init) => {
+    const content = JSON.parse(String(init?.body)).content
+    if (ctx === 65536 && requests.length === 2 && content?.includes('[Runtime observations')) {
+      pressure = true
+      return Response.json({tokens: Array(63000).fill(1)})
+    }
+    return fetch(url, init)
+  })
+  try {
+    transport((_url, body) => {
+      requests.push(body)
+      if (requests.length === 1) return stream({tool_calls:[call('update_task',{criteria:[{id:'data',title:'Valid data'}]})]},'tool_calls')
+      if (requests.length === 2) return stream({tool_calls:[call('verify_task',{checks:[{criterion_id:'data',kind:'json_valid',target:'data.json',expected:''}]},'verify-data'),
+        call('update_task',{phase:'verifying'},'after-check',1)]},'tool_calls')
+      if (ctx === 262144 && requests.length === 3)
+        return stream({tool_calls:[call('write_file',{path:'forbidden.txt',content:'BAD'})]},'tool_calls')
+      return stream({content:'Valid JSON.'})
+    })
+    expect(await f.engine.run('Validate data.json.', f.ws, {protocol:'general'})).toBe('Valid JSON.')
+    expect(requests).toHaveLength(ctx === 262144 ? 4 : 3)
+    if (ctx === 262144) {
+      expect(requests[3].tools).toBeUndefined()
+      expect(requests[3].tool_choice).toBe('none')
+      expect(fs.existsSync(path.join(f.ws, 'forbidden.txt'))).toBe(false)
+      expect(f.approvals).toEqual([])
+    }
+    const [, before, last] = requests
+    expect(last.tool_choice).toBe('none')
+    expect(last.messages.at(-1).content).toContain('"passed":true')
+    expect(pressure).toBe(ctx === 65536)
+    if (ctx >= 131072) {
+      expect(before.tools.length).toBeGreaterThan(0)
+      expect(last.tools).toEqual(before.tools)
+      expect(last.messages.slice(0, before.messages.length)).toEqual(before.messages)
+      expect(last.messages.find((m:any)=>m.tool_call_id==='verify-data').content).toContain('Checks passed')
+    } else {
+      expect(last.tools).toBeUndefined()
+      expect(JSON.stringify(last.messages)).not.toContain('[Runtime observations')
+    }
+    expect(f.session.messages.find(m=>m.tool_call_id==='verify-data')?.content).toContain('[Task state')
+    expect(JSON.stringify(f.session.messages)).not.toContain('[Runtime observations')
+  } finally { direct.mockRestore(); tokenizer.mockRestore() }
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('reviews a job that finishes during inference before accepting a final answer', async()=>{
+  const f=fixture('job-mid-request')
+  f.cfg.approvalForCommands=false
+  fs.writeFileSync(path.join(f.ws,'late.cjs'),`
+    const deadline = Date.now() + 10000
+    const timer = setInterval(() => {
+      if (Date.now() > deadline) process.exit(1)
+      if (!require('node:fs').existsSync('release-job')) return
+      clearInterval(timer)
+      console.log('RESULT_FROM_JOB')
+    }, 25)
+  `)
+  let turn=0
+  transport(async (_url,body)=>{
+    if(++turn===1)return stream({tool_calls:[call('discover_tools',{tool_names:['start_job']})]},'tool_calls')
+    if(turn===2)return stream({tool_calls:[call('start_job',{command:'node late.cjs',description:'Integration fixture'})]},'tool_calls')
+    if(turn===3){
+      expect(body.messages.at(-1).content).toContain('[Running job IDs]')
+      fs.writeFileSync(path.join(f.ws,'release-job'),'')
+      await vi.waitFor(()=>expect(f.events.some(e=>e.type==='job_update'&&e.job?.status==='succeeded')).toBe(true),{timeout:5000})
+      return stream({content:'Not ready yet'})
+    }
+    expect(body.messages.some((m:any)=>m.role==='tool'&&m.content?.includes('RESULT_FROM_JOB'))).toBe(true)
+    return stream({content:'Received the job result.'})
+  })
+  expect(await f.engine.run('Run the job and report the result',f.ws)).toContain('Received the job result.')
+  expect(turn).toBe(4)
+},15000)
+
+it('applies relevant project knowledge only to the request and respects memory policy',async()=>{
+  for(const deny of [false,true]){
+    const f=fixture('prior-knowledge-'+deny)
+    fs.mkdirSync(path.join(f.ws,'.agent'),{recursive:true})
+    fs.writeFileSync(path.join(f.ws,'.agent/knowledge.json'),JSON.stringify([{id:'source',revision:1,topic:'Satellite',content:'prior-result-789',status:'active',at:10,evidence:[{quote:'sample'}]}]))
+    if(deny)fs.writeFileSync(path.join(f.ws,'.agent/project.json'),JSON.stringify({version:1,deniedTools:['project_memory']}))
+    let bodyText=''
+    transport((_url,body)=>{bodyText=JSON.stringify(body.messages);return stream({content:'Ready.'})})
+    await f.engine.run('Review Satellite observations',f.ws,{protocol:'general'})
+    expect(bodyText.includes('prior-result-789')).toBe(!deny)
+    expect(JSON.stringify(f.session.messages)).not.toContain('prior-result-789')
+  }
+},15000)
+
+it('rechecks explicit JSON ordering once and delivers only the corrected payload',async()=>{
+  const f=fixture('numeric-order')
+  f.cfg.appLanguage='ru'
+  let turn=0
+  transport((_url,body)=>{
+    if(++turn===1)return stream({content:'[{"size":1},{"size":+20}]'})
+    expect(JSON.stringify(body.messages)).toContain('largest first')
+    return stream({content:'[{"size":+20},{"size":1}]'})
+  })
+  const output=await f.engine.run('Ответь только JSON по убыванию size',f.ws)
+  expect(JSON.parse(output)).toEqual([{size:20},{size:1}])
+  expect(turn).toBe(2)
+},15000)
+
+it('rejects a fabricated first answer before an explicit file read',async()=>{
+  const f=fixture('read-first')
+  fs.writeFileSync(path.join(f.ws,'data.txt'),'actual-value')
+  let turn=0
+  transport(()=>{
+    if(++turn===1)return stream({content:'invented-value'})
+    if(turn===2)return stream({tool_calls:[call('read_file',{path:'data.txt'})]},'tool_calls')
+    return stream({content:'actual-value'})
+  })
+  const output=await f.engine.run('Use read_file on data.txt and return its value',f.ws)
+  expect(output).toContain('actual-value')
+  expect(output).not.toContain('invented-value')
+  expect(turn).toBe(3)
+},15000)
+
+async function failedQuoteFixture() {
+  const f = fixture('failed-quote'), out = '.research/quote'
+  const {ensureResearchRunSpec} = await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot} = await import('../electron/quality-gates')
+  ensureResearchRunSpec(f.ws,out,{state:'GATES_FAILED',thresholds:{requireQualityPass:true}})
+  const dir = path.join(f.ws,out)
+  const quote = 'Above d* the measured planning efficiency declined exponentially.'
+  fs.writeFileSync(path.join(dir,'source.md'),'Title: Experiment\nFormat: markdown\n' + quote.replace('*','\\*'))
+  fs.writeFileSync(path.join(dir,'corpus.jsonl'),JSON.stringify({id:'doc',title:'Experiment',screeningStatus:'selected',
+    readStatus:'read',status:'read',localPath:out+'/source.md',tags:[],url:'https://example.invalid/paper'})+'\n')
+  const row = {id:'C-123',claim:'Planning efficiency declined.',quote,confidence:'high',support:'supports',
+    status:'needs_review',corpusIds:['doc'],sourceIdxs:[],planItemId:'Q1',evidenceType:'primary_result',createdAt:1}
+  fs.writeFileSync(path.join(dir,'evidence.jsonl'),JSON.stringify(row)+'\n')
+  writeQualityGateSnapshot(f.ws,out,[{gate:'claim_support',passed:false,score:0,
+    blockers:['C-123: needs_review; Quotation not found in the linked local source text or abstract; re-read and copy a real passage.'],warnings:[]}])
+  f.session.researchOutputDir=out
+  f.cfg.maxIterations=2
+  return { ...f, out, row, rows:()=>fs.readFileSync(path.join(dir,'evidence.jsonl'),'utf8').trim().split('\n').map(s=>JSON.parse(s)) }
+}
+
+it('revalidates a legacy Markdown rejection on plain resume and runs gates without model requests', async () => {
+  const f = await failedQuoteFixture()
+  let requests = 0
+  transport(()=>{ requests++; return stream({content:'unexpected'}) })
+  await f.engine.run('Продолжай', f.ws)
+  expect(requests).toBe(0)
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['record_evidence','run_quality_gates'])
+  expect(f.rows()).toEqual([expect.objectContaining({...f.row,status:'supported'})])
+  expect(fs.existsSync(path.join(f.ws,f.out,'report.md'))).toBe(false)
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('keeps a corrected passage for the same claim in a tool batch and skips only exact repeats', async () => {
+  const f = await failedQuoteFixture()
+  let requests = 0
+  transport(()=>{
+    requests++
+    const args = {output_dir:f.out,claim_id:f.row.id,corpus_ids:'doc',claim:f.row.claim,quote:'Incorrect quotation.'}
+    return stream({tool_calls:[call('record_evidence',args,'first'),call('record_evidence',args,'same',1),
+      call('record_evidence',{...args,quote:f.row.quote},'corrected',2)]},'tool_calls')
+  })
+  await f.engine.run('Continue with corrected passages',f.ws)
+  expect(requests).toBe(1)
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['record_evidence','record_evidence','run_quality_gates'])
+  expect(f.rows()).toEqual([expect.objectContaining({id:f.row.id,status:'supported',quote:f.row.quote})])
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('refreshes gates once after a repeated unsuccessful evidence call', async () => {
+  const f = await failedQuoteFixture()
+  f.cfg.maxIterations = 3
+  let requests = 0
+  transport(()=>stream({tool_calls:[call('record_evidence',{
+    claim_id:f.row.id,output_dir:f.out,corpus_ids:'doc',claim:f.row.claim,quote:'Incorrect quotation.'
+  },'attempt-'+(++requests))]},'tool_calls'))
+  await f.engine.run('Continue checking the disputed quote',f.ws)
+  expect(requests).toBe(2)
+  const results = f.events.filter(e=>e.type==='tool_result')
+  expect(results.map(e=>e.name)).toEqual(['record_evidence','record_evidence','run_quality_gates'])
+  expect(results[1].result).toContain('Identical evidence attempt skipped')
+  expect(f.rows()[0].status).toBe('needs_review')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('resumes from structured quote failures with a translated diagnostic', async () => {
+  const f = await failedQuoteFixture()
+  const {writeQualityGateSnapshot} = await import('../electron/quality-gates')
+  writeQualityGateSnapshot(f.ws, f.out, [{
+    gate:'claim_support', passed:false, blockers:['Нужна повторная сверка с источником.'], warnings:[],
+    claimFailures:[{id:f.row.id, status:'needs_review', codes:['quote_not_found']}],
+  }])
+  let requests = 0
+  transport(()=>{ requests++; return stream({content:'unexpected'}) })
+  await f.engine.run('Продолжай!', f.ws)
+  expect(requests).toBe(0)
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['record_evidence','run_quality_gates'])
+  expect(f.rows()[0].status).toBe('supported')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('keeps every failing ID even when only five diagnostics are displayed', async () => {
+  const f = await failedQuoteFixture()
+  const {runQualityGates, rejectedQuotationIds} = await import('../electron/quality-gates')
+  const rows = Array.from({length:7}, (_,i)=>({...f.row,id:'C-'+i,claim:'Different claim '+i,quote:'Missing passage '+i}))
+  fs.writeFileSync(path.join(f.ws,f.out,'evidence.jsonl'), rows.map(row=>JSON.stringify(row)).join('\n')+'\n')
+  const failure = runQualityGates(f.ws, f.session.id, {outputDir:f.out}).results.find(g=>g.gate==='claim_support')!
+  expect(failure.blockers).toHaveLength(5)
+  expect(rejectedQuotationIds({...failure,blockers:[]})).toEqual(new Set(rows.map(r=>r.id)))
+  expect(rejectedQuotationIds({...failure,claimFailures:[]})).toEqual(new Set())
+  expect(rejectedQuotationIds({...failure,claimFailures:[
+    {id:'C-0',status:'needs_review',codes:['quote_not_found','title_only']},
+    {id:'C-1',status:'contested',codes:['quote_not_found']},
+  ]})).toEqual(new Set())
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)

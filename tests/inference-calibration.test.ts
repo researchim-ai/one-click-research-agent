@@ -78,3 +78,20 @@ it('does not credit a workload change as an optimization',()=>{
  trial.finish()
  expect(calibration(dir,'test').value).toBe(512)
 })
+
+it('calibrates warm cached turns separately from long prefills',()=>{
+ const dir=temp()
+ const run=(n:number,speed:number)=>{
+   const p=calibration(dir,'cached')
+   for(let i=0;i<6;i++){
+     p.observe('prompt eval time = '+(1000*n/speed)+' ms / '+n+' tokens')
+     p.observe('eval time = 3000 ms / 128 tokens')
+   }
+   p.finish()
+   return p.value
+ }
+ expect(run(256,30)).toBe(512)
+ expect(run(1024,60)).toBe(512)
+ expect(run(1024,110)).toBe(256)
+ expect(calibration(dir,'cached')).toMatchObject({value:256,reason:'measured'})
+})

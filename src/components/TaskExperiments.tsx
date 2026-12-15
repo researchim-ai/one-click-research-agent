@@ -16,6 +16,10 @@ export function TaskExperiments({ experiments, language }: { experiments: TaskEx
       <h3 className="break-words text-sm font-medium">{experiment.hypothesis}</h3>
       {experiment.report && <details className="text-xs text-zinc-400"><summary className="cursor-pointer">{ru ? 'Исходный отчёт' : 'Source report'}</summary><p className="mt-1 break-all">{experiment.report.path}</p><p className="break-all">{ru ? 'Отпечаток наблюдения' : 'Observation digest'} · SHA-256 {experiment.report.digest}</p></details>}
       <dl className="space-y-2 text-sm"><div><dt className="text-xs text-zinc-500">{ru ? 'Как проверяем' : 'Method'}</dt><dd className="whitespace-pre-wrap break-words text-zinc-300">{experiment.method}</dd></div><div><dt className="text-xs text-zinc-500">{ru ? 'Ожидаемый признак успеха' : 'Success criterion'}</dt><dd className="whitespace-pre-wrap break-words text-zinc-300">{experiment.successCriterion}</dd></div></dl>
+      {experiment.measurement && <p className="text-sm text-zinc-300">
+        {experiment.measurement.passed ? (ru ? 'Условие выполнено' : 'Criterion met') : (ru ? 'Условие не выполнено' : 'Criterion not met')}
+        {' · '}<code>{experiment.measurement.leftValue} {experiment.measurement.operator} {experiment.measurement.rightValue}</code>
+      </p>}
       {experiment.outcome && <p className="text-sm text-zinc-200">{outcomes[experiment.outcome]} <span className="text-xs text-zinc-500">{ru ? '· оценка агента' : '· agent interpretation'}</span></p>}
       {experiment.conclusion && <p className="whitespace-pre-wrap break-words text-sm text-zinc-400">{experiment.conclusion}</p>}
       {experiment.decision && <p className="text-sm text-blue-300">{ru ? 'Решение: ' : 'Decision: '}{decisions[experiment.decision]}{experiment.decision === 'implement' ? (ru ? ' · внедрение проверяется отдельно' : ' · implementation checked separately') : ''}</p>}

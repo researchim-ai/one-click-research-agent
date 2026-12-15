@@ -222,6 +222,7 @@ it.each([
   {supported:true, ctx:131072, override:null, expected:512},
   {supported:false, ctx:131072, override:null, expected:512},
   {supported:true, ctx:131072, override:null, expected:256, vram:7935},
+  {supported:true, ctx:131072, override:null, expected:256, vram:7168},
   {supported:true, ctx:131072, override:null, expected:256, ram:12287},
   {supported:true, ctx:262144, override:null, expected:256},
   {supported:true, ctx:131072, override:128, expected:128},

@@ -1,3 +1,4 @@
+import { markdownQuoteRetry, type EvidenceSaved } from './evidence'
 import { trialLaunchError } from './trial-cycle'
 import { experimentSource } from '../report-experiment'
 import { diskBrief, diskResearchView, nextDiskStep, repeatedBudgetRefusal, reportOnlyKickoff, reviewSearch, searchShare, SOURCE_LIMIT_NOTE } from './disk-research'
@@ -11,14 +12,14 @@ import type { CommandReceipt } from './project-command-checks'
 import { TaskSnapshots, retainRequestObservations, compactRequestObservations, OBSERVATION_MARKER } from './request-observations'
 import { ResearchStagnationGuard } from './research-stagnation'
 import { SMALL_MODEL_WORKFLOW, smallModelCompletionGaps, repeatedCommandFailure, isPreciseCodingTask } from './small-model-task'
-import { inferenceToolDefinitions } from './inference-schema'
+import { inferenceToolDefinitions, workspaceToolDefinitions } from './inference-schema'
 import { mergeLeadingSystemMessages } from './chat-messages'
 import { truncateFileReadContext } from './file-read-context'
 import { classifyLlmError, LlmHttpError } from './inference-errors'
 import { withCommandRuntime, type CommandProcessEvent } from './command-runner'
 import { withProjectToolPolicy, withProjectToolPermit } from './project-tool-policy'
 import { loadProjectContract, projectContractContext, evaluateProjectGates, prepareProjectCommand, finishProjectCommand, type ProjectContract } from './project-contract'
-import { experimentLanguageIssue, taskAnswerLanguageIssue, preservesAnswerPayload, validateTaskLanguage, observedJsonFieldNames, localizeTaskStatusWords, alignRequiredAnswerCase } from './task-language'
+import { jsonOrderIssue, wantsJsonAnswer, normalizeJsonAnswer, experimentLanguageIssue, taskAnswerLanguageIssue, preservesAnswerPayload, validateTaskLanguage, observedJsonFieldNames, localizeTaskStatusWords, alignRequiredAnswerCase } from './task-language'
 import { taskToolDefinitions, decodeTaskChecks } from './task-tools'
 import { recordExperiment } from './task-experiments'
 import { beginTask, updateTask, verifyTask, recheckTask, reportTrialGap, taskGaps, taskContext, addTaskObservation, taskInputDigest, type AgentTask } from './task-state'
@@ -47,18 +48,22 @@ import { formatResearchProfileForPrompt, getResearchProfileByPresetId } from '..
 import { getSourceTracker, clearSourceTracker, extractSourcesFromToolResult, withSourceScope, type Source } from './sources'
 import { getCorpusSelection, loadCorpus } from './corpus'
 import { loadPriorKnowledge } from './memory'
+import { relevantProjectKnowledge } from './project-knowledge'
 import { skillPackForPreset } from './research-skills'
 import { renderPrompt, getRawPrompt } from './prompts'
 import { resolveResearchDir } from '../research-paths'
 import { managedKickoffThresholds, managedKickoffScreenParams,
   decideResearchCommandIntent,
   isResearchResumeMessage,
+  researchResumeIntent,
   researchRunProgressSummary,
 } from './research-resume'
 import {
   formatQualityGateUserStatus,
   isResearchReportReady,
   readQualityGateSnapshot,
+  rejectedQuotationIds,
+  isQualityGateSnapshotFresh,
 } from './quality-gates'
 import { parsePlan, planQuestion } from './planner'
 import {
@@ -214,10 +219,12 @@ interface AgentRunState {
   synthesisGuard?: ResearchStagnationGuard
   repeatedSynthesisFailure?: boolean
   finalAnswerOnly: boolean
+  retainFinalPrefix?: boolean
   taskReviewedAfterInput: boolean
   deniedAttempts: Map<string, number>
   systemPromptBase?: string
   jobs?: ManagedJobs
+  memoryHint?: { taskId: string; text: string }
   activeCommandTool?: string
   commandReceipt?: CommandReceipt
   projectContract: ProjectContract | null
@@ -225,7 +232,7 @@ interface AgentRunState {
   researchInspectionReads: number
   researchFocusSearches: number
   activeToolDefs: any[] | null
-  wireTools?: { ordered: any[]; compact: boolean; tools: ReturnType<typeof inferenceToolDefinitions> }
+  wireTools?: { ordered: any[]; compact: boolean; workspaceLanguage?: string; tools: ReturnType<typeof inferenceToolDefinitions> }
   repairCatalog?: { definitions: any[]; unavailable: string[] }
   activeToolCtxSmall: boolean | null
   toolPhaseKey: string
@@ -323,6 +330,7 @@ function doEmit(e: AgentEvent): void {
   if (e.type === 'tool_outcome' && e.toolOutcome && !['denied','inactive_tool','invalid_arguments','canceled'].includes(e.toolOutcome.errorCode ?? '') && e.name && !['update_task', 'verify_task', 'record_experiment', 'discover_tools'].includes(e.name)) {
     const session = doGetSession()
     if (session.task) {
+      if (e.name === 'project_memory' && e.args?.action !== 'search' && !e.toolOutcome.isError) runtime.memoryHint = undefined
       session.task = addTaskObservation(session.task, e.name, e.toolOutcome.content, !e.toolOutcome.isError, e.args, e.name === 'execute_command' ? runtime.commandReceipt : undefined, runtime.workspace)
       publishTask(session)
     }
@@ -690,7 +698,7 @@ function getOsInfo(): string {
 // Previously 24K received the full catalog, which exhausted the very first turn.
 function hasCompactContext(): boolean { return ctxTokens() <= 32768 }
 
-function getSystemPrompt(brief = false): string {
+function getSystemPrompt(brief = false, generalBrief = false): string {
   const cfg = doGetConfig()
   const preset = getResearchPresetById(cfg.selectedPreset)
   const profile = getResearchProfileByPresetId(cfg.selectedPreset)
@@ -727,7 +735,10 @@ function getSystemPrompt(brief = false): string {
       if (knowledge) priorKnowledgeBlock = '\n\n' + knowledge
     }
   } catch {}
-  const rendered = (brief && preset.id === 'universal' ? base : base + '\n\n' + preset.promptAddon) + '\n\n' + formatResearchProfileForPrompt(profile) + (skillPack ? '\n\n' + skillPack : '') + webSearchInfo + getOsInfo() + sourcesBlock + priorKnowledgeBlock
+  const workflow = generalBrief
+    ? '\nGeneral research: verify primary sources, dates, contradictions and citations. Discover load_research_skill for literature-review, evidence-synthesis or source-verification as needed.'
+    : '\n\n' + formatResearchProfileForPrompt(profile) + (skillPack ? '\n\n' + skillPack : '')
+  const rendered = (brief && preset.id === 'universal' ? base : base + '\n\n' + preset.promptAddon) + workflow + webSearchInfo + getOsInfo() + sourcesBlock + priorKnowledgeBlock
     + (runtime.currentBridge?.executionGuidance ? '\n\n## Execution permissions\n' + runtime.currentBridge.executionGuidance : '')
   const guidance = cfg.selectedPreset === 'universal' && cfg.phaseToolLoadouts !== false
     ? '\nUse workspace-relative paths (root is ".", never prefix its directory name). Batch independent known file reads in one response. Wait for results before dependent actions. Use discover_tools for missing capabilities such as academic indexes, background jobs and experiments. Keep progress brief and avoid repeating task state.'
@@ -850,6 +861,9 @@ function serializeTools(active: any[]) {
   const catalog = runtime.repairCatalog
   const selected = catalog?.definitions ?? active
   const compact = Boolean(compactSchemas())
+  const cfg = doGetConfig()
+  const workspaceLanguage = (cfg.diskBackedInference || hasCompactContext()) && cfg.selectedPreset === 'universal' &&
+    runtime.toolPhase === 'CHAT' ? cfg.appLanguage : undefined
   const previous = runtime.wireTools
   // Only rank current definitions. Newly discovered tools go after the
   // existing prefix, even if they precede it in the registry.
@@ -861,10 +875,11 @@ function serializeTools(active: any[]) {
   }
   // Definitions are immutable within the run. Budget checks, telemetry and
   // transport can share the schema conversion only for the same references.
-  if (previous?.compact === compact && previous.ordered.length === ordered.length &&
+  if (previous?.compact === compact && previous.workspaceLanguage === workspaceLanguage && previous.ordered.length === ordered.length &&
       ordered.every((tool,i)=>tool === previous.ordered[i])) return previous.tools
-  const tools = inferenceToolDefinitions(compact ? compactToolDefs(ordered) : ordered)
-  runtime.wireTools = { ordered, compact, tools }
+  const tools = workspaceLanguage ? workspaceToolDefinitions(ordered, workspaceLanguage)
+    : inferenceToolDefinitions(compact ? compactToolDefs(ordered) : ordered)
+  runtime.wireTools = { ordered, compact, workspaceLanguage, tools }
   return tools
 }
 
@@ -901,7 +916,7 @@ function discoverTools(args: { query?: string; tool_names?: string[]; max_result
 /** One contract for native calls and recovered text calls. Runtime-injected session/run
  * fields remain allowed by the builtin schemas; model-facing compaction never weakens validation.
  */
-async function executeAgentTool(name: string, args: Record<string, any>, apiUrl: string): Promise<string> {
+async function executeAgentTool(name: string, args: Record<string, any>, apiUrl: string, onSaved: EvidenceSaved): Promise<string> {
   const registry = runtime.toolRegistry!
   if (name === 'execute_command') runtime.commandReceipt = undefined
   const inactive = validateActiveTool(name, args)
@@ -1001,7 +1016,7 @@ async function executeAgentTool(name: string, args: Record<string, any>, apiUrl:
             ? `Читаю полные тексты · ${index} из ${total}`
             : `Reading full texts · ${index} of ${total}`, title),
         })
-        return executeTool(name, args, runtime.workspace)
+        return executeTool(name, args, runtime.workspace, onSaved)
       })
     } finally { runtime.activeCommandTool = undefined }
     if (prepared) runtime.commandReceipt = finishProjectCommand(runtime.projectContract!, prepared, runtime.workspace, result)
@@ -1582,7 +1597,7 @@ async function streamLlmResponse(
     body: JSON.stringify({
       model: 'qwen',
       messages: cleanMsgs,
-      tools: runtime.finalAnswerOnly ? undefined : requestToolDefinitions(),
+      tools: runtime.finalAnswerOnly && !runtime.retainFinalPrefix ? undefined : requestToolDefinitions(),
       tool_choice: runtime.finalAnswerOnly ? 'none' : 'auto',
       temperature: temp,
       // Full author-recommended sampling set for the active Qwen3.8 mode. top_k/min_p/repeat_penalty
@@ -1916,7 +1931,7 @@ function estimateContextTokens(msgs: Message[]): number {
 }
 
 async function measureToolSchemas(): Promise<void> {
-  if (runtime.finalAnswerOnly) return
+  if (runtime.finalAnswerOnly && !runtime.retainFinalPrefix) return
   const toolText = JSON.stringify(requestToolDefinitions())
   if (runtime.toolTokenCache?.text !== toolText) {
     const count = await countTokensViaServer(toolText)
@@ -1953,7 +1968,7 @@ async function countContextTokensAccurate(msgs: Message[]): Promise<number> {
 }
 
 function toolsOverheadTokens(): number {
-  if (runtime.finalAnswerOnly) return 256
+  if (runtime.finalAnswerOnly && !runtime.retainFinalPrefix) return 256
   const text = JSON.stringify(requestToolDefinitions())
   return (runtime.toolTokenCache?.text === text ? runtime.toolTokenCache.count : estimateTokens(text)) + 256
 }
@@ -2918,7 +2933,24 @@ function appendResearchTail(msgs: Message[]): Message[] {
     const needsCriteria = /^9B-/i.test(String(doGetConfig().lastQuant ?? '')) && !task.criteria.length
       && (isPreciseCodingTask(task) || smallModelCompletionGaps(task).length > 0)
     const nextAction = needsCriteria ? '\n[Next action] Call update_task now with criteria covering each requested deliverable (implementation, requested tests, documentation and CLI output where applicable). Argument shape: {"criteria":[{"id":"implementation","title":"<requested behavior in the user language>"},{"id":"tests","title":"<requested tests and their actual results>"}]}. Use your own task-specific criteria; include all requested outputs. Then perform the work and use verify_task with those exact criterion IDs. Do not call verify_task before declaring the criterion IDs.' : ''
-    return [...msgs, { role: 'assistant', content: taskContext(task, maxChars) + nextAction }]
+    // Keep a single copy of long instructions. If context management drops
+    // or summarizes the user turn, the next request regains its objective.
+    const alreadyPresent = doGetConfig().diskBackedInference && task.objective.length > 200 &&
+      msgs.some(m => m.role === 'user' && m.content === task.objective)
+    const format = wantsJsonAnswer(task.directions.at(-1) || task.objective)
+      ? '\nReturn only valid JSON with the requested types and ordering. Use numbers without quotes or leading plus signs. No prose or fences.' : ''
+    const snapshot = alreadyPresent ? { ...task, objective: '[See original user request above]' } : task
+    // Keep project observations out of persisted instructions and honor per-project policy.
+    const permitsMemory = !['project_memory','read_file'].some(name =>
+      runtime.projectContract?.deniedTools.includes(name) || runtime.projectContract?.approvalTools.includes(name))
+    if (permitsMemory && runtime.memoryHint?.taskId !== task.id) {
+      runtime.memoryHint = {taskId: task.id, text: relevantProjectKnowledge(runtime.workspace, task.objective)}
+    }
+    const memory = permitsMemory ? runtime.memoryHint?.text ?? '' : ''
+    const jobs = runtime.jobs?.running ?? []
+    const jobHint = jobs.length ? '\n[Running job IDs] '+jobs.join(', ')+'. Continue independent work. Use wait_job before drawing conclusions. Do not relaunch.' : ''
+    const memoryHint = memory && !msgs.some(m=>m.content?.includes(memory)) ? memory : ''
+    return [...msgs, { role: 'assistant', content: taskContext(snapshot, maxChars) + nextAction + jobHint + memoryHint + format }]
   }
   if (runtime.researchContextMode === 'off' || !runtime.activeResearchOutputDir) return msgs
   // Search discoveries are checkpointed with the session; corpus files are separate. Surfacing that count lets the working set tell the model
@@ -3109,16 +3141,10 @@ function finishTaskPause(session: Session, messages: Message[]): string | null {
 }
 
 function toolLoopSignature(toolName: string, toolArgs: Record<string, any>): string {
-  if (toolName === 'record_evidence') {
-    const claim = String(toolArgs.claim ?? '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 160)
-    return `${toolName}:${claim}:${toolArgs.plan_item_id ?? ''}:${String(toolArgs.corpus_ids ?? toolArgs.corpusIds ?? '').slice(0, 48)}`
-  }
-  if (toolName === 'extract_evidence_from_corpus_item') {
-    // Key on the source + plan item + claim, ignoring volatile session_id/output_dir.
-    // Re-extracting the SAME corpus item for the SAME plan item never changes state,
-    // so identical calls across turns must collapse to a single loop signature.
-    const claim = String(toolArgs.claim ?? '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 120)
-    return `${toolName}:${toolArgs.corpus_id ?? toolArgs.corpusId ?? ''}:${toolArgs.plan_item_id ?? ''}:${claim}`
+  if (toolName === 'record_evidence' || toolName === 'extract_evidence_from_corpus_item') {
+    // A changed passage, claim ID or support assessment is a new attempt.
+    const { session_id, output_dir, ...payload } = toolArgs
+    return toolName + ':' + taskInputDigest(payload)
   }
   if (['run_quality_gates', 'gate_report', 'list_selected_corpus', 'list_evidence', 'full_text_status', 'verify_claims', 'screen_corpus', 'build_corpus', 'evidence_coverage_by_plan', 'evidence_matrix', 'audit_research_run', 'generate_evidence_report'].includes(toolName)) {
     return `${toolName}:${toolArgs.output_dir ?? ''}`
@@ -3146,7 +3172,7 @@ function isLoopSensitiveTool(toolName: string): boolean {
 }
 
 function duplicateToolThreshold(toolName: string): number {
-  return ['list_selected_corpus', 'list_evidence', 'full_text_status', 'verify_claims', 'screen_corpus', 'build_corpus', 'evidence_coverage_by_plan', 'evidence_matrix', 'audit_research_run', 'generate_evidence_report', 'extract_evidence_from_corpus_item'].includes(toolName) ? 1 : 2
+  return ['record_evidence', 'list_selected_corpus', 'list_evidence', 'full_text_status', 'verify_claims', 'screen_corpus', 'build_corpus', 'evidence_coverage_by_plan', 'evidence_matrix', 'audit_research_run', 'generate_evidence_report', 'extract_evidence_from_corpus_item'].includes(toolName) ? 1 : 2
 }
 
 /**
@@ -3192,7 +3218,7 @@ function loopBreakDirective(toolName: string): string {
     'full_text_status', 'verify_claims', 'audit_research_run', 'gate_report',
   ])
   if (toolName === 'record_evidence') {
-    return `You already recorded this evidence claim. Use list_evidence / verify_claims, fix quality gate blockers if any, then proceed to generate_evidence_report. Do not re-record duplicates.`
+    return `Identical evidence attempt skipped. This does not confirm support. If the claim still needs review, inspect the linked source and correct the same claim_id with a different contiguous verbatim passage or disclose the gap. Otherwise address the remaining blockers.`
   }
   if (toolName === 'extract_evidence_from_corpus_item') {
     return `You already extracted this SAME claim from this SAME corpus item for this SAME plan item — re-extracting it never adds a new evidence row and never changes state. STOP re-extracting it. If a plan item is still short on evidence, you MUST do ONE of these instead: (a) extract a DIFFERENT claim, or extract from a DIFFERENT corpus_id, for that plan item; (b) if no corpus item contains usable new information for that plan item, accept that the data is insufficient — do NOT fabricate or duplicate — and move on; (c) when every plan item has the evidence the corpus can support, call run_quality_gates once (it auto-generates report.md when gates pass). A plan item with fewer rows than ideal is acceptable when the sources genuinely lack more data; padding it with duplicate extractions is not.`
@@ -3385,23 +3411,30 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     session.title = titleFromMessage(userMessage)
   }
 
-  const compactStart = !!doGetConfig().diskBackedInference && userMessage.startsWith('# Start managed research run')
+  // SSD prefill is expensive even with a large context. Keep specialized
+  // presets and user-authored prompts intact outside managed research.
+  const cfg = doGetConfig()
+  const compactStart = !!cfg.diskBackedInference && (userMessage.startsWith('# Start managed research run') ||
+    (cfg.selectedPreset === 'universal' && getRawPrompt('system.default').source !== 'user'))
+  // Research routing is resolved after the system message is constructed.
+  const generalBrief = compactStart && cfg.selectedPreset === 'universal' && !session.researchOutputDir &&
+    !userMessage.startsWith('# Start managed research run')
   // On first message in this session, prepend project context
   if (!session.projectContextAdded && ws) {
     const ctx = getProjectContext(ws)
     if (ctx) {
       messages = [
-        { role: 'system', content: getSystemPrompt(compactStart) + '\n\n' + ctx },
+        { role: 'system', content: getSystemPrompt(compactStart, generalBrief) + '\n\n' + ctx },
         ...messages.filter((m) => m.role !== 'system'),
       ]
     } else {
       if (!messages.some((m) => m.role === 'system')) {
-        messages.unshift({ role: 'system', content: getSystemPrompt(compactStart) })
+        messages.unshift({ role: 'system', content: getSystemPrompt(compactStart, generalBrief) })
       }
     }
     session.projectContextAdded = true
   } else if (!messages.some((m) => m.role === 'system')) {
-    messages.unshift({ role: 'system', content: getSystemPrompt(compactStart) })
+    messages.unshift({ role: 'system', content: getSystemPrompt(compactStart, generalBrief) })
   }
 
   // Reload project guidance on every run, without duplicating stale policy in history.
@@ -3461,7 +3494,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   session.task.language = doGetConfig().appLanguage
   session.task.projectGates = evaluateProjectGates(runtime.projectContract!, session.task, ws)
   publishTask(session)
-  const resumeLike = isResearchResumeMessage(userMessage)
+  const intent = researchResumeIntent(userMessage)
+  const resumeLike = intent !== 'none'
   // A continuation after screening or reading must not rewind the workflow.
   const savedPhase = runtime.activeResearchOutputDir && readResearchRunSpec(ws, runtime.activeResearchOutputDir)?.state
   const approvalLike = isPlanApprovalMessage(userMessage) && (!savedPhase || savedPhase === 'INIT' || savedPhase === 'PLANNED')
@@ -3577,6 +3611,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   let emptyRetries = 0
   let languageRetries = 0
   let taskCompletionRetries = 0
+  let retriedJsonOrder = false
   let lastTaskCompletionGaps = ""
 
   // Track files created this turn to detect pointless re-reads after compression
@@ -3592,14 +3627,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   // unfetchable URLs and re-screens / re-searches / finishes honestly.
   let consecutiveReadFailures = 0
   let stallDirectiveInjected = false
-  // Evidence-loop escalation: when the model keeps re-issuing the SAME evidence /
-  // extraction call (loop-break directive ignored), the duplicate guard short-
-  // circuits each turn but the model keeps burning context. After a few ignored
-  // breaks in a managed research run we force-advance to quality gates (which
-  // auto-generates report.md once gates pass) so the run terminates instead of
-  // padding evidence forever / overflowing context.
-  let evidenceLoopBreaks = 0
-  let forcedGateRunDone = false
+  let pendingEvidenceCheck = false
+  let duplicateCheckUsed = false
 
   // Premature-completion guard: in a managed research run the model sometimes ends a turn
   // with prose (e.g. "довожу покрытие по подзадачам…") — or anything without a committed
@@ -3680,38 +3709,11 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   }
 
   const EVIDENCE_LOOP_TOOLS = new Set(['record_evidence', 'extract_evidence_from_corpus_item'])
-  /**
-   * Called whenever a duplicate loop-break fires. For repeated evidence/extraction
-   * loops in a research run, force run_quality_gates once and inject a hard "stop
-   * gathering, finish honestly" directive. Returns true if it injected the forced
-   * directive (so callers can avoid double-injecting the normal skip message).
-   */
-  const escalateEvidenceLoop = (toolName: string): boolean => {
-    if (!EVIDENCE_LOOP_TOOLS.has(toolName)) return false
-    evidenceLoopBreaks++
-    if (evidenceLoopBreaks < 3 || forcedGateRunDone || !runtime.activeResearchOutputDir) return false
-    forcedGateRunDone = true
-    try {
-      const gateArgs = { output_dir: runtime.activeResearchOutputDir, session_id: session.id }
-      doEmit({ type: 'status', content: '⛔ Модель зациклилась на извлечении доказательств — принудительно запускаю quality gates и перехожу к отчёту.' })
-      doEmit({ type: 'tool_call', name: 'run_quality_gates', args: gateArgs })
-      // Route through followUpQualityGates so report.md is auto-generated when
-      // gates pass (same path as a normal run_quality_gates call), rather than
-      // relying on the model to obey the directive below.
-      let gateResult = executeTool('run_quality_gates', gateArgs, runtime.workspace)
-      gateResult = followUpQualityGates('run_quality_gates', gateArgs, gateResult, session, runtime.workspace)
-      doEmit({ type: 'tool_result', name: 'run_quality_gates', result: gateResult.length > 4000 ? gateResult.slice(0, 4000) + '\n… [truncated]' : gateResult })
-      messages.push({
-        role: 'user',
-        content: [
-          '[Runtime hard stop] You repeatedly re-issued the SAME evidence/extraction call; the runtime ran quality gates for you (result above).',
-          'STOP extracting evidence now. Re-extracting the same claim from the same source never adds rows.',
-          'A plan item with fewer rows than ideal is ACCEPTABLE when the sources genuinely lack more data — do not pad it with duplicates and do not fabricate.',
-          'If gates passed, report.md was already generated for you — just give the user a short final summary. If gates list blockers, fix only what a NEW, distinct source/claim can fix; otherwise document the data-availability limitation honestly and finish. Do not loop.',
-        ].join('\n'),
-      })
-    } catch {}
-    return true
+  // Schedule through the ordinary tool path after the entire batch has settled.
+  function escalateEvidenceLoop(toolName: string) {
+    if (!EVIDENCE_LOOP_TOOLS.has(toolName) || duplicateCheckUsed || !runtime.activeResearchOutputDir) return
+    duplicateCheckUsed = true
+    pendingEvidenceCheck = true
   }
 
   // Search-loop escalation: search tools are NOT in the consecutive loop guard because a
@@ -3991,13 +3993,19 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     runtime.researchFocusSearches = 0
     for (let i=messages.length-1;i>=0;i--) if(messages[i].role==='user' && messages[i].content?.startsWith(researchFocusMarker)) messages.splice(i,1)
   }
+  const onEvidenceSaved: EvidenceSaved = ({ previous, status }) => {
+    if (!runtime.activeResearchOutputDir) return
+    runtime.researchInspectionReads = 0
+    clearResearchFocus()
+    if (previous === 'needs_review' && status === 'supported' &&
+        readQualityGateSnapshot(ws, runtime.activeResearchOutputDir)?.failed.some(f => f.gate === 'claim_support')) {
+      pendingEvidenceCheck = true
+    }
+  }
   function recordResearchInspection(tool: string, result: string): void {
     if (!runtime.activeResearchOutputDir) return
+    if (tool === 'run_quality_gates') pendingEvidenceCheck = false
     if (tool === 'find_files' && runtime.researchInspectionReads >= 8) runtime.researchFocusSearches++
-    if (['record_evidence','extract_evidence_from_corpus_item'].includes(tool) && /^(Recorded|Updated) evidence /.test(result)) {
-      runtime.researchInspectionReads = 0
-      clearResearchFocus()
-    }
     if (tool === 'read_file' && integrityStagnation.noteInspection(runtime.workspace,runtime.activeResearchOutputDir,result)) runtime.researchInspectionReads++
   }
   const previousCommandObservations = new Set(session.task?.observations.map(o => o.id) ?? [])
@@ -4016,6 +4024,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   const autoDeep = managedBrief?.deep && !managedBrief.planReview && userMessage.startsWith('# Start managed research run')
   const brief = doGetConfig().diskBackedInference || autoDeep ? managedBrief : undefined
   const snapshots = new TaskSnapshots()
+  let allowFinalPrefix = true
   const replayTask = () => session.task?.protocol === 'general' && !hasCompactContext() && !runtime.finalAnswerOnly
   let allowSharedSchemas = true
   const unavailableHelpers = () => runtime.repairCatalog?.unavailable
@@ -4029,10 +4038,6 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       return withLiveSearchGuidance(appendResearchTail(researchCompletionHistory(history,completionHistoryBoundary)), managedResearch)
     }
     completionHistoryBoundary = undefined
-    if (replayTask()) {
-      const view = snapshots.project(history)
-      return withLiveSearchGuidance(retainRequestObservations(view, appendResearchTail(view), 26000), false)
-    }
     if (managedResearch) {
       const view = diskDir && brief ? diskResearchView(history,ws,diskDir,brief)
         : retainRequestObservations(history, appendResearchTail(history), Math.min(10000, Math.max(1000, Math.floor(getMessageBudget()*runtime.calibratedRatio*.12))))
@@ -4042,6 +4047,24 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         view[view.length-1] = {...tail, content:tail.content+'\nUnavailable this turn: '+unavailable.join(', ')+'.'}
       }
       return withLiveSearchGuidance(view,true)
+    }
+    // A verified batch may end with update_task. Compact only its last
+    // verification, leaving errors, earlier batches and saved history intact.
+    if (runtime.finalAnswerOnly && doGetConfig().diskBackedInference && session.task?.protocol === 'general'
+        && session.task.checks.length && session.task.checks.every(c => c.passed)) {
+      let batch = history.length - 1
+      while (batch >= 0 && history[batch].role === 'tool') batch--
+      const calls = history[batch]?.tool_calls
+      const verification = calls?.filter(c => c.function.name === 'verify_task').at(-1)
+      if (verification && calls?.filter(c => c.id === verification.id).length === 1) {
+        history = history.map((m, index) => index > batch && m.tool_call_id === verification.id &&
+          m.content?.startsWith('[Task state —') && m.content.includes('"passed":true') && !m.content.includes('"passed":false')
+          ? { ...m, content: 'Checks passed. See the current task state.' } : m)
+      }
+    }
+    if (replayTask() || runtime.retainFinalPrefix) {
+      const view = snapshots.project(history)
+      return withLiveSearchGuidance(retainRequestObservations(view, appendResearchTail(view), 26000), false)
     }
     return withLiveSearchGuidance(appendResearchTail(history), false)
   }
@@ -4054,19 +4077,25 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     }
 
     runtime.journal!.assertHealthy()
-    if (consumeInbox(session, messages, 'steer')) { snapshots.clear(); duplicateSearchHits = 0; runtime.researchInspectionReads = 0; clearResearchFocus() }
+    const steered = consumeInbox(session, messages, 'steer')
+    if (steered) { pendingEvidenceCheck = false; snapshots.clear(); duplicateSearchHits = 0; runtime.researchInspectionReads = 0; clearResearchFocus() }
     // Insert only between complete tool batches, preserving tool-call/result pairs.
     if (runtime.activeResearchOutputDir && runtime.researchInspectionReads >= 8 && !messages.some(m=>m.role==='user'&&m.content?.startsWith(researchFocusMarker))) {
       messages.push({role:'user',content:researchFocusMarker+' Eight full-text excerpts have been inspected without saving evidence. Use extract_evidence_from_corpus_item now for one NEW finding with corpus_id, plan_item_id, claim and a contiguous exact quote. Omit claim_id for new findings. Preserve qualifiers and numbers. This is an incremental note, not a final conclusion. Only if needed and available, use find_files type content on a specific file up to twice to locate an exact passage. Then save a supported finding or explain the gap. Continue broad reading after that note. If no claim can be grounded, use update_task status blocked with the specific missing evidence; never invent a claim or quote to satisfy this focus step.'})
       doEmit({type:'status',content:doGetConfig().appLanguage==='ru'?'Фиксирую доказательства из прочитанных фрагментов перед дальнейшим чтением…':'Recording evidence from inspected passages before further reading…'})
     }
     refreshToolLoadout(allowSharedSchemas && !!managedBrief?.deep && session.task?.protocol === 'research' && !session.task.directions?.length)
+    runtime.retainFinalPrefix = false
     runtime.finalAnswerOnly = false
     if (runtime.taskReviewedAfterInput && session.task?.protocol === 'general' && session.task.status === 'running'
       && session.task.criteria.length > 0 && taskGaps(session.task).length === 0) {
       session.task = recheckTask(session.task, runtime.workspace)
       session.task.projectGates = evaluateProjectGates(runtime.projectContract!, session.task, runtime.workspace)
       runtime.finalAnswerOnly = taskGaps(session.task).length === 0
+      // Local llama-server renders tool schemas before the conversation even with
+      // tool_choice=none. Keep the cached prefix without allowing further actions.
+      runtime.retainFinalPrefix = allowFinalPrefix && runtime.finalAnswerOnly && !!doGetConfig().diskBackedInference &&
+        isLoopbackHttp(apiUrl) && !hasCompactContext() && snapshots.hasEntries
     }
     if (runtime.activeResearchOutputDir && session.task?.protocol === 'research') {
       if (brief && !brief.planReview && !session.task.directions?.length && reportOnlyKickoff(userMessage)
@@ -4097,7 +4126,10 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
           : 'Two attempts to synthesize the same evidence failed validation. Draft and sources saved. See synthesis-attempts.json.'
         return finishTaskPause(session, messages)!
       }
-      if (duplicateLoop || integrityStagnation.observe(runtime.workspace, runtime.activeResearchOutputDir, blockers, discovery)) {
+      // Diagnostic wording can vary between identical checks. Artifact changes
+      // are tracked separately by the guard, including the actual evidence rows.
+      const failedGates = (snapshot?.failed ?? []).map(f => f.gate).sort().join('\n')
+      if (duplicateLoop || integrityStagnation.observe(runtime.workspace, runtime.activeResearchOutputDir, failedGates, discovery)) {
         session.task.status = 'blocked'; session.task.completion = 'partial'
         session.task.reasonCode = duplicateLoop ? 'search_loop' : 'research_stalled'
         session.task.reason = doGetConfig().appLanguage === 'ru'
@@ -4138,9 +4170,21 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     // Token accounting includes the transient research tail so the clamp is exact.
     messages = sanitizeMessages(messages)
     let streamResult: StreamResult | undefined
-    if (brief && diskDir && userMessage.startsWith('# Start managed research run') && session.task?.protocol === 'research' && !session.task.directions?.length && !doIsCancelRequested()) {
-      const step = nextDiskStep(ws,diskDir,brief,messages)
-      if (step && getAllTools().some(t=>t.function.name===step.name)) {
+    if (diskDir && session.task?.protocol === 'research' && !steered && !doIsCancelRequested()) {
+      let step: { name: string, args: Record<string, unknown> } | undefined
+      if (pendingEvidenceCheck) {
+        pendingEvidenceCheck = false
+        step = { name: 'run_quality_gates', args: { output_dir: diskDir } }
+      } else if (i === 0 && researchResume && savedPhase === 'GATES_FAILED'
+          && intent === 'plain' && isQualityGateSnapshotFresh(ws, diskDir)) {
+        const failure = readQualityGateSnapshot(ws, diskDir)?.failed.find(f => f.gate === 'claim_support')
+        const args = markdownQuoteRetry(ws, diskDir, rejectedQuotationIds(failure))
+        if (args) step = { name: 'record_evidence', args }
+      }
+      if (!step && brief && !session.task.directions?.length && userMessage.startsWith('# Start managed research run')) {
+        step = nextDiskStep(ws, diskDir, brief, messages)
+      }
+      if (step && !validateActiveTool(step.name, step.args)) {
         const batch = [{id:'runtime_'+crypto.randomUUID(),type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]
         streamResult = {content:'',toolCalls:batch,rawToolCalls:batch,finishReason:'tool_calls'}
       }
@@ -4148,6 +4192,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     // Mechanical research steps are journaled and validated like model calls,
     // but do not send a prompt. Never tokenize or prune history for those steps.
     let sentTaskSnapshot: Message | undefined
+    // A job can finish during inference. The answer then predates its result.
+    const jobsAtRequest = runtime.jobs?.running ?? []
     let prepared = messages
     let effectiveMaxTokens: number | undefined
     if (!streamResult) {
@@ -4157,11 +4203,13 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       prepared = requestView(messages)
       const accurateTokens = await countContextTokensAccurate(prepared)
       let postPruneTokens = accurateTokens
-      const preflightBudget = getMessageBudget()
+      let preflightBudget = getMessageBudget()
       const serverCtx = ctxTokens()
       debugLog('PREFLIGHT', `iter=${i}, msgs=${messages.length}, tokens=${accurateTokens}, budget=${preflightBudget}, ctx=${serverCtx}, ratio=${(accurateTokens/preflightBudget*100).toFixed(0)}%, maxResp=${getMaxResponseTokens()}`)
 
-      if (accurateTokens > preflightBudget * EMERGENCY_AT && replayTask()) {
+      if (accurateTokens > preflightBudget * EMERGENCY_AT && (replayTask() || runtime.retainFinalPrefix)) {
+        runtime.retainFinalPrefix = false
+        preflightBudget = getMessageBudget()
         snapshots.clear()
         prepared = requestView(messages)
         postPruneTokens = await countContextTokensAccurate(prepared)
@@ -4264,6 +4312,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         }
 
         if (isContextError) {
+          runtime.retainFinalPrefix = false
           const observedPrompt = Number(errMsg.match(/n_prompt_tokens[":=\s]*(\d+)/)?.[1])
           if (observedPrompt > 0) {
             const estimated = Math.max(1, estimateContextTokens(sendMessages))
@@ -4310,6 +4359,15 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       }
     }
 
+    // A backend can ignore tool_choice. Drop the entire unsolicited batch
+    // before journaling or dispatch and retry without schemas at most once.
+    if (runtime.retainFinalPrefix && (streamResult.rawToolCalls?.length || streamResult.toolCalls?.length)) {
+      allowFinalPrefix = false
+      runtime.retainFinalPrefix = false
+      debugLog('STREAM', 'Unexpected final tool call. Retrying without cached tool definitions.')
+      continue
+    }
+    runtime.retainFinalPrefix = false
     let content = streamResult.content
     const toolCalls = streamResult.toolCalls
     const rawToolCalls = streamResult.rawToolCalls
@@ -4444,7 +4502,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
 
           doEmit( { type: 'tool_call', name: tc.name, args: toolArgs })
 
-          let result = await executeAgentTool(tc.name, toolArgs, apiUrl)
+          let result = await executeAgentTool(tc.name, toolArgs, apiUrl, onEvidenceSaved)
           recordResearchInspection(tc.name,result)
           result = followUpQualityGates(tc.name, toolArgs, result, session, runtime.workspace)
           if (tc.name === 'build_corpus' && !result.startsWith('Error')) markCorpusBuilt()
@@ -4643,6 +4701,16 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     }
 
     if (!toolCalls || toolCalls.length === 0) {
+      if (session.task?.protocol === 'general' && wantsJsonAnswer(session.task.directions.at(-1) || session.task.objective)) {
+        visible = normalizeJsonAnswer(visible || stripThinking(content))
+        const order = jsonOrderIssue(session.task.directions.at(-1) || session.task.objective, visible)
+        if (order && !retriedJsonOrder && i + 1 < getMaxIterations() && !runtime.journal!.hasPendingInputs()) {
+          retriedJsonOrder = true
+          messages.push({ role: 'assistant', content: visible }, { role: 'assistant', content:
+            '[Output check] '+order+' Preserve every record and its values. Return just the corrected JSON now, without tool calls.' })
+          continue
+        }
+      }
       visible = alignRequiredAnswerCase(visible || stripThinking(content), session.task?.checks.filter(c=>c.check.kind==='response_contains').map(c=>c.check.text??'')??[])
       visible = localizeTaskStatusWords(visible, doGetConfig().appLanguage,
         [...(session.task?.checks.map(c => c.check.text ?? '') ?? []), ...(runtime.projectContract?.gates.map(g => g.expected ?? '') ?? [])])
@@ -4685,8 +4753,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       }
     }
 
-    if ((!toolCalls || toolCalls.length === 0) && runtime.jobs?.running.length) {
-      const pending = runtime.jobs.running
+    if ((!toolCalls || toolCalls.length === 0) && runtime.jobs && jobsAtRequest.length) {
+      const pending = jobsAtRequest
       doEmit({ type: 'status', content: doGetConfig().appLanguage === 'ru' ? 'Ожидаю завершения запущенных заданий перед итоговым ответом…' : 'Waiting for managed jobs before the final answer…' })
       await runtime.jobs.wait(pending[0], 60000)
       if (doIsCancelRequested()) return 'Canceled'
@@ -4961,7 +5029,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       const customTools = doGetConfig().customTools
       const isCustom = customTools.some((ct) => ct.name === toolName)
 
-      result = await executeAgentTool(toolName, toolArgs, apiUrl)
+      result = await executeAgentTool(toolName, toolArgs, apiUrl, onEvidenceSaved)
 
       recordResearchInspection(toolName,result)
       result = followUpQualityGates(toolName, toolArgs, result, session, runtime.workspace)

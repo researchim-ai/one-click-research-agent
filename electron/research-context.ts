@@ -202,7 +202,9 @@ function recommendNextSteps(
   if (onlyReportStructureFailed) {
     steps.push('Regenerate report.md with generate_evidence_report; data gates are ready but final_report_structure failed.')
   } else if (blockers) {
-    if (/quot(?:e|ation)|citation|цит/i.test(blockers)) {
+    if (gateSnap?.failed.some(f => f.gate === 'claim_support')) {
+      steps.push('Check each disputed claim against its source and correct the same claim_id before rerunning gates.')
+    } else if (gateSnap?.failed.some(f => f.gate === 'report_citation_coverage')) {
       steps.push('Repair missing evidence quotes/citation coverage with repair_evidence_quotes, then verify_claims and run_quality_gates again.')
     } else {
       steps.push('Fix quality gate blockers, then run_quality_gates again.')
@@ -227,7 +229,9 @@ function recommendNextSteps(
 export function primaryNextAction(a: {
   state: string
   reportExists: boolean
-  blockers: string | null
+  failedGates: readonly string[]
+  reviewCandidates?: readonly { readStatus?: string }[]
+  staleReport?: boolean
   selectedRead: number
   unreadSelected: number
   failedSelected: number
@@ -241,25 +245,29 @@ export function primaryNextAction(a: {
   const failedNote = a.failedSelected > 0
     ? ` The ${a.failedSelected} source(s) that failed to fetch are UNAVAILABLE — do not retry them.`
     : ''
-  if (a.reportExists && !a.blockers) {
+  if (a.staleReport) return 'Run run_quality_gates to verify the draft against the current artifacts.'
+  const failed = new Set(a.failedGates)
+  if (a.reportExists && !failed.size) {
     return 'The run is complete — report.md exists and gates are satisfied. Give the user a short final summary and stop; do not call more tools.'
   }
-  if (a.blockers) {
-    if (a.researchKind === 'general' && /Only \d+ selected corpus item|selected_corpus_minimum/i.test(a.blockers)) return 'The selected web corpus is below the requested minimum. Repeating unchanged quality gates cannot fix it. Inspect the already known official page with read_corpus_item/read_file, then follow relevant hyperlinks actually observed there using fetch_url. Resolve relative links against that page URL; never invent document URLs. Then build_corpus and screen_corpus to add the new documents, read them and extract evidence. Use only permitted discovery tools and source domains; academic-only restrictions do not allow arbitrary web fetching. If no eligible pages exist, disclose the shortfall instead of inventing sources.'
-    if (/stored full-text artifact is truncated/i.test(a.blockers)) return 'Upgrade the truncated full-text artifacts listed below: call read_corpus_item with each exact id and refresh:true once. It saves the complete source using current extraction. Then inspect the refreshed local files, repair affected claims with claim_id and rerun run_quality_gates. Do not treat previews as full text.'
-    if (/Review candidate already in corpus:/i.test(a.blockers)) {
-      const candidates = a.blockers.split('\n').filter(line => /Review candidate already in corpus:/.test(line))
-      return candidates.every(line => /read=read\b/.test(line))
+  if (failed.size) {
+    if (a.researchKind === 'general' && failed.has('selected_corpus_minimum')) return 'The selected web corpus is below the requested minimum. Repeating unchanged quality gates cannot fix it. Inspect the already known official page with read_corpus_item/read_file, then follow relevant hyperlinks actually observed there using fetch_url. Resolve relative links against that page URL; never invent document URLs. Then build_corpus and screen_corpus to add the new documents, read them and extract evidence. Use only permitted discovery tools and source domains; academic-only restrictions do not allow arbitrary web fetching. If no eligible pages exist, disclose the shortfall instead of inventing sources.'
+    if (failed.has('full_text_artifact_integrity')) return 'Restore the missing or truncated full-text artifacts listed below: call read_corpus_item with each exact id and refresh:true once. It saves the complete source using current extraction. Then inspect the refreshed local files, repair affected claims with claim_id and rerun run_quality_gates. Do not treat previews as full text.'
+    if (failed.has('review_source_coverage') && a.reviewCandidates?.length) {
+      return a.reviewCandidates.every(entry => entry.readStatus === 'read')
         ? 'Call screen_corpus once with the saved question and date range to reassess the already-read borderline review from its new full-text excerpt. If the same content was already reassessed and remains unsuitable, use a genuinely different permitted index/query or disclose the blocker. Never lower quality thresholds to fill a quota.'
         : 'Inspect the existing review candidate IDs listed below with read_corpus_item before any more searches. Then re-screen once with the saved question/date range using the observed full text. Do not auto-promote sources or lower thresholds to fill a quota. Repeating exhausted searches or unchanged gates is not progress.'
     }
-    if (/needs_review|Status is|Unverified paraphrase/i.test(a.blockers)) {
+    if (failed.has('claim_support')) {
       return 'Repair the listed claim IDs individually: use read_file on the linked local source (read_corpus_item only if not downloaded), then record_evidence with claim_id set to the failing C-... ID, the same claim or a source-backed revision, corpus_ids and plan_item_id, ONE contiguous verbatim quote and accurate confidence/support. Never stitch passages with ellipses. A needs_review status is not fixed by rerunning gates or automatic quote repair. If the source does not support the claim, revise the SAME row or disclose the blocker; never mark it supported merely to finish.'
     }
-    if (/quot(?:e|ation)|citation|цит/i.test(a.blockers)) {
+    if (!a.unbuiltSearches && failed.has('review_source_coverage')) {
+      return 'Full-text review coverage is incomplete. Check selected unread reviews first. If permitted and within the remaining source budget, try a distinct search for a relevant survey or systematic review, build and screen the results, then read the full text. Respect the saved dates and exclusions. Never count abstracts, unrelated papers or pinned rejections. If exhausted, disclose the exact shortfall.'
+    }
+    if (failed.has('report_citation_coverage')) {
       return 'Repair missing evidence quotes/citations with repair_evidence_quotes, then run_quality_gates once.'
     }
-    if (/evidence row|needs selected\+read|per section|plan item|only \d+\/|Q\d+:/i.test(a.blockers)) {
+    if (failed.has('plan_section_coverage')) {
       return 'Some plan subtopics are short on evidence. The blocker below lists EACH short subtopic with the exact source IDs to use — go through them ALL: for each, call extract_evidence_from_corpus_item on the already-read source(s) named for it (read them first if it says "not read"). Extract the missing claim(s) for every listed subtopic, not just one, then run_quality_gates once. If a subtopic genuinely has no source that supports it, do NOT pad or fake it, and never call update_plan_status to satisfy this gate — just run_quality_gates and a coverage gap may be documented only when the quality policy allows; integrity failures must still be repaired.'
     }
     if (a.unbuiltSearches) return 'Call build_corpus once NOW: new search results have not yet been merged into the existing corpus. It reapplies the saved screening contract; inspect/read the newly selected sources and extract evidence, then run_quality_gates. Do not repeat searches or screen the old unchanged corpus.'
@@ -301,14 +309,18 @@ export function buildResearchWorkingSet(workspace: string, outputDir: string, ma
   const progress = planProgress(plan)
   const reportExists = fs.existsSync(path.join(abs, 'report.md'))
   let blockers = latestQualityGateFailure(workspace, outputDir)
-    || (reportExists && !isResearchReportReady(workspace, outputDir) ? 'Report is a draft: quality checks are missing or stale. Run run_quality_gates.' : null)
+  const failedGates = blockers ? readQualityGateSnapshot(workspace, outputDir)?.failed.map(f => f.gate) ?? [] : []
+  const staleReport = !blockers && reportExists && !isResearchReportReady(workspace, outputDir)
+  blockers ||= (staleReport ? 'Report is a draft: quality checks are missing or stale. Run run_quality_gates.' : null)
   const pending = pendingPlanItems(plan)
 
   const corpus = loadCorpus(workspace, outputDir)
   // Old snapshots predate candidate-aware gate messages. Rehydrate the repair
   // route from actual corpus entries without changing the saved quality decision.
-  if (blockers && /review_source_coverage|selected review\/survey/i.test(blockers) && !blockers.includes('Review candidate already in corpus:')) {
-    const candidates = corpus.filter(e => isReviewLike(e) && e.screeningStatus === 'needs_review' && e.pinnedStatus !== 'rejected' && e.semanticOnTopic === true)
+  const candidates = failedGates.includes('review_source_coverage')
+    ? corpus.filter(e => isReviewLike(e) && e.screeningStatus === 'needs_review' && e.pinnedStatus !== 'rejected' && e.semanticOnTopic === true).slice(0, 3)
+    : []
+  if (blockers && !blockers.includes('Review candidate already in corpus:')) {
     if (candidates.length) blockers += '\n' + candidates.slice(0,3).map(e => `Review candidate already in corpus: ${e.id}: ${e.title}; read=${e.readStatus ?? 'unread'}. Reassess, never auto-promote to meet a quota.`).join('\n')
   }
   const failedReads = corpus
@@ -361,7 +373,9 @@ export function buildResearchWorkingSet(workspace: string, outputDir: string, ma
   const nextAction = primaryNextAction({
     state: spec.state,
     reportExists,
-    blockers,
+    failedGates,
+    reviewCandidates: candidates,
+    staleReport,
     selectedRead: stats.selectedRead,
     unreadSelected: unreadSelectedCount,
     failedSelected: failedSelectedCount,

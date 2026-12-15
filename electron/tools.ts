@@ -38,7 +38,7 @@ import {
   semanticQueryKey, lexicalRelevancePreScore, uniqueCorpusWorks, isFullTextRead, isReviewLike, nonArticlePage, CORPUS_TEXT_VERSION,
   type CorpusEntry,
 } from './corpus'
-import { evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, loadActiveEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, corpusReviewExcerpt } from './evidence'
+import { type EvidenceSaved, evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, loadActiveEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, corpusReviewExcerpt } from './evidence'
 import { formatGateReport, formatGateResults, isQualityGateSnapshotFresh, latestQualityGateFailure, readQualityGateSnapshot, runQualityGates, writeQualityGateSnapshot } from './quality-gates'
 import { enforceRequestedThresholds, applyGateEscapeValve, ensureResearchRunSpec, researchSearchArguments } from './research-workflow'
 import { auditResearchRun, formatAuditResult } from './research-audit'
@@ -1009,12 +1009,12 @@ function screenArgsWithRunContract(args: Record<string, any>, workspace: string)
   return effective
 }
 
-export function executeTool(name: string, args: Record<string, any>, workspace: string): string {
+export function executeTool(name: string, args: Record<string, any>, workspace: string, onSaved?: EvidenceSaved): string {
   const denied = projectToolError(name); if (denied) return denied
-  return durableToolSync(name, args, () => executeToolImpl(name, args, workspace))
+  return durableToolSync(name, args, () => executeToolImpl(name, args, workspace, onSaved))
 }
 
-function executeToolImpl(name: string, args: Record<string, any>, workspace: string): string {
+function executeToolImpl(name: string, args: Record<string, any>, workspace: string, onSaved?: EvidenceSaved): string {
   if (!workspace) return 'Error: workspace not set. Please set a workspace directory first.'
   try {
     if (args.output_dir && ['search_arxiv','search_openalex'].includes(name)) args = researchSearchArguments(name,args,ensureResearchRunSpec(workspace,args.output_dir).requestedScreenParams)
@@ -1101,13 +1101,13 @@ function executeToolImpl(name: string, args: Record<string, any>, workspace: str
       case 'get_citations':
         return openAlexSnowballTool(args.work, args.max_results, 'citations')
       case 'record_evidence':
-        return recordEvidence(workspace, args.claim, args.sources, { claimId: args.claim_id, quote: args.quote, confidence: args.confidence, support: args.support, topic: args.topic, notes: args.notes, sessionId: args.session_id, outputDir: args.output_dir, corpusIds: args.corpus_ids, sourceUrls: args.source_urls, localPath: args.local_path, passageId: args.passage_id, planItemId: args.plan_item_id, evidenceType: args.evidence_type } as any)
+        return recordEvidence(workspace, args.claim, args.sources, { claimId: args.claim_id, quote: args.quote, confidence: args.confidence, support: args.support, topic: args.topic, notes: args.notes, sessionId: args.session_id, outputDir: args.output_dir, corpusIds: args.corpus_ids, sourceUrls: args.source_urls, localPath: args.local_path, passageId: args.passage_id, planItemId: args.plan_item_id, evidenceType: args.evidence_type } as any, onSaved)
       case 'list_evidence':
         return listEvidence(workspace, args.status, args.max_items, args.output_dir)
       case 'evidence_matrix':
         return evidenceMatrix(workspace, args.output_dir)
       case 'extract_evidence_from_corpus_item':
-        return extractEvidenceFromCorpusItemTool(workspace, args)
+        return extractEvidenceFromCorpusItemTool(workspace, args, onSaved)
       case 'extract_evidence_batch':
         return extractEvidenceBatchTool(workspace, args.output_dir, args.max_items)
       case 'evidence_coverage_by_plan':
@@ -1763,7 +1763,7 @@ async function readFullTextBatchTool(workspace: string, limit: number | undefine
   return lines.join('\n')
 }
 
-function extractEvidenceFromCorpusItemTool(workspace: string, args: Record<string, any>): string {
+function extractEvidenceFromCorpusItemTool(workspace: string, args: Record<string, any>, onSaved?: EvidenceSaved): string {
   const corpusId = String(args.corpus_id ?? '').trim()
   if (!corpusId) return 'Error: corpus_id is required.'
   const item = loadCorpus(workspace, args.output_dir).find((e) => e.id === corpusId)
@@ -1782,7 +1782,7 @@ function extractEvidenceFromCorpusItemTool(workspace: string, args: Record<strin
     localPath: item.localPath,
     planItemId: args.plan_item_id,
     evidenceType: args.evidence_type,
-  } as any)
+  } as any, onSaved)
 }
 
 function extractEvidenceBatchTool(workspace: string, outputDir?: string, maxItems?: number): string {

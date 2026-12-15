@@ -167,11 +167,18 @@ function supportedStatus(support: EvidenceClaim['support'], sourceIdxs: number[]
   return sourceIdxs.length > 0 || corpusIds.length > 0 || sourceUrls.length > 0 ? 'supported' : 'needs_review'
 }
 
+export type EvidenceSaved = (change: {
+  id: string
+  previous?: EvidenceClaim['status']
+  status: EvidenceClaim['status']
+}) => void
+
 export function recordEvidence(
   workspace: string,
   claim: string,
   sourceRefs: string | number[] | undefined,
   opts?: { claimId?: string; quote?: string; confidence?: string; support?: string; topic?: string; notes?: string; sessionId?: string; outputDir?: string },
+  onSaved?: EvidenceSaved,
 ): string {
   const trimmed = String(claim ?? '').trim()
   if (!trimmed) return 'Error: claim is required.'
@@ -208,6 +215,7 @@ export function recordEvidence(
     && arraysOverlap(prev.corpusIds ?? [], row.corpusIds ?? [])
   )
   if (opts?.claimId && existingIdx < 0) return `Error: evidence claim ${opts.claimId} does not exist in this run. No row was created. For a NEW claim omit claim_id and supply corpus_ids, plan_item_id and an exact quote. For an update use an existing C-... ID from list_evidence.`
+  const previous = rows[existingIdx]?.status
   if (existingIdx >= 0) {
     const prev = rows[existingIdx]
     const replace = Boolean(opts?.claimId)
@@ -241,6 +249,7 @@ export function recordEvidence(
     ? evidenceProvenanceIssues(workspace, saved, loadCorpus(workspace, opts?.outputDir)) : []
   if (quoteIssues.length && saved.status === 'supported') saved.status = 'needs_review'
   saveEvidence(workspace, rows, opts?.outputDir)
+  onSaved?.({ id: saved.id, previous, status: saved.status })
   if (opts?.sessionId && sourceIdxs.length > 0) {
     const tracker = getSourceTracker(opts.sessionId)
     for (const idx of sourceIdxs) tracker.find(idx)
@@ -388,12 +397,18 @@ function unwrapPdfWords(text: string, compounds?: Set<string>): string {
 
 /** Checks provenance, not semantic entailment. A real quotation may still be misinterpreted. */
 export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, corpus: CorpusEntry[]): string[] {
-  const issues: string[] = []
+  return evidenceProvenanceFindings(workspace, row, corpus).map(issue => issue.message)
+}
+
+export type ProvenanceCode = 'missing_link' | 'unknown_source' | 'title_only' | 'quote_not_found' | 'measurement_mismatch' | 'missing_quote'
+
+export function evidenceProvenanceFindings(workspace: string, row: EvidenceClaim, corpus: CorpusEntry[]) {
+  const issues: { code: ProvenanceCode, message: string }[] = []
   const byId = new Map(corpus.map(e => [e.id, e]))
   const ids = row.corpusIds ?? [], linked = ids.map(id => byId.get(id)).filter((e): e is CorpusEntry => Boolean(e))
-  if (!ids.length) issues.push('Missing stable corpus id link.')
+  if (!ids.length) issues.push({ code: 'missing_link', message: 'Missing stable corpus id link.' })
   const missing = ids.filter(id => !byId.has(id))
-  if (missing.length) issues.push(`Unknown corpus IDs: ${missing.join(', ')}.`)
+  if (missing.length) issues.push({ code: 'unknown_source', message: `Unknown corpus IDs: ${missing.join(', ')}.` })
   // PDF/HTML extraction and model output routinely differ only in typographic
   // apostrophes/quotes. Treat those glyph variants as equivalent, preserving every
   // word, number and interior ellipsis so fabricated/stitched passages still fail.
@@ -406,16 +421,17 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
     const text=s.replace(/(`+)([\s\S]*?)\1/g,(_match,_delimiter,body)=>`\u0000${code.push(body)-1}\u0000`)
       .replace(/\[([^\]\n]+)\]\([^\s)]+(?:\s+"[^"\n]*")?\)/g, '$1')
       .replace(/(^|[\s([{])([*_]{1,2})(?=\S)([^\n]*?\S)\2(?=$|[\s)\]},.;:!?])/g, '$1$3')
-      // HTML-to-Markdown exporters escape underscores in prose (llama\_2).
+      // HTML-to-Markdown exporters escape identifiers (llama\_2) and notation (d\*).
       // Never rewrite literal code, PDFs, or an arbitrary quote from the model.
       .replace(/([\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu,(match,left)=>markdown ? left+'_' : match)
+      .replace(/([\p{L}\p{N}])\\\*/gu,(match,left)=>markdown ? left+'*' : match)
       .replace(/\u0000(\d+)\u0000/g,(_match,index)=>code[Number(index)])
     return normalized(text)
   }
   if (row.quote?.trim()) {
     const quotes=[normalized(row.quote),visible(row.quote)].map(q=>q.replace(/(?:\.\.\.|…)$/, '').trim()).filter(Boolean)
     if (linked.some(e=>e.title && visible(e.title).toLowerCase()===visible(row.quote!).toLowerCase())) {
-      issues.push('The quotation is only the source title. Cite a passage from the body that supports this finding.')
+      issues.push({ code: 'title_only', message: 'The quotation is only the source title. Cite a passage from the body that supports this finding.' })
     }
     const compounds = new Set(row.quote.match(/(?<!\p{L})\p{L}+-\p{Ll}\p{L}*/gu) ?? [])
     const texts = linked.flatMap(e => {
@@ -424,15 +440,35 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
       const mixed = compounds.size && unwrapped !== raw ? unwrapPdfWords(raw, compounds) : ''
       return [raw, unwrapped === raw ? '' : unwrapped, mixed === unwrapped ? '' : mixed, e.snippet ?? '']
     }).filter(Boolean)
-    if (!quotes.length || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text,true).includes(quote)))) issues.push('Quotation not found in the linked local source text or abstract; re-read and copy a real passage.')
+    if (!quotes.length || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text,true).includes(quote)))) issues.push({ code: 'quote_not_found', message: 'Quotation not found in the linked local source text or abstract; re-read and copy a real passage.' })
     else {
       const mismatch = tableMeasurementIssue(row.claim, row.quote, texts)
-      if (mismatch) issues.push(mismatch)
+      if (mismatch) issues.push({ code: 'measurement_mismatch', message: mismatch })
     }
   } else if (!(row.notes?.toLowerCase().includes('abstract') && linked.some(e => (e.snippet?.trim().length ?? 0) > 20))) {
-    issues.push('No verifiable quotation or accessible abstract with an explicit abstract-only caveat.')
+    issues.push({ code: 'missing_quote', message: 'No verifiable quotation or accessible abstract with an explicit abstract-only caveat.' })
   }
   return issues
+}
+
+/** Replay only a previously rejected verbatim Markdown passage. Never infer
+ * support from similarity, or turn a manual review into an automatic approval. */
+export function markdownQuoteRetry(workspace: string, outputDir: string, ids: ReadonlySet<string>) {
+  if (!ids.size) return
+  const corpus = loadCorpus(workspace,outputDir)
+  for (const row of loadActiveEvidence(workspace,outputDir)) {
+    if (!ids.has(row.id) || row.status!=='needs_review' || row.support!=='supports' ||
+        !['high','medium'].includes(row.confidence) || !row.quote || row.corpusIds?.length !== 1) continue
+    const quote = row.quote
+    const raw = quote.replace(/([\p{L}\p{N}])\*/gu, '$1\\*')
+    const entry = corpus.find(e => e.id === row.corpusIds![0])
+    if (raw === quote || !entry || !isFullTextRead(entry) || entry.screeningStatus !== 'selected') continue
+    const source = readLocalText(workspace, entry.localPath)
+    if (!source.startsWith('Title: ') || !/^Format: markdown\r?$/m.test(source.slice(0,1000)) || !source.includes(raw)) continue
+    if (evidenceProvenanceIssues(workspace, row, [{ ...entry, snippet: '' }]).length) continue
+    return {output_dir:outputDir,claim_id:row.id,claim:row.claim,quote,corpus_ids:row.corpusIds[0],
+      evidence_type:row.evidenceType,plan_item_id:row.planItemId,confidence:row.confidence,support:row.support}
+  }
 }
 
 /** Bounded, workspace-validated context for revisiting a borderline metadata score. */

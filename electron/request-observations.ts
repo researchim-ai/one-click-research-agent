@@ -33,6 +33,8 @@ export class TaskSnapshots {
   private before = new WeakMap<object, ContextMessage>()
   private size = 0
 
+  get hasEntries() { return this.size > 0 }
+
   clear() {
     this.before = new WeakMap()
     this.size = 0

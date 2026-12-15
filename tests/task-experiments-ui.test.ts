@@ -31,6 +31,12 @@ it('shows actual quotes and failures in Russian, separates an agent judgment fro
     expect(host.textContent).not.toContain('Hypothesis supported')
     expect(host.querySelector('blockquote')?.textContent).toBe('Fixture unavailable')
     expect(host.querySelector('details summary')?.textContent).toBe('Наблюдаемые результаты · 1')
+    const measured = { ...task.experiments![1], successCriterion: 'candidate > baseline',
+      measurement: { observationId: task.observations.at(-1)!.id, leftValue: 4, operator: '>', rightValue: 2, passed: true } }
+    await act(async () => root.render(createElement(TaskExperiments, { experiments: [measured], language: 'ru' })))
+    expect(host.textContent).toContain('Условие выполнено · 4 > 2')
+    await act(async () => root.render(createElement(TaskExperiments, { experiments: [measured], language: 'en' })))
+    expect(host.textContent).toContain('Criterion met · 4 > 2')
     await act(async () => root.render(createElement(TaskExperiments, { experiments: [], language: 'ru' })))
     expect(host.textContent).toBe('')
   } finally { await act(async () => root.unmount()); host.remove() }

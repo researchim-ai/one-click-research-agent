@@ -131,12 +131,17 @@ it('preserves the trial budget across recovery and requires a changed, linked me
   t=recordExperiment(recordExperiment(t,plan),{action:'start',id:plan.id})
   t.reportTrial!.budget!.used++
   t=addTaskObservation(t,'execute_command','baseline=1 candidate=1',true)
+  const view = () => JSON.parse(taskContext(t).split('\n')[1])
+  expect(view().recentObservations.map((o:{id:string})=>o.id)).toEqual([t.observations.at(-1)!.id])
+  expect(view().next).toContain('this trial only')
+  expect(t.observations[0].tool).toBe('read_file')
   const finish=()=>recordExperiment(t,{action:'conclude',id:t.experiments!.at(-1)!.id,outcome:'refuted',decision:'revise',conclusion:'No additional matches',evidence:[{observation_id:t.observations.at(-1)!.id,quote:'baseline=1 candidate=1'}]})
   t=finish()
   const original=structuredClone(t.reportTrial)
   t=beginTask(JSON.parse(JSON.stringify(t)),'continue','general',true)
   expect(t.reportTrial).toEqual(original)
   expect(trialPhase(t)).toBe('retry')
+  expect(view().next).toContain('Omit success_criterion')
   expect(taskGaps(t).join(' ')).toContain('parent_id=casefold')
   expect(trialLaunchError(t)).toContain('No active plan')
   const next={...plan,id:'retry',parent_id:plan.id}
@@ -148,10 +153,91 @@ it('preserves the trial budget across recovery and requires a changed, linked me
   t=addTaskObservation(t,'execute_command','baseline=1 candidate=1',true)
   t=finish()
   expect(trialPhase(t)).toBe('attempt_limit')
+  expect(view().trialBudget.instruction).toContain('do not require user input')
   expect(()=>recordExperiment(t,{...plan,id:'third'})).toThrow('attempt_limit')
   t=verifyTask(t,[{criterion_id:'search',kind:'experiment_concluded',experiment_id:plan.id}],'unused')
   expect(taskGaps(t).join(' ')).toContain('verify_task')
   t=verifyTask(t,[{criterion_id:'search',kind:'experiment_concluded',experiment_id:next.id}],'unused')
   expect(taskGaps(t)).toEqual([])
   expect(trialPhase(t,original!.budget!.deadline)).toBe('timeout')
+})
+
+it('checks the actual numeric result and inherits only the stable target on a linked retry', async () => {
+  const { experimentRequest } = await import('../report-experiment')
+  const path = '.research/run/report.md'
+  const request = experimentRequest(path, '', true, { attempts: 2, minutes: 3, launches: 2 })
+  let t = addTaskObservation(updateTask(beginTask(undefined, request, 'general'), { criteria: task().criteria }), 'read_file', 'Report', true, { path })
+  const target = 'candidate > baseline'
+  expect(() => recordExperiment(t, { ...plan, success_criterion: undefined })).toThrow('success_criterion')
+  expect(() => recordExperiment(t, { ...plan, success_criterion: target+' в выводе trim.json' })).toThrow('method')
+  t = recordExperiment(t, { ...plan, method: 'trim.json', success_criterion: target })
+  t = recordExperiment(t, { action: 'start', id: plan.id })
+  const equal = '{"mode":"trim","baseline":1,"candidate":1}'
+  const better = '{"mode":"lower","baseline":1,"candidate":3}'
+  const finish = (quote: string, outcome: 'refuted'|'supported'|'inconclusive' = 'supported') =>
+    recordExperiment(t, { action: 'conclude', id: t.experiments!.at(-1)!.id, outcome, decision: 'revise',
+      conclusion: 'Observed comparison', evidence: [{ observation_id: t.observations.at(-1)!.id, quote }] })
+  t = addTaskObservation(t, 'execute_command', 'Exit code: 0\n'+equal+'\n', true)
+  expect(() => finish(equal)).toThrow('Use refuted')
+  t = finish(equal, 'refuted')
+  expect(t.experiments![0].measurement?.passed).toBe(false)
+  const retry = { ...plan, id: 'lower', parent_id: plan.id, method: 'lower.json', success_criterion: undefined }
+  expect(() => recordExperiment(t, { ...retry, success_criterion: ' ' })).toThrow('success_criterion')
+  t = recordExperiment(t, retry)
+  expect(recordExperiment(t, retry)).toEqual(t)
+  expect(t.experiments![1].successCriterion).toBe(target)
+  t = recordExperiment(t, { action: 'start', id: retry.id })
+  t = addTaskObservation(t, 'execute_command', equal+'\n'+better, true)
+  expect(() => finish(better)).toThrow('ambiguous')
+  expect(finish(better, 'inconclusive').experiments![1].measurement).toBeUndefined()
+  t = addTaskObservation(t, 'execute_command', 'Exit code: 0\r\n'+better+'\r\n', true)
+  expect(() => finish('"candidate":3')).toThrow('complete JSON')
+  expect(() => finish(better, 'refuted')).toThrow('Use supported')
+  t = finish(better)
+  expect(t.experiments![1].measurement).toEqual({ leftValue: 3, operator: '>', rightValue: 1, passed: true, observationId: t.observations.at(-1)!.id })
+})
+
+it('uses finite JSON numbers from job output, preserving freeform interpretation and rejecting clipped rows', async () => {
+  const { trialMeasurement } = await import('../electron/trial-measurement')
+  const measure = (target: string, line: string, output = line) => {
+    const observation = addTaskObservation(task(), 'job_completed', output, true).observations.at(-1)!
+    return trialMeasurement(target, 'supported', [{ observation, quote: line }], [observation])
+  }
+  const line = '{"loss":-0.25,"limit":0}'
+  expect(measure('loss ≤ -0,25', line)?.passed).toBe(true)
+  expect(measure('loss < limit', line)?.passed).toBe(true)
+  expect(measure('limit == 0', line)?.passed).toBe(true)
+  expect(measure('loss >= -1', line)?.passed).toBe(true)
+  expect(measure('No decline in recall', line)).toBeUndefined()
+  expect(() => measure('loss < 1', '{"loss":"0"}')).toThrow('numeric')
+  expect(() => measure('loss > 1', '{"loss":1e999}')).toThrow('numeric')
+  expect(() => measure('loss < 1', line, 'x'.repeat(5000)+line+'\n'.repeat(4000-line.length))).toThrow('numeric')
+  expect(measure('loss < 1', line, 'x'.repeat(9000)+'\n'+line)?.passed).toBe(true)
+})
+
+it('resolves a unique criterion on plan, accepting only a consistent echo at conclusion',()=>{
+  const single=recordExperiment(task(),{...plan,criterion_id:undefined})
+  expect(single.experiments![0].criterionId).toBe('search')
+  const multiple=updateTask(task(),{criteria:[{id:'other',title:'Another target'}]})
+  expect(()=>recordExperiment(multiple,{...plan,criterion_id:undefined})).toThrow('Declare')
+  const t=addTaskObservation(recordExperiment(single,{action:'start',id:plan.id}),'execute_command','exact=3',true)
+  const finish={action:'conclude' as const,id:plan.id,criterion_id:'search',outcome:'supported' as const,decision:'implement' as const,conclusion:'Observed three matches',evidence:[{observation_id:t.observations.at(-1)!.id,quote:'exact=3'}]}
+  expect(recordExperiment(t,finish).experiments![0].status).toBe('concluded')
+  expect(()=>recordExperiment(t,{...finish,criterion_id:'other'})).toThrow('Fields')
+})
+
+it('points to the correct audit target even when another check passed under a different id',async()=>{
+ const {experimentRequest}=await import('../report-experiment')
+ const path='.research/demo/report.md'
+ let t=beginTask(undefined,experimentRequest(path,'',true,{attempts:1,launches:1,minutes:3}),'general')
+ t=updateTask(t,{criteria:[...task().criteria,{id:'audit',title:'Registered trial'}]})
+ t=addTaskObservation(t,'read_file','observations',true,{path})
+ t=recordExperiment(recordExperiment(t,plan),{action:'start',id:plan.id})
+ t=addTaskObservation(t,'execute_command','unchanged',true)
+ t=recordExperiment(t,{action:'conclude',id:plan.id,outcome:'refuted',decision:'revise',conclusion:'No gain',evidence:[{observation_id:t.observations.at(-1)!.id,quote:'unchanged'}]})
+ t=verifyTask(t,[{kind:'experiment_concluded',criterion_id:'audit',experiment_id:plan.id}],'unused')
+ const next=JSON.parse(taskContext(t,1800).split('\n')[1]).next
+ expect(next).toContain('"criterion_id":"search"')
+ expect(next).toContain('"target":"casefold"')
+ expect(next).toContain('negative finding')
 })

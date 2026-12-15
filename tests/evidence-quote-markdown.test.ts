@@ -80,3 +80,21 @@ it('recognizes escaped underscores in exported Markdown prose only',()=>{
   expect(check('Evaluation of llama_2 showed no improvement.')).not.toEqual([])
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 })
+
+it('unescapes a mathematical star only in exported Markdown prose', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quote-star-'))
+  const header = 'Title: Study\nFormat: markdown\n'
+  const source = 'Above d\\* the score did not exceed 12.'
+  const quote = 'Above d* the score did not exceed 12.'
+  const check = (text: string) => evidenceProvenanceIssues(root, {id:'claim', corpusIds:['doc'], quote:text} as any,
+    [{id:'doc',localPath:'source.md'}] as any)
+  try {
+    fs.writeFileSync(path.join(root,'source.md'), header + source)
+    expect(check(quote)).toEqual([])
+    for (const token of ['*', 'not ', '2']) expect(check(quote.replace(token,''))).not.toEqual([])
+    for (const text of [source, header + '`' + source + '`', header + source.replace('\\*','\\\\*')]) {
+      fs.writeFileSync(path.join(root,'source.md'), text)
+      expect(check(quote)).not.toEqual([])
+    }
+  } finally { fs.rmSync(root,{recursive:true,force:true}) }
+})

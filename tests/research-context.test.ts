@@ -9,7 +9,7 @@ describe('primaryNextAction (single authoritative next step)', () => {
   const base = {
     state: 'READING',
     reportExists: false,
-    blockers: null as string | null,
+    failedGates: [] as string[],
     selectedRead: 0,
     unreadSelected: 0,
     failedSelected: 0,
@@ -48,7 +48,7 @@ describe('primaryNextAction (single authoritative next step)', () => {
     const action = primaryNextAction({
       ...base,
       state: 'GATES_FAILED',
-      blockers: 'Q3: needs selected+read sources and 2 evidence row(s).',
+      failedGates: ['plan_section_coverage'],
       selectedRead: 8,
       evidenceSupported: 10,
     })
@@ -283,6 +283,15 @@ it('drops superseded drafts only from completion requests while retaining user s
 })
 
 it('repairs web discovery gaps by following observed source links instead of unchanged gates',()=>{
- const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,blockers:'Only 1 selected corpus item(s); target is at least 3.',selectedRead:1,unreadSelected:0,failedSelected:0,evidenceSupported:3,stalled:false,researchKind:'general',corpusTotal:10,gatheredSources:10})
+ const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,failedGates:['selected_corpus_minimum'],selectedRead:1,unreadSelected:0,failedSelected:0,evidenceSupported:3,stalled:false,researchKind:'general',corpusTotal:10,gatheredSources:10})
  expect(action).toContain('fetch_url');expect(action).toContain('never invent document URLs');expect(action).toContain('Repeating unchanged quality gates cannot fix it')
+})
+
+it('directs a remaining survey gap to full texts within budget after the quote is repaired', async () => {
+  const {primaryNextAction} = await import('../electron/research-context')
+  const state = {state:'GATES_FAILED',reportExists:false,selectedRead:26,unreadSelected:0,failedSelected:0,
+    evidenceSupported:31,stalled:false,researchKind:'academic',corpusTotal:57,gatheredSources:57,
+    failedGates:['review_source_coverage']}
+  expect(primaryNextAction(state)).toContain('remaining source budget')
+  expect(primaryNextAction({...state,failedGates:[...state.failedGates,'claim_support']})).toContain('Repair the listed claim IDs')
 })

@@ -11,6 +11,18 @@ afterEach(() => { dirs.splice(0).forEach(dir => fs.rmSync(dir, { recursive: true
 const planned = () => updateTask(beginTask(undefined, 'Create a valid result', 'general'), {
   steps: [{ id: 'build', title: 'Build result', status: 'pending' }], criteria: [{ id: 'valid', title: 'Result is valid JSON' }],
 })
+it('directs the agent to resolve pending steps before drafting repeated final answers', () => {
+  const ws = workspace()
+  fs.writeFileSync(path.join(ws,'result.json'), '{}')
+  const task = planned()
+  const next = (t: typeof task) => JSON.parse(taskContext(t).split('\n')[1]).next
+  expect(next(task)).not.toContain('Open step:')
+  const checked = verifyTask(task, [{criterion_id:'valid', kind:'json_valid', path:'result.json'}], ws)
+  expect(next(checked)).toContain('Open step: build')
+  expect(taskGaps(checked)).toEqual(['Step build: Build result'])
+  expect(next(updateTask(checked,{steps:[{...checked.steps[0],status:'done'}]}))).toContain('Ready to answer')
+})
+
 it('keeps task identity and criteria on continuation/recovery, starts a new task for a new objective', () => {
   const task = { ...planned(), status: 'canceled' as const }
   expect(beginTask({ ...task, status: 'awaiting_input' }, 'JSON', 'general')).toMatchObject({ id: task.id, criteria: task.criteria, objective: task.objective, directions: ['JSON'] })
@@ -256,4 +268,36 @@ it('does not tell a research task with empty generic criteria that it is ready t
   const task=beginTask(undefined,'Research the requested sources','research')
   expect(taskContext(task,7000)).toContain('current research gates and report readiness decide completion')
   expect(taskContext(task,7000)).not.toContain('Ready to answer the current task')
+})
+
+it('gives actionable recovery help and retires it after a successful alternative',()=>{
+ let t=beginTask(undefined,'Locate a migrated file','general')
+ t=addTaskObservation(t,'read_file','ENOENT',false,{path:'old'})
+ expect(taskContext(t)).toContain('Missing file')
+ t=addTaskObservation(t,'read_file','ENOENT',false,{path:'old'})
+ expect(taskContext(t)).toContain('Do not retry unchanged')
+ t=addTaskObservation(t,'list_directory','new',true)
+ expect(taskContext(t)).not.toContain('Do not retry unchanged')
+})
+
+it('points at the uncovered criterion even with a pending step and a tight prompt',()=>{
+ let t=updateTask(beginTask(undefined,'Inspect data','general'),{steps:[{id:'review',title:'Review results',status:'doing'}],criteria:[{id:'first',title:'Command ran'},{id:'missing',title:'Other deliverable'}]})
+ t=addTaskObservation(t,'execute_command','OK',true)
+ t=verifyTask(t,[{kind:'tool_succeeded',criterion_id:'first',observation_id:t.observations[0].id,text:'OK'}],'unused')
+ const next=JSON.parse(taskContext(t,1800).split('\n')[1]).next
+ expect(next).toContain('criterion_id=missing')
+ expect(next).toContain('Do not repeat')
+})
+
+it('distinguishes an untouched task from a verified answer and requires explicit reads',()=>{
+  const question=beginTask(undefined,'What does read_file do?', 'general')
+  expect(taskGaps(question)).toEqual([])
+  expect(taskContext(question)).not.toContain('Ready to answer')
+  const direct=beginTask(undefined,'Сначала попробуй read_file для current.txt', 'general')
+  expect(taskGaps(direct)).toHaveLength(1)
+  const missing=addTaskObservation(direct,'read_file','ENOENT',false,{path:'current.txt'})
+  expect(taskGaps(missing)).toEqual([])
+  expect(taskContext(missing)).not.toContain('Ready to answer')
+  expect(taskContext(missing)).toContain('Missing file')
+  expect(taskGaps(beginTask(undefined,'Do not use read_file', 'general'))).toEqual([])
 })
