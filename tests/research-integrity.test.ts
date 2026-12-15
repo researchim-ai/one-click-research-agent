@@ -1,13 +1,13 @@
-import { it, expect, beforeEach, afterEach } from 'vitest'
+import { it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { runQualityGates, writeQualityGateSnapshot, isResearchReportReady, isQualityGateSnapshotFresh } from '../electron/quality-gates'
 import { executeTool } from '../electron/tools'
 import { ensureResearchRunSpec, applyGateEscapeValve, inferResearchWorkflowState } from '../electron/research-workflow'
-import { recordEvidence, loadEvidence, verifyClaims, normalizeClaimKey } from '../electron/evidence'
+import { repairEvidenceQuotes, recordEvidence, loadEvidence, verifyClaims, normalizeClaimKey } from '../electron/evidence'
 import { getSourceTracker, SourceTracker } from '../electron/sources'
-import { synthesisEvidence, hasGroundedSynthesisCitations } from '../electron/report-grounding'
+import { comparisonBlock, synthesisEvidence, hasGroundedSynthesisCitations } from '../electron/report-grounding'
 
 let ws: string
 const out='.research/run'
@@ -82,6 +82,7 @@ it('surfaces failed automatic synthesis instead of certifying template-only repo
   const gate=runQualityGates(ws,undefined,{outputDir:out}).results.find(r=>r.gate==='final_report_structure')!
   expect(gate.passed).toBe(false)
   expect(gate.blockers.join(' ')).toContain('Automatic synthesis failed')
+  expect(gate.synthesisFailed).toBe(true)
 })
 it('does not equate an existing report with passing checks',()=>{
   write('report.md','# Draft');expect(inferResearchWorkflowState(ws,out)).toBe('GATES_PENDING')
@@ -340,4 +341,129 @@ it('rejects speedup ranges invented by combining separate measurements and estim
  expect(()=>check('Ускорение в ~2–11 раз '+a+' '+b)).toThrow('Unsupported multiplier')
  expect(()=>check('Ускорение 11.6× '+a)).toThrow('Unsupported multiplier')
  expect(check('В 2,1 раза быстрее '+a).tldr).toHaveLength(1)
+})
+
+it('rejects synthetic intervals even when both endpoints appear in the same paper',async()=>{
+ const {parseGroundedSynthesis}=await import('../electron/report-grounding')
+ const link='[aaaaaaaaaa](https://example.org/a)'
+ const evidence='A: 0.01–0.34 and 0.79–1.5%, B: 4.41–7.34 and 11–22% '+link
+ const check=(line:string)=>parseGroundedSynthesis(JSON.stringify({tldr:[line+' '+link],conclusion:'Results differ '+link}),evidence)
+ expect(()=>check('0.01–7.34')).toThrow('Unsupported numeric range')
+ expect(()=>check('0,79–22%')).toThrow('Unsupported numeric range')
+ expect(check('A: 0,01–0,34. B: 11-22%').tldr).toHaveLength(1)
+})
+
+it('overlaps only distinct hosts, commits in order and reuses cached pages',async()=>{
+  const {executeToolAsync}=await import('../electron/tools')
+  const pages=await import('../electron/url-fetch')
+  const cache=await import('../electron/search-cache')
+  const stored=new Map<string,string>()
+  const get=vi.spyOn(cache,'get').mockImplementation((_,key)=>stored.get(JSON.stringify(key)) ?? null)
+  const set=vi.spyOn(cache,'set').mockImplementation((_,key,value)=>{stored.set(JSON.stringify(key),value)})
+  const entry={...corpus(),readStatus:'queued',status:'candidate',localPath:undefined}
+  const rows=['a','b','c','c'].map((host,i)=>({...entry,id:'doc'+i,url:'https://'+host+'.invalid/'+i}))
+  const seed=()=>write('corpus.jsonl',rows.map(row=>JSON.stringify(row)).join('\n')+'\n')
+  seed()
+  let running=0, peak=0
+  const active=new Set<string>(),duplicates:string[]=[]
+  const fetch=vi.spyOn(pages,'fetchMarkdownAsync').mockImplementation(async url=>{
+    const host=new URL(url).hostname
+    if(active.has(host))duplicates.push(host)
+    active.add(host)
+    peak=Math.max(peak,++running)
+    await new Promise(resolve=>setImmediate(resolve))
+    running--
+    active.delete(host)
+    const content=('Full article '+url+' with a detailed explanation of measured effects. ').repeat(24)
+    return {url,finalUrl:url,title:url,format:'markdown',content,contentType:'text/html',length:content.length}
+  })
+  try {
+    const run=()=>executeToolAsync('read_full_text_batch',{output_dir:out},ws,{})
+    const result=await run()
+    expect(peak).toBe(2)
+    expect(duplicates).toEqual([])
+    expect(result.indexOf('## doc0:')).toBeLessThan(result.indexOf('## doc1:'))
+    for(const row of rows)expect(fs.readFileSync(path.join(ws,out,'fulltext',row.id+'.md'),'utf8')).toContain(row.url)
+    seed()
+    await run()
+    expect(fetch).toHaveBeenCalledTimes(4)
+  } finally { fetch.mockRestore();set.mockRestore();get.mockRestore() }
+})
+
+it('reports full-text progress, stops between documents and resumes only pending reads',async()=>{
+  const {executeToolAsync}=await import('../electron/tools')
+  const row={...corpus(),readStatus:'queued',status:'candidate'}
+  write('next.md',row.snippet)
+  write('corpus.jsonl',[row,{...row,id:'next',title:'Second',localPath:out+'/next.md',url:'https://example.invalid/next'}].map(e=>JSON.stringify(e)).join('\n')+'\n')
+  const reads:string[]=[]
+  const cancel=new AbortController()
+  const run=()=>executeToolAsync('read_full_text_batch',{output_dir:out},ws,{
+    signal:reads.length ? undefined : cancel.signal,
+    onFullText:(index,total,title)=>{
+      reads.push(index+'/'+total+' '+title)
+      if(reads.length===1)setImmediate(()=>cancel.abort())
+    }
+  })
+  expect(await run()).toContain('batch canceled')
+  expect(reads).toEqual(['1/2 Observed trial'])
+  expect(await run()).toContain('Reading 1 selected')
+  expect(reads).toEqual(['1/2 Observed trial','1/1 Second'])
+})
+
+it('flags an omitted managed quote immediately and accepts a verified correction on the same row',()=>{
+  const entry=corpus()
+  const opts={outputDir:out,corpusIds:[entry.id]}
+  const claim='The trial measured a 10% change.'
+  expect(recordEvidence(ws,claim,[],opts)).toContain('needs_review')
+  const [saved]=loadEvidence(ws,out)
+  expect(saved.status).toBe('needs_review')
+  expect(recordEvidence(ws,claim,[],{...opts,claimId:saved.id,quote:entry.snippet})).toContain('supported')
+  expect(loadEvidence(ws,out)).toMatchObject([{id:saved.id,status:'supported',quote:entry.snippet}])
+})
+
+it('rejects a real quotation assigned to the wrong measurement column',()=>{
+  corpus()
+  const quote='| Llama 2 13B | QuIP# | 0.0152 | 66 |'
+  write('source.md','| Model | Method | sec/token ↓ | tok/s ↑ |\n| --- | --- | --- | --- |\n'+quote)
+  for (const claim of ['Перплексия составила 0,0152.', 'Throughput was 0.0152.', 'Latency was 0.0152 seconds per token.']) {
+    recordEvidence(ws,claim,[],{outputDir:out,corpusIds:['known'],quote} as any)
+  }
+  expect(loadEvidence(ws,out).map(e=>e.status)).toEqual(['needs_review','needs_review','supported'])
+  repairEvidenceQuotes(ws,out)
+  expect(loadEvidence(ws,out).map(e=>e.quote)).toEqual([quote,quote,quote])
+})
+
+it('renders only grounded comparisons between distinct supplied sources',()=>{
+  const a='[Q1] [C-a] Observed 15 ms [1234567890](https://example.invalid/a)'
+  const b='[Q2] [C-b] Estimated 8 ms [abcdef1234](https://example.invalid/b)'
+  const pair={left:'C-a',right:'C-b',relation:'different_settings',reason:'Измерение сравнивается с оценкой.'}
+  const evidence=a+'\n'+b
+  expect(comparisonBlock([pair,{...pair,left:'C-b',right:'C-a'}],evidence,true)).toEqual([
+    '## Сопоставление результатов','','**Разные условия**. '+pair.reason,'',
+    '- Observed 15 ms [1234567890](https://example.invalid/a)','- Estimated 8 ms [abcdef1234](https://example.invalid/b)',''
+  ])
+  expect(comparisonBlock([pair],evidence,true,()=>false)).toEqual([])
+  expect(comparisonBlock([pair],a,true)).toEqual([])
+  expect(comparisonBlock([pair],evidence.replace('/b)','/a)'),true)).toEqual([])
+  expect(comparisonBlock([pair],evidence.replace('abcdef1234','1234567890'),true)).toEqual([])
+  const quant=evidence.replace('15 ms','2-битное сжатие').replace('8 ms','4-битный метод, потеря 3%')
+  const explanation='Различия между 2 и 4 битами зависят от модели, потеря составила 3%.'
+  expect(comparisonBlock([{...pair,reason:explanation}],quant,true).join(' ')).toContain(explanation)
+  for (const reason of [explanation.replace('3%','4%'),explanation.replace('2 и 4','2–4'),explanation.replace('2 и 4','2 и 8')]) {
+    expect(comparisonBlock([{...pair,reason}],quant,true)).toEqual([])
+  }
+  for (const reason of ['Improvement of 14.5%','See https://invalid.example','Another [source]']) {
+    expect(comparisonBlock([{...pair,reason}],evidence,false)).toEqual([])
+  }
+  expect(comparisonBlock([{...pair,relation:'divergent',reason:'Observed opposite effects.'}],evidence,false).join(' ')).toContain('Possible disagreement')
+})
+
+it('checks the model and rate for a table observation without guessing across tied columns',async()=>{
+  const {tableMeasurementIssue}=await import('../electron/research-tables')
+  const row='| Llama 2 13B | 0.0152 | 66 |'
+  const table='| Model | sec/token ↓ | tok/s ↑ |\n| --- | --- | --- |\n'+row
+  expect(tableMeasurementIssue('Llama 2 7B reached 66 tok/s',row,[table])).toContain('13B')
+  expect(tableMeasurementIssue('Llama 2 13B reached 0.0152 tokens/s',row,[table])).toContain('latency')
+  expect(tableMeasurementIssue('Llama 2 13B reached 66 токенов/с',row,[table])).toBeUndefined()
+  expect(tableMeasurementIssue('PPL 66',row.replace('0.0152','66'),[table.replace('0.0152','66')])).toBeUndefined()
 })

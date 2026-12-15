@@ -1,6 +1,15 @@
-import type { ModelVariantInfo } from './electron/types'
+import type { GpuInfo, ModelVariantInfo } from './electron/types'
 
 export const AUTOMATIC_CONTEXT_TARGET = 131072
+
+/** Resolve the first device consistently in setup, settings and the launcher.
+ * An explicit index wins even if a different device has more free memory. */
+export function initialGpuIndex(gpus: readonly GpuInfo[], requested?: number | null): number {
+  if (gpus.some(g => g.index === requested)) return requested!
+  const available = (g: GpuInfo) => Math.min(g.vramFreeMb, g.vramTotalMb)
+  return [...gpus].sort((a,b) => Number(!!a.sharedMemory)-Number(!!b.sharedMemory)
+    || available(b)-available(a) || a.index-b.index)[0]?.index ?? 0
+}
 
 export type SelectionMode = 'auto' | 'manual'
 export interface ModelSelectionPreferences {

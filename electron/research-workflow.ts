@@ -233,7 +233,9 @@ const ALLOWED_ACTIONS: Record<ResearchWorkflowState, string[]> = {
   // that create evidence were not listed here — a deadlock that made the model deliberate
   // in circles after finishing its reads).
   READING: ['fetch_url', 'read_full_text_batch', 'read_corpus_item', 'full_text_status', 'assign_corpus_to_plan', 'extract_evidence_batch', 'extract_evidence_from_corpus_item', 'record_evidence', 'run_quality_gates'],
-  EVIDENCE: ['record_evidence', 'extract_evidence_from_corpus_item', 'repair_evidence_quotes', 'verify_claims', 'audit_research_run', 'run_quality_gates'],
+  // A new survey can be screened after evidence was recorded. Building the
+  // corpus invalidates the old gate snapshot and returns us to EVIDENCE.
+  EVIDENCE: ['read_corpus_item', 'record_evidence', 'extract_evidence_from_corpus_item', 'repair_evidence_quotes', 'verify_claims', 'audit_research_run', 'run_quality_gates'],
   GATES_PENDING: ['run_quality_gates', 'audit_research_run'],
   GATES_FAILED: ['fetch_url', 'search_openalex', 'search_arxiv', 'repair_evidence_quotes', 'read_full_text_batch', 'read_corpus_item', 'screen_corpus', 'build_corpus', 'assign_corpus_to_plan', 'record_evidence', 'verify_claims', 'update_plan_status', 'run_quality_gates'],
   GATES_PASSED: ['generate_evidence_report'],

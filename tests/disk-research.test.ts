@@ -180,3 +180,96 @@ it('limits completion to a final response only for a report-only kickoff',()=>{
  expect(reportOnlyKickoff(message+'\nExtra directions: Сделай ещё PDF')).toBe(false)
  expect(reportOnlyKickoff('export_report')).toBe(false)
 })
+
+it('builds the review repair corpus after an allowed fallback succeeds, never on a failed search',()=>{
+ const ws=workspace()
+ ensureResearchRunSpec(ws,dir,{state:'GATES_FAILED',screenParams:{question:'Evaluation',minSelected:4},
+   lastGateFailures:[{gate:'review_source_coverage',blockers:['missing survey'],repairTools:['build_corpus']}],
+   searchCallsTotal:2,searchCallsAtLastBuild:1})
+ expect(nextDiskStep(ws,dir,deep,batch('search_arxiv','Error: HTTP 429'))).toBeUndefined()
+ const found=batch('search_openalex','Found 5 OpenAlex paper(s)')
+ expect(nextDiskStep(ws,dir,deep,found)?.name).toBe('build_corpus')
+ const correction=batch('record_evidence','Updated evidence C-1: supported')
+ const mixed=[{role:'assistant',tool_calls:[...correction[0].tool_calls!,...found[0].tool_calls!]},correction[1],found[1]]
+ expect(nextDiskStep(ws,dir,deep,mixed)?.name).toBe('build_corpus')
+ expect(nextDiskStep(ws,dir,deep,correction)).toBeUndefined()
+ expect(nextDiskStep(ws,dir,deep,[mixed[0],mixed[1],{...found[1],content:'Error: HTTP 429'}])).toBeUndefined()
+ expect(nextDiskStep(ws,dir,deep,[mixed[0],{...correction[1],content:'Unknown claim'},mixed[2]])).toBeUndefined()
+ ensureResearchRunSpec(ws,dir,{searchCallsAtLastBuild:2})
+ expect(nextDiskStep(ws,dir,deep,mixed)).toBeUndefined()
+ expect(nextDiskStep(ws,dir,deep,found)).toBeUndefined()
+})
+
+it('runs real gates after a clean deep audit only when plan and full-text coverage are sufficient',()=>{
+ const ws=workspace()
+ ensureResearchRunSpec(ws,dir,{state:'EVIDENCE'})
+ const entries=Array.from({length:4},(_,i)=>sourceToCorpusEntry({title:i?'Evaluation '+i:'A survey of evaluation',url:'https://example.org/'+i,sourceTool:'search_arxiv'}))
+ entries.forEach(c=>Object.assign(c,{screeningStatus:'selected',readStatus:'read',textKind:'fulltext'}))
+ saveCorpus(ws,entries,dir)
+ const ok=batch('audit_research_run','Audit complete: 0 blocker(s), 0 warning(s).')
+ expect(nextDiskStep(ws,dir,deep,ok)).toBeUndefined()
+ saveEvidence(ws,entries.map((c,i)=>({
+   id:'C-'+i,claim:'Example '+i,planItemId:i<2?'Q1':'Q2',sourceIdxs:[],corpusIds:[c.id],confidence:'high',support:'supports',status:'supported',createdAt:1
+ })),dir)
+ expect(nextDiskStep(ws,dir,deep,ok)).toMatchObject({name:'run_quality_gates',args:{min_selected:4,min_full_text_reads:3,evidence_per_section:2}})
+ expect(nextDiskStep(ws,dir,deep,batch('audit_research_run','Audit complete: 0 blocker(s), 1 warning(s).'))).toBeUndefined()
+ expect(nextDiskStep(ws,dir,deep,batch('audit_research_run','Audit complete: 1 blocker(s), 0 warning(s).'))).toBeUndefined()
+ expect(nextDiskStep(ws,dir,{...deep,planReview:true},ok)).toBeUndefined()
+})
+
+it('targets a missing section even after all read papers have evidence',()=>{
+ const ws=workspace()
+ ensureResearchRunSpec(ws,dir,{state:'EVIDENCE'})
+ const entries=Array.from({length:4},(_,i)=>sourceToCorpusEntry({title:'Paper '+i,url:'https://example.org/'+i,sourceTool:'search_arxiv'}))
+ entries.forEach((c,i)=>Object.assign(c,{screeningStatus:'selected',readStatus:'read',textKind:'fulltext',subQuestions:[i===3?'Q2':'Q1']}))
+ saveCorpus(ws,entries,dir)
+ const rows=entries.map((c,i)=>({id:'C-'+i,claim:'Finding '+i,planItemId:'Q1',sourceIdxs:[],corpusIds:[c.id],confidence:'high',support:'supports',status:'supported',createdAt:1} as const))
+ saveEvidence(ws,rows.map(r=>({...r,sourceIdxs:[],corpusIds:[...r.corpusIds]})),dir)
+ const history=batch('extract_evidence_from_corpus_item','Recorded evidence C-3')
+ const tail=diskResearchView(history,ws,dir,deep).at(-1)!.content!
+ expect(tail).toContain('Next: fill Q2 (2 missing)')
+ expect(tail).toContain('Omit claim_id')
+ expect(tail).not.toContain('Check coverage and run_quality_gates')
+ expect(tail.indexOf('"corpus_id":"'+entries[3].id+'"')).toBeLessThan(tail.indexOf('"corpus_id":"'+entries[0].id+'"'))
+ expect(nextDiskStep(ws,dir,deep,history)).toBeUndefined()
+ saveEvidence(ws,rows.map((r,i)=>({...r,planItemId:i<2?'Q1':'Q2',sourceIdxs:[],corpusIds:[...r.corpusIds]})),dir)
+ expect(nextDiskStep(ws,dir,deep,history)?.name).toBe('run_quality_gates')
+})
+
+it('reads a newly screened survey after the prior gate snapshot becomes stale',()=>{
+ const ws=workspace()
+ ensureResearchRunSpec(ws,dir,{state:'EVIDENCE',screenParams:{question:'Evaluation',minSelected:4}})
+ const entry=sourceToCorpusEntry({title:'A survey of evaluation',url:'https://example.org/survey',sourceTool:'search_arxiv'})
+ entry.screeningStatus='selected'
+ saveCorpus(ws,[entry],dir)
+ const history=batch('build_corpus','Semantic screening: scored 1 source.\nCorpus updated: 1 added')
+ expect(nextDiskStep(ws,dir,deep,history)).toEqual({name:'read_corpus_item',args:{id:entry.id,output_dir:dir}})
+ expect(diskResearchView(history,ws,dir,deep).at(-1)?.content).toContain('id='+entry.id)
+ entry.readStatus='failed'
+ saveCorpus(ws,[entry],dir)
+ expect(nextDiskStep(ws,dir,deep,history)).toBeUndefined()
+})
+
+it('removes only successful evidence batches already represented in the live state',()=>{
+ const ws=workspace()
+ ensureResearchRunSpec(ws,dir,{state:'EVIDENCE'})
+ saveEvidence(ws,[{id:'C-1',claim:'Saved excerpt',sourceIdxs:[],planItemId:'Q1',confidence:'high',support:'supports',status:'supported',createdAt:1}],dir)
+ const project=(result:string)=>diskResearchView(batch('record_evidence',result),ws,dir,deep)
+ const view=project('Updated evidence C-1: supported, confidence=high')
+ expect(view).toHaveLength(1)
+ expect(view[0].content).toContain('C-1 Q1')
+ for(const result of ['Error: unknown','Updated evidence C-1: needs_review','Recorded evidence C-2: supported, confidence=high']){
+  expect(project(result).map(m=>m.role)).toEqual(['assistant','tool','user'])
+ }
+})
+
+it('retains the actionable failure after a long list of passing gates',()=>{
+ const ws=workspace()
+ const log='# Research Quality Gates\n\nQuality gates: 18/19 passed.\n\n'+
+  '## PASS source_coverage\n- No issues.\n'.repeat(50)+'## FAIL claim_support\n- Recheck C-44.'
+ const history=batch('run_quality_gates',log)
+ const out=diskResearchView(history,ws,dir,deep)
+ expect(out[1].content).toContain('Recheck C-44.')
+ expect(out[1].content).not.toContain('## PASS')
+ expect(history[1].content).toBe(log)
+})

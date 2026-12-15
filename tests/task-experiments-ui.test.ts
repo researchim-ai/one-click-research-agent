@@ -35,3 +35,23 @@ it('shows actual quotes and failures in Russian, separates an agent judgment fro
     expect(host.textContent).toBe('')
   } finally { await act(async () => root.unmount()); host.remove() }
 })
+
+it('launches a report trial only after explicit submission and normalizes Windows paths',async()=>{
+  const {ReportExperiment}=await import('../src/components/ReportExperiment')
+  const {experimentSource,reportPath}=await import('../report-experiment')
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true
+  const host=document.createElement('div'),root=createRoot(host)
+  const messages:string[]=[]
+  const props={path:'.research\\мой проект\\report.md',ru:true,unsaved:true,start:async(text:string)=>{messages.push(text);return true}}
+  try {
+    await act(async()=>root.render(createElement(ReportExperiment,props)))
+    expect(host.querySelector('button')!.disabled).toBe(true)
+    await act(async()=>root.render(createElement(ReportExperiment,{...props,unsaved:false})))
+    expect(messages).toEqual([])
+    await act(async()=>host.querySelector('button')!.click())
+    expect(messages).toHaveLength(1)
+    expect(experimentSource(messages[0])).toBe('.research/мой проект/report.md')
+    expect(reportPath('.research/../report.md')).toBeUndefined()
+    expect(reportPath('docs/report.md')).toBeUndefined()
+  } finally {await act(async()=>root.unmount())}
+})

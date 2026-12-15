@@ -5,17 +5,17 @@ import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 
-const state = vi.hoisted(() => ({ dir: '', ctx: 262144, vram:24000, graphs: 'auto', ubatch: null as number | null, children: [] as any[], spawn: vi.fn(), stopMonitor: vi.fn(), readSamples: vi.fn(), monitor: null as any }))
+const state = vi.hoisted(() => ({ dir: '', saveVram:false, split:false, ctx: 262144, vram:24000, ram:50000, disk:false, graphs: 'auto', ubatch: null as number | null, children: [] as any[], spawn: vi.fn(), stopMonitor: vi.fn(), readSamples: vi.fn(), monitor: null as any }))
 vi.mock('electron', () => ({ BrowserWindow: class {} }))
 vi.mock('child_process', () => ({ spawn: (...args: any[]) => state.spawn(...args), execSync: vi.fn(), execFileSync: vi.fn() }))
 vi.mock('../electron/model-manager', () => ({ dataDir: () => state.dir }))
-vi.mock('../electron/config', () => ({ load: () => ({ gpuMode: 'single', gpuIndex: 1, speculativeDecoding: 'off', reasoningEffort: 'default', generationMode: 'instruct', cudaGraphs: state.graphs, inferenceUbatch: state.ubatch }) }))
+vi.mock('../electron/config', () => ({ load: () => ({ gpuMode: state.split?'split':'single', qwen4SaveVram:state.saveVram, gpuIndex: 1, speculativeDecoding: 'off', reasoningEffort: 'default', generationMode: 'instruct', cudaGraphs: state.graphs, inferenceUbatch: state.ubatch }) }))
 vi.mock('../electron/resources', () => ({
   MODEL_VARIANTS: [{ quant: '4-UD-Q3_K_XL', family: 'qwen4-35b-a3b' },{quant:'27-UD-IQ2_XXS',family:'qwen3.8-27b'}], pickBinaryVariant: vi.fn(),
-  detect: () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
-  detectAsync: async () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: 50000 }),
+  detect: () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: state.ram }),
+  detectAsync: async () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: state.ram }),
   applyGpuPreferences: (r: any) => r,
-  computeOptimalArgs: () => ({ diskBacked: state.vram === 7936, nGpuLayers: 999, ctxSize: state.ctx, threads: 12, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', flashAttn: true, tensorSplit: null }),
+  computeOptimalArgs: () => ({ diskBacked: state.disk, nGpuLayers: 999, ctxSize: state.ctx, threads: 12, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', flashAttn: true, tensorSplit: null }),
 }))
 vi.mock('../electron/gpu-safety', async importOriginal => ({
   ...await importOriginal<typeof import('../electron/gpu-safety')>(),
@@ -29,7 +29,7 @@ beforeEach(() => {
   const bin = path.join(state.dir, 'llama-bin'); fs.mkdirSync(bin)
   fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'), '')
   fs.writeFileSync(path.join(bin, '.variant'), 'ubuntu-vulkan-x64')
-  state.ctx = 131072; state.vram=24000; state.graphs = 'auto'; state.ubatch = null; state.children = []; state.stopMonitor.mockClear()
+  state.saveVram=false; state.split=false; state.ctx = 131072; state.vram=24000; state.ram=50000; state.disk=false; state.graphs = 'auto'; state.ubatch = null; state.children = []; state.stopMonitor.mockClear()
   state.readSamples.mockReset().mockResolvedValue([{ index: 1, uuid: 'GPU-test', freeMiB: 24000, temperature: 43 }])
   state.spawn.mockReset().mockImplementation(() => {
     const child: any = new EventEmitter()
@@ -218,19 +218,119 @@ it('bounds server host prompt snapshots instead of inheriting an unbounded envir
  }finally{vi.unstubAllEnvs()}
 })
 
-it.each([true,false])('keeps SSD paging compatible with cache-ram support=%s',async supported=>{
+it.each([
+  {supported:true, ctx:131072, override:null, expected:512},
+  {supported:false, ctx:131072, override:null, expected:512},
+  {supported:true, ctx:131072, override:null, expected:256, vram:7935},
+  {supported:true, ctx:131072, override:null, expected:256, ram:12287},
+  {supported:true, ctx:262144, override:null, expected:256},
+  {supported:true, ctx:131072, override:128, expected:128},
+])('selects SSD microbatch $expected at ctx=$ctx VRAM=$vram RAM=$ram override=$override cache-ram=$supported',async ({supported,ctx,override,expected,vram=7936,ram=12288})=>{
   const server=await import('../electron/server-manager'),cp=await import('child_process')
-  state.vram=7936
+  state.disk=true; state.vram=vram; state.ram=ram; state.ctx=ctx; state.ubatch=override
   fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),'win-cuda-12.8-x64')
   fs.writeFileSync(path.join(state.dir,'llama-bin','.release-tag'),'b13171')
-  vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx'+(supported?' --cache-ram':''))
+  vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx'+(supported?' --cache-ram --checkpoint-min-step --ctx-checkpoints':' --ctx-checkpoints'))
   server.start('model.gguf',undefined,undefined,'4-UD-Q3_K_XL')
   const args=state.spawn.mock.calls[0][1] as string[]
   expect(server.isDiskBacked()).toBe(true)
   expect(state.spawn.mock.calls[0][2].env.LLAMA_ARG_CACHE_RAM).toBe('0')
   expect(args[args.indexOf('--fit-target')+1]).toBe('1536')
-  expect(args[args.indexOf('--ubatch-size')+1]).toBe('256')
+  expect(args[args.indexOf('--ubatch-size')+1]).toBe(String(expected))
   expect(args.includes('--cache-ram')).toBe(supported)
+  expect(args.includes('--checkpoint-min-step')).toBe(supported)
+  expect(args.includes('--ctx-checkpoints')).toBe(supported)
+  if (supported) {
+    expect(args[args.indexOf('--checkpoint-min-step')+1]).toBe('1024')
+    expect(args[args.indexOf('--ctx-checkpoints')+1]).toBe('8')
+  }
   if(supported)expect(args[args.indexOf('--cache-ram')+1]).toBe('0')
   expect(args).not.toContain('--mlock')
+})
+
+it('uses only regular launches to tune the automatic SSD batch, preserving overrides and context',async()=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ state.disk=true;state.vram=8000;state.ram=13000
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),'win-cuda-12.8-x64')
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.release-tag'),'b13171')
+ vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx --cache-ram')
+ function launch(batch:number,promptMs:number){
+   server.start('model.gguf',undefined,undefined,'4-UD-Q3_K_XL')
+   const child=state.children.at(-1),args=state.spawn.mock.calls.at(-1)![1]
+   expect(args[args.indexOf('--ubatch-size')+1]).toBe(String(batch))
+   expect(args[args.indexOf('--ctx-size')+1]).toBe('131072')
+   for(let i=0;i<6;i++)child.stderr.write('slot print_timing: prompt eval time = '+promptMs+' ms / 4096 tokens\nslot print_timing: eval time = 5000 ms / 200 tokens\n')
+   child.finish(0,null)
+ }
+ launch(512,50000)
+ state.ubatch=128
+ launch(128,60000)
+ state.ubatch=null
+ launch(256,30000)
+ launch(256,30000)
+ expect(state.spawn).toHaveBeenCalledTimes(4)
+})
+
+it.each([
+ ['ubuntu-vulkan-x64',8000,'--ubatch-size',128,64],
+ ['win-cuda-12.8-x64',24000,'--ubatch-size',512,256],
+ ['macos-arm64',16000,'--ubatch-size',512,256],
+ ['ubuntu-cpu-x64',0,'--threads',12,9],
+] as const)('tunes 27B on %s and isolates contexts',async (variant,vram,flag,initial,trial)=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),variant)
+ vi.mocked(cp.execFileSync).mockReturnValue('')
+ state.vram=vram
+ if(variant==='macos-arm64')expect(await server.getInstalledInfo()).toMatchObject({backend:'metal',cpuFallbackDespiteGpu:false})
+ function launch(expected:number,ms:number){
+   server.start('model.gguf',undefined,undefined,'27-UD-IQ2_XXS')
+   const child=state.children.at(-1),args=state.spawn.mock.calls.at(-1)![1]
+   expect(args[args.indexOf(flag)+1]).toBe(String(expected))
+   for(let i=0;i<6;i++)child.stderr.write('slot print_timing: prompt eval time = '+ms+' ms / 4096 tokens\nslot print_timing: eval time = '+ms+' ms / 128 tokens\n')
+   child.finish(0,null)
+ }
+ launch(initial,32000)
+ state.ctx=32768
+ launch(initial,32000)
+ state.ctx=131072
+ launch(trial,21000)
+ launch(trial,21000)
+ expect(state.spawn).toHaveBeenCalledTimes(4)
+})
+
+it.each([false,true])('reserves VRAM on otherwise resident A3B with split=%s',async split=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ state.saveVram=true;state.split=split
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),'ubuntu-cuda-12.8-x64')
+ vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx --cache-ram')
+ const gpus=(split?[24000,16000]:[24000]).map((vramFreeMb,index)=>({index,name:'NVIDIA',vramTotalMb:24576,vramFreeMb}))
+ server.start('model.gguf',undefined,undefined,'4-UD-Q3_K_XL',undefined,undefined,{gpus,ramAvailableMb:50000} as any)
+ const [,args,opts]=state.spawn.mock.calls[0]
+ expect(server.isDiskBacked()).toBe(true)
+ expect(args[args.indexOf('--fit-target')+1]).toBe(split?'20800,12800':'17600')
+ expect(args[args.indexOf('--load-mode')+1]).toBe('mmap')
+ expect(args[args.indexOf('--lazy-mode')+1]).toBe('on')
+ expect(opts.env.LLAMA_ARG_CACHE_RAM).toBe('0')
+ expect(args[args.indexOf('--ctx-size')+1]).toBe('131072')
+})
+it('avoids a silent full-memory launch on an unsupported engine, and leaves 27B alone',async()=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ state.saveVram=true
+ vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor')
+ expect(()=>server.start('model.gguf',undefined,undefined,'4-UD-Q3_K_XL')).toThrow('CUDA')
+ expect(state.spawn).not.toHaveBeenCalled()
+ server.start('model.gguf',undefined,undefined,'27-UD-IQ2_XXS')
+ expect(server.isDiskBacked()).toBe(false)
+})
+
+it.each(['27-UD-IQ2_XXS','4-UD-Q3_K_XL'])('enables supported checkpoint options without requiring SSD for %s',async quant=>{
+  const server=await import('../electron/server-manager'),cp=await import('child_process')
+  fs.writeFileSync(path.join(state.dir,'llama-bin','.release-tag'),'b13171')
+  vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --checkpoint-min-step --ctx-checkpoints')
+  server.start('model.gguf',undefined,undefined,quant)
+  const args=state.spawn.mock.calls[0][1] as string[]
+  expect(server.isDiskBacked()).toBe(false)
+  expect(args).toContain('--checkpoint-min-step')
+  expect(args[args.indexOf('--checkpoint-min-step')+1]).toBe('1024')
+  expect(args[args.indexOf('--ctx-checkpoints')+1]).toBe('8')
 })

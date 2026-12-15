@@ -350,3 +350,28 @@ describe('escape valve end-to-end on disk', () => {
     expect(runJson.gateAttempts.review_source_coverage).toBeGreaterThanOrEqual(GATE_DOWNGRADE_AFTER_ATTEMPTS)
   })
 })
+
+it('requires full-text reviews only when reading is required and identifies a pending survey',()=>{
+ const review=(minFullTextReads:number)=>runQualityGates(ws,undefined,{outputDir:OUT,minSources:1,minFullTextReads} as any).results.find(g=>g.gate==='review_source_coverage')!
+ for (const state of [{status:'selected',readStatus:'not_read'},{textKind:'abstract'},{readStatus:'failed'}]){
+  writeCorpus([corpusEntry(0,{publicationType:'survey',...state})])
+  expect(review(1).passed).toBe(false)
+  expect(review(0).passed).toBe(true)
+  if(state.readStatus==='not_read')expect(review(1).blockers.join(' ')).toContain('read_corpus_item: c0')
+ }
+})
+
+it('announces report readiness only after fresh final checks and never restarts the building status',async()=>{
+  const {formatQualityGateUserStatus:status}=await import('../electron/quality-gates')
+  const passed=[{gate:'claim_support',passed:true,blockers:[],warnings:[]}]
+  writeCorpus([])
+  writeQualityGateSnapshot(ws,OUT,passed)
+  expect(status(ws,OUT,'ru')).toContain('формирую')
+  expect(status(ws,OUT,'ru',true)).toBeNull()
+  fs.writeFileSync(path.join(ws,OUT,'report.md'),'# Final')
+  writeQualityGateSnapshot(ws,OUT,passed)
+  expect(status(ws,OUT,'ru',true)).toContain('готов и проверен')
+  expect(status(ws,OUT,'en',true)).toContain('ready and verified')
+  fs.appendFileSync(path.join(ws,OUT,'report.md'),' changed')
+  expect(status(ws,OUT,'en',true)).toBeNull()
+})

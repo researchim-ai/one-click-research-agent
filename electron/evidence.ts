@@ -1,3 +1,4 @@
+import { tableMeasurementIssue } from './research-tables'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
@@ -206,7 +207,7 @@ export function recordEvidence(
     && (row.planItemId ? prev.planItemId === row.planItemId : true)
     && arraysOverlap(prev.corpusIds ?? [], row.corpusIds ?? [])
   )
-  if (opts?.claimId && existingIdx < 0) return `Error: evidence claim ${opts.claimId} does not exist in this run. Use list_evidence; no row was created.`
+  if (opts?.claimId && existingIdx < 0) return `Error: evidence claim ${opts.claimId} does not exist in this run. No row was created. For a NEW claim omit claim_id and supply corpus_ids, plan_item_id and an exact quote. For an update use an existing C-... ID from list_evidence.`
   if (existingIdx >= 0) {
     const prev = rows[existingIdx]
     const replace = Boolean(opts?.claimId)
@@ -234,7 +235,10 @@ export function recordEvidence(
   const saved = existingIdx >= 0 ? rows[existingIdx] : row
   // Give immediate repair feedback; accepting a fabricated/stitched quotation as
   // "supported" deferred the same error to gates and sent the model into repair loops.
-  const quoteIssues = saved.quote ? evidenceProvenanceIssues(workspace, saved, loadCorpus(workspace, opts?.outputDir)) : []
+  // Managed corpus claims need provenance even when the model omitted the
+  // quote entirely. A documented abstract remains subject to the same rules as at gates.
+  const quoteIssues = saved.quote || (opts?.outputDir && saved.corpusIds?.length)
+    ? evidenceProvenanceIssues(workspace, saved, loadCorpus(workspace, opts?.outputDir)) : []
   if (quoteIssues.length && saved.status === 'supported') saved.status = 'needs_review'
   saveEvidence(workspace, rows, opts?.outputDir)
   if (opts?.sessionId && sourceIdxs.length > 0) {
@@ -370,12 +374,16 @@ function readLocalText(workspace: string, localPath?: string): string {
 
 // Only unwrap line-end word breaks in our extracted PDF body. Keep the
 // original available for matching real hyphenated compounds and literal text.
-function unwrapPdfWords(text: string): string {
+function unwrapPdfWords(text: string, compounds?: Set<string>): string {
   const header = text.match(/^# [^\n]+\n\nSource: [^\n]+\nOpen-access PDF: [^\n]+\nPages: (?:\d+|unknown)\n\n---\n\n/)
   if (!header) return text
   return header[0] + text.slice(header[0].length)
-    .replace(/(\p{L})[-\u00ad]\r?\n[ \t]*(?=\p{Ll})/gu, '$1')
-    .replace(/(\d[-–])\r?\n[ \t]*(?=\d)/g, '$1')
+    // One passage can mix "com-\nplete" with "fine-\ntuning". Allow
+    // retaining a printed hyphen only at an actual PDF line break.
+    .replace(/(?<!\p{L})(\p{L}+)([-\u00ad])\r?\n[ \t]*(?=(\p{Ll}\p{L}*))/gu,
+      (_, left, mark, right) => mark === '-' && compounds?.has(left+'-'+right) ? left+'-' : left)
+    // Keep the hyphen in split numeric compounds such as "2-\nbit".
+    .replace(/(\d[-–])\r?\n[ \t]*(?=[\d\p{L}])/gu, '$1')
 }
 
 /** Checks provenance, not semantic entailment. A real quotation may still be misinterpreted. */
@@ -390,13 +398,17 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
   // apostrophes/quotes. Treat those glyph variants as equivalent, preserving every
   // word, number and interior ellipsis so fabricated/stitched passages still fail.
   const normalized = (s: string) => s.normalize('NFKC').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
-  const visible = (s:string) => {
+  const visible = (s:string, source=false) => {
     const code:string[]=[]
     // Protect literal code before stripping prose emphasis: __init__ and
     // wildcard operators inside code are contents, not Markdown formatting.
+    const markdown = source && s.startsWith('Title: ') && /^Format: markdown\r?$/m.test(s.slice(0,1000))
     const text=s.replace(/(`+)([\s\S]*?)\1/g,(_match,_delimiter,body)=>`\u0000${code.push(body)-1}\u0000`)
       .replace(/\[([^\]\n]+)\]\([^\s)]+(?:\s+"[^"\n]*")?\)/g, '$1')
       .replace(/(^|[\s([{])([*_]{1,2})(?=\S)([^\n]*?\S)\2(?=$|[\s)\]},.;:!?])/g, '$1$3')
+      // HTML-to-Markdown exporters escape underscores in prose (llama\_2).
+      // Never rewrite literal code, PDFs, or an arbitrary quote from the model.
+      .replace(/([\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu,(match,left)=>markdown ? left+'_' : match)
       .replace(/\u0000(\d+)\u0000/g,(_match,index)=>code[Number(index)])
     return normalized(text)
   }
@@ -405,12 +417,18 @@ export function evidenceProvenanceIssues(workspace: string, row: EvidenceClaim, 
     if (linked.some(e=>e.title && visible(e.title).toLowerCase()===visible(row.quote!).toLowerCase())) {
       issues.push('The quotation is only the source title. Cite a passage from the body that supports this finding.')
     }
+    const compounds = new Set(row.quote.match(/(?<!\p{L})\p{L}+-\p{Ll}\p{L}*/gu) ?? [])
     const texts = linked.flatMap(e => {
       const raw = readLocalText(workspace, e.localPath)
       const unwrapped = unwrapPdfWords(raw)
-      return [raw, unwrapped === raw ? '' : unwrapped, e.snippet ?? '']
+      const mixed = compounds.size && unwrapped !== raw ? unwrapPdfWords(raw, compounds) : ''
+      return [raw, unwrapped === raw ? '' : unwrapped, mixed === unwrapped ? '' : mixed, e.snippet ?? '']
     }).filter(Boolean)
-    if (!quotes.length || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text).includes(quote)))) issues.push('Quotation not found in the linked local source text or abstract; re-read and copy a real passage.')
+    if (!quotes.length || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text,true).includes(quote)))) issues.push('Quotation not found in the linked local source text or abstract; re-read and copy a real passage.')
+    else {
+      const mismatch = tableMeasurementIssue(row.claim, row.quote, texts)
+      if (mismatch) issues.push(mismatch)
+    }
   } else if (!(row.notes?.toLowerCase().includes('abstract') && linked.some(e => (e.snippet?.trim().length ?? 0) > 20))) {
     issues.push('No verifiable quotation or accessible abstract with an explicit abstract-only caveat.')
   }
@@ -451,7 +469,14 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
 
   for (const row of rows) {
     if (!active.has(row.id)) continue
-    if ((row.quote || row.notes?.toLowerCase().includes('abstract')) && !evidenceProvenanceIssues(workspace, row, corpus).length) {
+    const issues = evidenceProvenanceIssues(workspace, row, corpus)
+    // An accurate quotation with a mistaken interpretation needs a new claim.
+    // Replacing it by textual similarity would erase the conflicting measurement.
+    if (issues.some(issue => issue.startsWith('Quoted table reports '))) {
+      needsManualReview.push(row.id)
+      continue
+    }
+    if (!issues.length) {
       alreadyQuoted++
       continue
     }

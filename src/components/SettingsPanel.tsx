@@ -1,5 +1,5 @@
-import {resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
-import {ModelSelectionControls} from './ModelSelectionControls'
+import {initialGpuIndex, resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
+import {ModelSelectionControls, Qwen4MemoryControl} from './ModelSelectionControls'
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 import type { ModelVariantInfo, ModelFamily, ToolInfo, SystemResources, GpuMode, WebSearchStatus } from '../../electron/types'
 import type { AppConfig, AppLanguage, CustomTool, WebSearchProvider } from '../../electron/config'
@@ -166,7 +166,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
       window.api.getStatus?.(),
     ]).then(async ([c, r, t, p, fams, status]) => {
       const gpuMode = c.gpuMode ?? 'single'
-      const gpuIndex = c.gpuIndex ?? r.gpus[0]?.index ?? 0
+      const gpuIndex = initialGpuIndex(r.gpus,c.gpuIndex)
       const v = await window.api.getModelVariants({ gpuMode, gpuIndex })
       setCfg(c)
       setResources(r)
@@ -291,6 +291,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
         modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
+        qwen4SaveVram: cfg.qwen4SaveVram,
         gpuMode: selectedGpuMode,
         gpuIndex: selectedGpuIndex,
       })
@@ -310,6 +311,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
         modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
+        qwen4SaveVram: cfg.qwen4SaveVram,
         gpuMode: selectedGpuMode,
         gpuIndex: selectedGpuIndex,
       })
@@ -389,7 +391,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
         window.api.resetAllPrompts(),
       ])
       const gpuMode = c.gpuMode ?? 'single'
-      const gpuIndex = c.gpuIndex ?? r.gpus[0]?.index ?? 0
+      const gpuIndex = initialGpuIndex(r.gpus,c.gpuIndex)
       const v = await window.api.getModelVariants({ gpuMode, gpuIndex })
       setCfg(c)
       setResources(r)
@@ -544,6 +546,12 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
                 setDirty(true)
               }}
             />
+            {selectedFamilyId === 'qwen4-35b-a3b' && <Qwen4MemoryControl language={appLanguage}
+              cuda={!!resources?.cudaAvailable} enabled={cfg.qwen4SaveVram === true} onChange={enabled=>{
+                setCfg({...cfg,qwen4SaveVram:enabled})
+                setModelMode('manual')
+                setDirty(true)
+              }}/>}
             <InferenceSettings cfg={cfg} appLanguage={appLanguage} onCfgChange={patch => setCfg(current => current ? { ...current, ...patch } : current)} />
             </>
           )}
@@ -712,7 +720,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
 
 export function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }) {
   const L = appLanguage === 'ru'
-  const [info, setInfo] = useState<{ tag: string | null; latestTag: string | null; updateAvailable: boolean; installed: boolean; variant: string | null; backend: 'cuda' | 'vulkan' | 'cpu'; cpuFallbackDespiteGpu: boolean } | null>(null)
+  const [info, setInfo] = useState<{ tag: string | null; latestTag: string | null; updateAvailable: boolean; installed: boolean; variant: string | null; backend: 'cuda' | 'vulkan' | 'metal' | 'cpu'; cpuFallbackDespiteGpu: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [done, setDone] = useState<string | null>(null)

@@ -778,6 +778,7 @@ export function App() {
                       />
                     ) : activeFile?.language === 'markdown' ? (
                       <MarkdownViewer
+                        onExperiment={startResearchRun}
                         key={activeFile.path}
                         file={activeFile}
                         workspace={workspace}

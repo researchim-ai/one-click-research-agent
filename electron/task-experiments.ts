@@ -1,3 +1,4 @@
+import { trialPhase } from './trial-cycle'
 import type { AgentTask, TaskObservation } from './task-state'
 
 export interface ExperimentEvidence {
@@ -6,6 +7,7 @@ export interface ExperimentEvidence {
 }
 export interface TaskExperiment {
   id: string; criterionId: string; hypothesis: string; method: string; successCriterion: string
+  report?: { path: string; readId: string; digest: string }
   parentId?: string
   status: 'planned' | 'running' | 'concluded' | 'abandoned'
   createdAt: number; startedRevision?: number; startedAt?: number; concludedAt?: number
@@ -48,7 +50,23 @@ export function recordExperiment(task: AgentTask, input: ExperimentInput): Agent
     if (next.experiments.length >= 12) throw new Error('At most 12 experiments per task')
     if (!next.criteria.some(c => c.id === input.criterion_id)) throw new Error('Declare the target acceptance criterion with update_task first')
     if (input.parent_id && !next.experiments.some(e => e.id === input.parent_id && ['concluded', 'abandoned'].includes(e.status))) throw new Error('parent_id must reference a finished attempt in this task')
-    next.experiments.push({ id: input.id, criterionId: input.criterion_id!,
+    const report = task.reportTrial
+    if (report && (!report.readId || !report.digest)) throw new Error('First read the source report with read_file path='+report.path)
+    if (report?.budget) {
+      const phase=trialPhase(task)
+      if (phase!=='initial' && phase!=='retry') throw new Error('Cannot plan another experiment: '+phase)
+      const last=next.experiments.at(-1)
+      if (last) {
+        if (input.parent_id!==last.id || input.criterion_id!==last.criterionId)
+          throw new Error('Continue with parent_id='+last.id+' and criterion_id='+last.criterionId)
+        if (input.success_criterion?.trim()!==last.successCriterion)
+          throw new Error('Keep the original success_criterion exactly: '+last.successCriterion)
+        const key=(value?:string)=>value?.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'')
+        if (next.experiments.some(e=>key(e.method)===key(input.method) && key(e.hypothesis)===key(input.hypothesis)))
+          throw new Error('Repeated experiment. Revise the hypothesis or method based on the previous observation.')
+      }
+    }
+    next.experiments.push({ ...(report ? { report: { path:report.path, readId:report.readId!, digest:report.digest! } } : {}), id: input.id, criterionId: input.criterion_id!,
       hypothesis: requiredText(input.hypothesis, 'hypothesis', 400), method: requiredText(input.method, 'method', 1000),
       successCriterion: requiredText(input.success_criterion, 'success_criterion', 400), parentId: input.parent_id,
       status: 'planned', createdAt: now, evidence: [] })
@@ -83,6 +101,10 @@ export function recordExperiment(task: AgentTask, input: ExperimentInput): Agent
         const { excerpt: _excerpt, tail: _tail, ...snapshot } = observed
         return { observation: snapshot, quote }
       })
+      if (previous.report && !evidence.some(e => ['execute_command','job_completed'].includes(e.observation.tool)
+        && (e.observation.ok || input.outcome==='inconclusive'))) {
+        throw new Error('Quote an actual execute_command or job_completed result after start. Failed runs can only be inconclusive.')
+      }
       if (input.outcome === 'supported' && !evidence.some(e => e.observation.ok)) throw new Error('Failed tools alone cannot support a hypothesis')
       Object.assign(previous, { status: 'concluded', concludedAt: now, outcome: input.outcome,
         decision: input.decision, conclusion, evidence })

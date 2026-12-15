@@ -89,16 +89,29 @@ function checkMultipliers(text: string, evidence: string) {
     return [...plain.matchAll(/(\d+(?:[.,]\d+)?)(?:\s*[-–—]\s*(\d+(?:[.,]\d+)?))?\s*(?:×|[xх](?![\p{L}\d])|(?:раз(?:а)?|times)(?!\p{L}))/giu)]
       .map(m => [m[1],m[2]].filter(Boolean).join("-").replace(/,/g, "."))
   }
-  const supported = new Set(evidence.split("\n").filter(row => links.some(link => row.includes(link))).flatMap(factors))
+  const cited = evidence.split("\n").filter(row => links.some(link => row.includes(link)))
+  const supported = new Set(cited.flatMap(factors))
   for (const factor of factors(text)) {
     if (!supported.has(factor)) throw new Error("Unsupported multiplier or range: " + factor)
+  }
+  // Decimal and percentage intervals also need a single source interval.
+  // Never infer an envelope from results on different datasets or models.
+  const ranges = (s:string) => {
+    const plain = s.replace(/\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/g, "")
+    return [...plain.matchAll(/(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(%?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)(?!\d|[.,]\d)\s*(%?)/gu)]
+      .filter(m=>m[2] || m[4] || /[.,]/.test(m[1]+m[3]))
+      .map(m=>(m[1]+"-"+m[3]+(m[2]||m[4])).replace(/,/g,"."))
+  }
+  const intervals = new Set(cited.flatMap(ranges))
+  for (const range of ranges(text)) {
+    if (!intervals.has(range)) throw new Error("Unsupported numeric range: "+range)
   }
 }
 
 export function parseGroundedSynthesis(
   response: string,
   evidence: string,
-): { tldr: string[]; conclusion: string } {
+): { tldr: string[]; conclusion: string; comparisons?: unknown[] } {
   const start = response.indexOf("{"),
     end = response.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("Missing synthesis JSON");
@@ -122,5 +135,49 @@ export function parseGroundedSynthesis(
   if (!conclusion || !hasGroundedSynthesisCitations(tldr, conclusion, evidence))
     throw new Error("Missing, renamed or unknown source citations");
   for (const item of [...tldr, conclusion]) checkMultipliers(item, evidence)
-  return { tldr, conclusion };
+  return { tldr, conclusion, ...(Array.isArray(obj.comparisons) ? {comparisons:obj.comparisons} : {}) };
+}
+
+// Prefer qualitative explanations. Accept explicit percentages and bit depths
+// only when the same unit occurs in this pair. Never mine digits from URLs,
+// model names, or other studies. Reject derived ranges and unlabelled values.
+function groundedReason(reason: string, observations: string) {
+  if (!/\d/.test(reason)) return true
+  if (/\d\s*%?\s*[-–—]\s*\d/.test(reason)) return false
+  const units = /(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(%|[- ]?(?:bits?|бит[а-я]*)(?!\p{L}))/giu
+  const key = (n:string,u:string) => n.replace(',','.')+(u==='%'?'%':'bit')
+  const known = new Set([...observations.matchAll(units)].map(m=>key(m[1],m[2])))
+  const remainder = reason.replace(/(\d+) (и|and) (?=\d+[- ]?(?:бит|bit))/giu,'$1 bit $2 ')
+    .replace(units,(full,n,u)=>known.has(key(n,u))?'':full)
+  return !/\d/.test(remainder)
+}
+
+// Resolve only single-source observations actually supplied to this inference.
+// The model selects a pair and explains it. Values and links come from the ledger.
+export function comparisonBlock(input: unknown, evidence: string, ru: boolean, distinctWorks?: (a:string,b:string)=>boolean): string[] {
+  if (!Array.isArray(input)) return []
+  const claims = new Map<string, {text:string; claim:string; source:string; url:string}>()
+  for (const line of evidence.split('\n')) {
+    const m = line.match(/^\[[^\]]+\] \[(C-[\w-]+)\] (.+) \[([a-f0-9]{10})\]\((https?:\/\/[^\s)]+)\)$/)
+    if (!m || /\]\(|https?:\/\//i.test(m[2])) continue
+    claims.set(m[1], {claim:m[2], text: m[2]+' ['+m[3]+']('+m[4]+')', source:m[3], url:m[4].split('#')[0]})
+  }
+  const lines: string[] = []
+  const seen = new Set<string>()
+  for (const pair of input.slice(0,12)) {
+    const a=claims.get(pair?.left), b=claims.get(pair?.right)
+    if (!a || !b || a.source===b.source || a.url===b.url || distinctWorks?.(a.source,b.source)===false) continue
+    const key=[a.source,b.source].sort().join('/')
+    const reason=typeof pair.reason==='string' ? pair.reason.replace(/\s+/g,' ').trim() : ''
+    if (seen.has(key) || reason.length<12 || reason.length>480 || /[<>\[\]`]|https?:|www\./i.test(reason)) continue
+    if (!groundedReason(reason, a.claim+'\n'+b.claim)) continue
+    const label=pair.relation==='different_settings' ? (ru?'Разные условия':'Different settings')
+      : pair.relation==='divergent' ? (ru?'Возможное расхождение':'Possible disagreement')
+      : pair.relation==='consistent' ? (ru?'Сходные результаты':'Consistent findings') : ''
+    if (!label) continue
+    lines.push('**'+label+'**. '+reason, '', '- '+a.text, '- '+b.text, '')
+    seen.add(key)
+    if (seen.size===3) break
+  }
+  return lines.length ? [ru?'## Сопоставление результатов':'## Comparing results','',...lines] : []
 }

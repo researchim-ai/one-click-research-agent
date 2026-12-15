@@ -93,3 +93,11 @@ it('rejects localization that loses measurements, code, identifiers or links',as
  expect(preservesAnswerPayload(original,translated.replace('Qwen3-1.7B','Qwen3-1.8B'))).toBe(false)
  expect(preservesAnswerPayload(original,translated.replace('`python train.py`','`python other.py`'))).toBe(false)
 })
+
+it('accepts technical thresholds and names the actual invalid experiment fields',async()=>{
+  const {experimentLanguageIssue}=await import('../electron/task-language')
+  for (const success_criterion of ['candidate > baseline','candidate > baseline (candidate ≥ 2)','recall >= 0.9','score.f1 ≥ 95%']) {
+    expect(experimentLanguageIssue({hypothesis:'Больше совпадений',success_criterion},'ru')).toBeNull()
+  }
+  expect(experimentLanguageIssue({success_criterion:'More matches than baseline'},'ru')).toContain('success_criterion')
+})

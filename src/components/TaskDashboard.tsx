@@ -40,6 +40,11 @@ export function TaskDashboard({ task, error, busy, language, onSend, onResearch,
       {task && <section aria-label={ru ? 'Состояние задачи' : 'Task state'} className="space-y-4 rounded-lg border border-zinc-700 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><strong>{statusLabels[task.status]}</strong><span className="text-zinc-400">{task.status === 'running' ? phaseLabels[task.phase] : new Date(task.updatedAt).toLocaleString(ru ? 'ru-RU' : 'en-US')}</span></div>
         {reason && <p className={`whitespace-pre-wrap text-sm ${task.status === 'blocked' || task.status === 'awaiting_input' ? 'text-amber-200' : 'text-zinc-400'}`}>{reason}</p>}
+        {task.reportTrial?.budget && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-400">
+          <span>{ru ? 'Попытки' : 'Attempts'} {task.experiments?.length ?? 0}/{task.reportTrial.budget.attempts}</span>
+          <span>{ru ? 'Запуски команд' : 'Command runs'} {task.reportTrial.budget.used}/{task.reportTrial.budget.launches}</span>
+          <span>{ru ? 'Лимит времени' : 'Time limit'} {task.reportTrial.budget.minutes} {ru ? 'мин' : 'min'}</span>
+        </div>}
         <TaskExperiments experiments={task.experiments ?? []} language={language} />
         {!!task.steps.length && <div><h2 className="mb-2 text-sm font-medium">{ru ? 'План работы' : 'Work plan'}</h2><ol className="space-y-2 text-sm">{task.steps.map(step => <li key={step.id} className="flex gap-2"><span aria-hidden>{step.status === 'done' ? '✓' : step.status === 'doing' ? '→' : '○'}</span><span>{step.title}<span className="ml-2 text-xs text-zinc-500">{step.status === 'done' ? (ru ? 'выполнено по плану' : 'reported done') : ''}</span></span></li>)}</ol></div>}
         {!!task.criteria.length && <div><h2 className="mb-2 text-sm font-medium">{ru ? 'Критерии результата' : 'Acceptance criteria'}</h2><ul className="space-y-2 text-sm">{task.criteria.map(criterion => {

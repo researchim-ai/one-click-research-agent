@@ -9,6 +9,7 @@ import { resolveResearchDir } from '../research-paths'
 import { normalizeAllowedSearchTools, isAllowedDiscoverySource } from '../search-sources'
 
 export interface GateResult {
+  synthesisFailed?: boolean
   gate: string
   passed: boolean
   score?: number
@@ -25,7 +26,11 @@ interface QualityGateFile {
 
 function qualityInputsFingerprint(workspace: string, outputDir?: string): string {
   const dir = researchDir(workspace, outputDir), hash = createHash('sha256')
-  hash.update('quality-policy-v3:complete-text-unique-sources-active-evidence\0')
+  // Preserve the status of already delivered reports. Pending runs must
+  // recheck coverage before they can use an older passing snapshot.
+  hash.update(fs.existsSync(path.join(dir,'report.md'))
+    ? 'quality-policy-v3:complete-text-unique-sources-active-evidence\0'
+    : 'quality-policy-v4:full-text-reviews-unique-sources-active-evidence\0')
   for (const file of ['corpus.jsonl', 'evidence.jsonl', 'plan.md', 'report.md', 'synthesis-attempts.json']) {
     hash.update(file + '\0')
     try { hash.update(fs.readFileSync(path.join(dir, file))) } catch { hash.update('<missing>') }
@@ -197,7 +202,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
   }
 
   const selected = uniqueCorpusWorks(entries.filter((e) => e.screeningStatus === 'selected')
-    .sort((a,b) => Number(b.readStatus === 'read' || b.status === 'read') - Number(a.readStatus === 'read' || a.status === 'read')))
+    .sort((a,b) => Number(isFullTextRead(b)) - Number(isFullTextRead(a))))
   try {
     const run = JSON.parse(fs.readFileSync(path.join(researchDir(workspace, opts?.outputDir), 'run.json'), 'utf8'))
     const allowed = normalizeAllowedSearchTools(run.allowedSearchTools)
@@ -216,7 +221,9 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
       : `${e.id}: marked read but no accessible nonempty local text; fetch the source again or correct its read status.`)))
   const highPriority = selected.filter((e) => e.readPriority === 'high')
   const highPriorityRead = highPriority.filter(isFullTextRead)
-  const selectedReviewLike = selected.filter(isReviewLike)
+  const reviewCandidates = selected.filter(isReviewLike)
+  const selectedReviewLike = minFullTextReads > 0 ? reviewCandidates.filter(isFullTextRead) : reviewCandidates
+  const unreadReviews = reviewCandidates.filter(e => !isFullTextRead(e) && e.readStatus !== 'failed' && e.readStatus !== 'read')
   const weakTopicSelected = selected.filter((e) => (e.topicalPrecisionScore ?? e.relevanceScore ?? 0) < MIN_SELECTABLE_TOPICAL_PRECISION)
   const failedHighPriority = highPriority.filter((e) => e.readStatus === 'failed' || (e.readStatus === 'read' && !isFullTextRead(e)))
   const rawUnscreened = entries.filter((e) => !e.screeningStatus || e.screeningStatus === 'raw').length
@@ -238,7 +245,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
       ? ['Survey/review coverage is not required for general (web) research.']
       : [])
     : fail('review_source_coverage', [
-      `Only ${selectedReviewLike.length} selected review/survey source(s); target is at least ${minReviewLike}. Add survey/review/systematic overview papers before synthesis.`,
+      `Only ${selectedReviewLike.length} selected review/survey source(s)${minFullTextReads ? ' with full text read' : ''}; target is at least ${minReviewLike}. ${unreadReviews.length ? 'Read selected reviews first via read_corpus_item: '+unreadReviews.slice(0,3).map(e=>e.id).join(', ') : 'Add accessible survey/review papers before synthesis.'}`,
       ...entries.filter(e => isReviewLike(e) && e.screeningStatus === 'needs_review' && e.pinnedStatus !== 'rejected' && e.semanticOnTopic === true)
         .slice(0, 3).map(e => `Review candidate already in corpus: ${e.id}: ${e.title}. Relevance=${e.topicalPrecisionScore ?? 'unassessed'}, read=${e.readStatus ?? 'unread'}. Inspect with read_corpus_item and reassess relevance/date eligibility before another search. This is a candidate, not an accepted source; never select it just to meet the quota.`),
     ], Math.round(selectedReviewLike.length / minReviewLike * 100)))
@@ -324,8 +331,8 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
   const reportPath = path.join(researchDir(workspace, opts?.outputDir), 'report.md')
   if (fs.existsSync(reportPath)) {
     const report = fs.readFileSync(reportPath, 'utf-8')
-    let synthesisFailed = false
-    try { synthesisFailed = JSON.parse(fs.readFileSync(path.join(researchDir(workspace, opts?.outputDir), 'synthesis-attempts.json'), 'utf8')).status === 'failed' } catch {}
+    let synthesisFailed = /^## (Синтез требует проверки|Synthesis Requires Review)$/m.test(report)
+    try { synthesisFailed ||= JSON.parse(fs.readFileSync(path.join(researchDir(workspace, opts?.outputDir), 'synthesis-attempts.json'), 'utf8')).status === 'failed' } catch {}
     const headings = (report.match(/^##\s+/gm) || []).length
     const tables = (report.match(/^\|.+\|\s*$/gm) || []).length
     const markdownLinks = (report.match(/\[[^\]]+\]\((https?:\/\/|[^)#][^)]+)\)/g) || []).length
@@ -362,12 +369,14 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
     const structuredEnough = general
       ? tables >= 2
       : tables >= 8 && unavailableSection && metadataOnlyMentions >= 1
-    results.push(narrativeEnough && structuredEnough && interactiveEnough && !appendixHeavy && !evidenceDumpTooEarly && !synthesisFailed
+    const structure = narrativeEnough && structuredEnough && interactiveEnough && !appendixHeavy && !evidenceDumpTooEarly && !synthesisFailed
       ? pass('final_report_structure', 100)
       : fail('final_report_structure', [
         ...(synthesisFailed ? ['Automatic synthesis failed JSON/citation validation. Inspect synthesis-attempts.json and regenerate; do not present template-only sections as completed synthesis.'] : []),
         `report.md must be an interactive narrative synthesis${general ? ' (general/web shape)' : ''}: length=${report.length}, h2=${headings}, q_sections=${qSections}, analytical_sections=${analyticalSections}, table_rows=${tables}, markdown_links=${markdownLinks}, source_links=${sourceIdLinks}, local_artifact_links=${localArtifactLinks}, metadata_mentions=${metadataOnlyMentions}${appendixHeavy ? ', appendix appears too early' : ''}${evidenceDumpTooEarly ? ', evidence dump appears too early' : ''}${!general && !unavailableSection ? ', missing unavailable-source section' : ''}.`,
-      ], Math.min(100, Math.round(report.length / 60))))
+      ], Math.min(100, Math.round(report.length / 60)))
+    if (synthesisFailed) structure.synthesisFailed = true
+    results.push(structure)
   }
 
   const passed = results.filter((r) => r.passed).length
@@ -481,12 +490,17 @@ export function formatQualityGateUserStatus(
   workspace: string,
   outputDir?: string,
   lang: 'ru' | 'en' = 'ru',
+  afterReport = false,
 ): string | null {
   const snap = readQualityGateSnapshot(workspace, outputDir)
   if (!snap) return null
   const ru = lang === 'ru'
 
   if (snap.allPassed) {
+    if (afterReport) {
+      if (!isResearchReportReady(workspace, outputDir)) return null
+      return ru ? '✅ Отчёт готов и проверен.' : '✅ Report ready and verified.'
+    }
     return ru
       ? '✅ Проверки качества пройдены — формирую финальный отчёт…'
       : '✅ Quality checks passed — building the final report…'

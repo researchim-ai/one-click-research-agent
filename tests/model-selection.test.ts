@@ -144,3 +144,26 @@ it('selects architecture-matching ARM64 CPU/Vulkan/CUDA builds and resolves the 
  expect(resolveAsset(assets,'win-cuda-13-arm64')?.variant).toBe('win-cuda-13.5-arm64')
  expect(resolveAsset(assets,'win-cuda-13-x64')?.variant).toBe('win-cuda-13.6-x64')
 })
+
+it('uses the available single GPU with the most free memory unless pinned',()=>{
+ const res={...laptop,gpus:[{...laptop.gpus[0],vramFreeMb:512},{...laptop.gpus[0],index:1,vramFreeMb:7900}]}
+ expect(applyGpuPreferences(res,'single',null).gpus[0].index).toBe(1)
+ expect(applyGpuPreferences(res,'single',0).gpus[0].index).toBe(0)
+ expect(applyGpuPreferences(res,'single',99).gpus[0].index).toBe(1)
+ expect(applyGpuPreferences(res,'split').gpus).toHaveLength(2)
+})
+
+it.each([[8192,7168,12288],[8192,8192,14336],[12288,11264,8192],[12288,11264,12288]])(
+ 'selects a resident 128K profile when possible with %i MiB GPU, %i free VRAM and %i free RAM',(total,free,ram)=>{
+ const res={...laptop,ramAvailableMb:ram,gpus:[{...laptop.gpus[0],vramTotalMb:total,vramFreeMb:free}]}
+ const variants=evaluateVariants(res)
+ const selected=variants.filter(v=>v.recommended)
+ expect(selected).toHaveLength(1)
+ expect(selected[0].fits).toBe(true)
+ expect(selected[0].diskContext).toBeUndefined()
+ expect(selected[0].maxCtx).toBeGreaterThanOrEqual(131072)
+ const args=computeOptimalArgs(res,selected[0].quant)
+ expect(args.ctxSize).toBe(131072)
+ expect(args.nGpuLayers).toBeGreaterThan(0)
+ if(variants.some(v=>v.fits && v.bits>=3 && v.maxCtx>=131072))expect(selected[0].bits).toBeGreaterThanOrEqual(3)
+})

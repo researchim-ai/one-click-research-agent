@@ -241,7 +241,7 @@ export function nonArticlePage(markdown: string): 'challenge' | 'metadata' | nul
   if (/^https?:\/\/(?:www\.)?proceedings\.com\//i.test(url)
       && /Format:\*\*\s*PDF Paper Download/i.test(body)) return 'metadata'
   if (/^https?:\/\/link\.springer\.com\/(?:chapter|article)\//i.test(url)
-      && /^#{1,6}\s*(?:References|Bibliography)\s*\n/i.test(body)) return 'metadata'
+      && /^(?:[^#\n]{0,400}(?:equal contributions?|contributed equally)[^\n]{0,120}\s+)?#{1,6}\s*(?:References|Bibliography)\s*\n/i.test(body)) return 'metadata'
   if (/^https?:\/\/(?:www\.)?aclanthology\.org\/[^/?#]+\/?(?:[?#].*)?$/i.test(url)
       && /^Anthology ID:/mi.test(opening)) return 'metadata'
   if (/^https?:\/\/(?:www\.)?scitepress\.org\/Link\.aspx\?/i.test(url)

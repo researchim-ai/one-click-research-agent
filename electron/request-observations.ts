@@ -24,3 +24,38 @@ export function compactRequestObservations<T extends ContextMessage>(history: T[
   const obsolete = new Set(indices.slice(0, Math.max(0, indices.length-Math.max(1,keep))))
   return obsolete.size ? history.filter((_,i) => !obsolete.has(i)) : history
 }
+
+/** Run-local replay of task snapshots, keyed by the actual call object.
+ * IDs can be reused by the model. Never persist these copies or split a
+ * batch, and discard the whole optional prefix before pruning real history.
+ */
+export class TaskSnapshots {
+  private before = new WeakMap<object, ContextMessage>()
+  private size = 0
+
+  clear() {
+    this.before = new WeakMap()
+    this.size = 0
+  }
+
+  remember(call: object, snapshot: ContextMessage | undefined, limit: number) {
+    if (!snapshot?.content?.startsWith(OBSERVATION_MARKER) || snapshot.role !== 'user') return
+    const bytes = Buffer.byteLength(snapshot.content)
+    if (this.size + bytes > limit) this.clear()
+    if (bytes > limit) return
+    this.before.set(call, snapshot)
+    this.size += bytes
+  }
+
+  project(history: ContextMessage[]) {
+    if (!this.size) return history
+    const result: ContextMessage[] = []
+    for (const message of history) {
+      const first = message.role === 'assistant' && message.tool_calls?.[0]
+      const snapshot = first && this.before.get(first)
+      if (snapshot) result.push(snapshot)
+      result.push(message)
+    }
+    return result
+  }
+}

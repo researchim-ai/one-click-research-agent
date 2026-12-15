@@ -55,7 +55,28 @@ it('recognizes PDF word wraps without erasing negation, numeric ranges or inline
   expect(check('Range 1-2.')).toEqual([])
   expect(check('Range 1-3.')).not.toEqual([])
   for(const changed of [quote.replace(' not',''),quote.replace('18','19'),quote.replace('Top-5','Top5'),'Range 12.']) expect(check(changed)).not.toEqual([])
+  fs.appendFileSync(file,'\nWe did not com-\nplete the fine-\ntuning in 12 min-\nutes.')
+  fs.appendFileSync(file,'\nMeasured accuracy at 2-\nbit quantization.')
+  expect(check('Measured accuracy at 2-bit quantization.')).toEqual([])
+  expect(check('Measured accuracy at 4-bit quantization.')).not.toEqual([])
+  expect(check('Measured accuracy at 2bit quantization.')).not.toEqual([])
+  const mixed='We did not complete the fine-tuning in 12 minutes.'
+  expect(check(mixed)).toEqual([])
+  for(const changed of [mixed.replace('12','13'),mixed.replace(' not',''),mixed.replace('complete','com-plete-')])expect(check(changed)).not.toEqual([])
   fs.writeFileSync(file,body)
   expect(check(quote)).not.toEqual([])
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+it('recognizes escaped underscores in exported Markdown prose only',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'quote-escape-'))
+ const file=path.join(root,'paper.md')
+ const check=(quote:string)=>evidenceProvenanceIssues(root,{corpusIds:['doc'],quote} as any,[{id:'doc',localPath:'paper.md'}] as any)
+ const body='Evaluation of llama\\_2 showed no improvement. Literal `code\\_2`.'
+ try{
+  fs.writeFileSync(file,'Title: Paper\nFormat: markdown\n\n---\n\n'+body)
+  expect(check('Evaluation of llama_2 showed no improvement.')).toEqual([])
+  for(const changed of ['llama_3 showed no improvement.', 'llama_2 showed improvement.', 'Literal code_2.'])expect(check(changed)).not.toEqual([])
+  fs.writeFileSync(file,body)
+  expect(check('Evaluation of llama_2 showed no improvement.')).not.toEqual([])
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 })

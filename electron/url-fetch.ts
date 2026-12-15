@@ -1,4 +1,5 @@
-import { execFileSync } from 'child_process'
+import { tableMarkdown } from './research-tables'
+import { execFile, execFileSync } from 'child_process'
 
 // These libraries are imported at module scope so the Vite/Rollup electron bundler INLINES
 // them into the bundled main/worker output. Packaged builds ship no node_modules on disk, so
@@ -26,13 +27,11 @@ export interface FetchedPage {
   format: 'markdown' | 'text' | 'html'
 }
 
-function runScript(source: string, args: string[], timeoutMs = 30000): string {
-  return execFileSync(process.execPath, ['-e', source, ...args], {
-    encoding: 'utf-8',
-    timeout: timeoutMs,
-    maxBuffer: 1024 * 1024 * 30,
+function fetchOptions() {
+  return {
+    encoding: 'utf-8' as const, timeout: 30000, maxBuffer: 1024 * 1024 * 30,
     env: { ...process.env, FORCE_COLOR: '0', ELECTRON_RUN_AS_NODE: '1' },
-  })
+  }
 }
 
 // Network fetch ONLY. This runs in a spawned `node -e` process for timeout/crash isolation and
@@ -95,6 +94,16 @@ export function htmlToPage(html: string, finalUrl: string, contentType: string, 
       math.replaceWith(code)
     } else math.replaceWith(doc.createTextNode(String(presentation.textContent || '').replace(/\s+/g,' ').trim()))
   }
+  // Readability may discard captions and merge thead into tbody.
+  if (format !== 'html') for (const table of doc.querySelectorAll('table')) {
+    if (table.parentElement?.closest('table')) continue
+    const grid = tableMarkdown(table)
+    if (!grid) continue
+    const pre = doc.createElement('pre')
+    pre.setAttribute('data-research-table','true')
+    pre.textContent = grid
+    table.replaceWith(pre)
+  }
   const readable = isProbablyReaderable(doc)
   let article: any = null
   try { article = new Readability(doc).parse() } catch {}
@@ -106,6 +115,10 @@ export function htmlToPage(html: string, finalUrl: string, contentType: string, 
     content = article?.textContent || body?.textContent || ''
   } else {
     const td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' })
+    td.addRule('researchTable', {
+      filter: (node: Element) => node.nodeName === 'PRE' && node.hasAttribute('data-research-table'),
+      replacement: (_content: string, node: Element) => '\n\n'+node.textContent+'\n\n',
+    })
     content = td.turndown(article?.content || body?.innerHTML || '')
   }
   return {
@@ -124,7 +137,20 @@ export function htmlToPage(html: string, finalUrl: string, contentType: string, 
 }
 
 export function fetchUrl(url: string, format: 'markdown' | 'text' | 'html' = 'markdown'): FetchedPage | { error: string; contentTypeHint?: string; finalUrl?: string; contentType?: string; isBinary?: boolean } {
-  const out = runScript(FETCH_HTML_SCRIPT, [url])
+  const out = execFileSync(process.execPath, ['-e', FETCH_HTML_SCRIPT, url], fetchOptions())
+  return parseFetchedPage(out, url, format)
+}
+
+export function fetchMarkdownAsync(url: string, signal?: AbortSignal): Promise<ReturnType<typeof fetchUrl>> {
+  return new Promise(resolve => {
+    execFile(process.execPath, ['-e', FETCH_HTML_SCRIPT, url], {...fetchOptions(), signal}, (error, out) => {
+      if (error) resolve({error: signal?.aborted ? 'Canceled' : 'Page download failed: ' + (error.code ?? 'timeout')})
+      else resolve(parseFetchedPage(out, url, 'markdown'))
+    })
+  })
+}
+
+function parseFetchedPage(out: string, url: string, format: FetchedPage['format']): ReturnType<typeof fetchUrl> {
   let parsed: any
   try { parsed = JSON.parse(out) } catch (e: any) { return { error: 'fetch_url: failed to parse fetch output' } }
   if (parsed?.error && !parsed?.isBinary) return { error: parsed.error, finalUrl: parsed.finalUrl, contentType: parsed.contentType }

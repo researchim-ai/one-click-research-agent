@@ -1,3 +1,5 @@
+import { trialLaunchError } from './trial-cycle'
+import { experimentSource } from '../report-experiment'
 import { diskBrief, diskResearchView, nextDiskStep, repeatedBudgetRefusal, reportOnlyKickoff, reviewSearch, searchShare, SOURCE_LIMIT_NOTE } from './disk-research'
 import { hasPlanCheckpointRequest } from './research-checkpoints'
 import { directLoopbackFetch, isLoopbackHttp, serviceFetch } from './service-http'
@@ -6,7 +8,7 @@ import { withCapabilities } from './agent-capabilities'
 import { ManagedJobs } from './managed-jobs'
 import { PatchStore } from './structured-patch'
 import type { CommandReceipt } from './project-command-checks'
-import { retainRequestObservations, compactRequestObservations, OBSERVATION_MARKER } from './request-observations'
+import { TaskSnapshots, retainRequestObservations, compactRequestObservations, OBSERVATION_MARKER } from './request-observations'
 import { ResearchStagnationGuard } from './research-stagnation'
 import { SMALL_MODEL_WORKFLOW, smallModelCompletionGaps, repeatedCommandFailure, isPreciseCodingTask } from './small-model-task'
 import { inferenceToolDefinitions } from './inference-schema'
@@ -16,12 +18,12 @@ import { classifyLlmError, LlmHttpError } from './inference-errors'
 import { withCommandRuntime, type CommandProcessEvent } from './command-runner'
 import { withProjectToolPolicy, withProjectToolPermit } from './project-tool-policy'
 import { loadProjectContract, projectContractContext, evaluateProjectGates, prepareProjectCommand, finishProjectCommand, type ProjectContract } from './project-contract'
-import { taskAnswerLanguageIssue, preservesAnswerPayload, validateTaskLanguage, observedJsonFieldNames, localizeTaskStatusWords, alignRequiredAnswerCase } from './task-language'
+import { experimentLanguageIssue, taskAnswerLanguageIssue, preservesAnswerPayload, validateTaskLanguage, observedJsonFieldNames, localizeTaskStatusWords, alignRequiredAnswerCase } from './task-language'
 import { taskToolDefinitions, decodeTaskChecks } from './task-tools'
 import { recordExperiment } from './task-experiments'
-import { beginTask, updateTask, verifyTask, recheckTask, taskGaps, taskContext, addTaskObservation, taskInputDigest, type AgentTask } from './task-state'
+import { beginTask, updateTask, verifyTask, recheckTask, reportTrialGap, taskGaps, taskContext, addTaskObservation, taskInputDigest, type AgentTask } from './task-state'
 import { requestContextSummary } from './context-summary'
-import { DISCOVER_TOOLS, selectToolLoadout, scopedTools, findDeferredTools } from './tool-loadouts'
+import { DISCOVER_TOOLS, selectToolLoadout, scopedTools, findDeferredTools, repairPrefix, evidencePrefix, researchPrefixOrder } from './tool-loadouts'
 import { repairToolHistory, completedToolCalls, recentContextBoundary, partitionForSummary, projectContextToBudget, ContextBudgetError } from './context-projection'
 import { ToolRegistry, type ToolResult } from './tool-registry'
 import { canonicalWorkspaceIdentity } from './workspace-identity'
@@ -209,6 +211,8 @@ function resolveActiveSearchPolicy(ws: string, outputDir: string | null, userMes
 }
 
 interface AgentRunState {
+  synthesisGuard?: ResearchStagnationGuard
+  repeatedSynthesisFailure?: boolean
   finalAnswerOnly: boolean
   taskReviewedAfterInput: boolean
   deniedAttempts: Map<string, number>
@@ -219,7 +223,10 @@ interface AgentRunState {
   projectContract: ProjectContract | null
   declaredTools: any[] | null
   researchInspectionReads: number
+  researchFocusSearches: number
   activeToolDefs: any[] | null
+  wireTools?: { ordered: any[]; compact: boolean; tools: ReturnType<typeof inferenceToolDefinitions> }
+  repairCatalog?: { definitions: any[]; unavailable: string[] }
   activeToolCtxSmall: boolean | null
   toolPhaseKey: string
   toolPhase: string
@@ -242,6 +249,8 @@ interface AgentRunState {
   tokenRatioCalibrated: boolean
   calibratedRatio: number
   workspace: string
+  trialTimer?: ReturnType<typeof setTimeout>
+  trialExpired?: boolean
   currentAbort: AbortController | null
   cancelRequested: boolean
   heuristicCorrectionFactor: number
@@ -250,7 +259,7 @@ interface AgentRunState {
 }
 function createRunState(): AgentRunState {
   return {
-    finalAnswerOnly: false, taskReviewedAfterInput: false, researchInspectionReads: 0,
+    finalAnswerOnly: false, taskReviewedAfterInput: false, researchInspectionReads: 0, researchFocusSearches: 0,
     deniedAttempts: new Map(),
     projectContract: null, declaredTools: null, activeToolDefs: null, activeToolCtxSmall: null, toolPhaseKey: '', toolPhase: 'chat', discoveredTools: new Set(),
     requestedProtocol: 'auto', recoveringTask: false, journal: null,
@@ -314,7 +323,7 @@ function doEmit(e: AgentEvent): void {
   if (e.type === 'tool_outcome' && e.toolOutcome && !['denied','inactive_tool','invalid_arguments','canceled'].includes(e.toolOutcome.errorCode ?? '') && e.name && !['update_task', 'verify_task', 'record_experiment', 'discover_tools'].includes(e.name)) {
     const session = doGetSession()
     if (session.task) {
-      session.task = addTaskObservation(session.task, e.name, e.toolOutcome.content, !e.toolOutcome.isError, e.args, e.name === 'execute_command' ? runtime.commandReceipt : undefined)
+      session.task = addTaskObservation(session.task, e.name, e.toolOutcome.content, !e.toolOutcome.isError, e.args, e.name === 'execute_command' ? runtime.commandReceipt : undefined, runtime.workspace)
       publishTask(session)
     }
   }
@@ -441,9 +450,33 @@ function researchTitleFromOutputDir(outputDir: string): string {
   return slug.slice(0, 120) || 'Research Report'
 }
 
+// A saved draft is not necessarily ready. All tool paths must observe
+// post-generation checks before displaying the managed report.
+function deliverGeneratedReport(name: string, result: string, workspace: string) {
+  if (name !== 'generate_report' && name !== 'generate_evidence_report') return
+  const filePath = getGeneratedReportPath(result, workspace)
+  if (!filePath) return
+  const dir = runtime.activeResearchOutputDir
+  if (dir) {
+    if (filePath !== path.join(resolveResearchDir(workspace, dir), 'report.md')) return
+    if (!isResearchReportReady(workspace, dir)) {
+      const failure = readQualityGateSnapshot(workspace,dir)?.failed.find(f => f.gate === 'final_report_structure')
+      if (failure?.synthesisFailed) {
+        // Count actual failed generations only, not intervening inspections.
+        runtime.synthesisGuard ??= new ResearchStagnationGuard(1)
+        runtime.repeatedSynthesisFailure = runtime.synthesisGuard.observe(workspace, dir, 'synthesis', dir)
+      }
+      return
+    }
+    runtime.repeatedSynthesisFailure = false
+    runtime.synthesisGuard = undefined
+  }
+  doEmit({ type: 'open_file', filePath })
+}
+
 function isPlanApprovalMessage(text: string): boolean {
   const t = String(text || '').trim().toLowerCase()
-  return /^(дела[йе]?|сделай|давай|ок|окей|поехали|начинай|продолжай|утверждаю|утвердить|согласен|go|start|approved?|continue)\b/.test(t)
+  return /^(?:делай|сделай|давай|ок|окей|поехали|начинай|продолжай|утверждаю|утвердить|согласен|go|start|approved?|continue)(?:\s+(?:план|the plan))?[.!\s]*$/u.test(t)
 }
 
 function hasRecentPlanApprovalPrompt(messages: Message[]): boolean {
@@ -478,7 +511,7 @@ function formatPlanCheckpoint(workspacePath: string, outputDir: string | undefin
     '',
     '✅ Утвердить план и перейти к поиску источников',
     '✏️ Редактировать — что добавить, убрать или изменить в подзадачах?',
-    '📝 Расширить/сузить — нужны ли дополнительные или fewer подзадачи?',
+    '📝 Расширить/сузить — нужны ли больше или меньше подзадач?',
     '',
     'Жду вашего решения.',
   )
@@ -523,12 +556,7 @@ function followUpQualityGates(
 
   updateResearchWorkflowAfterTool(workspace, outputDir, toolName, { gateResults: snap.failed })
 
-  doEmit({
-    type: 'status',
-    content: onlyReportStructureFailed
-      ? '📝 Данные прошли gates; текущий report.md плохой — регенерирую narrative report.md…'
-      : '📝 Все gates пройдены — генерирую report.md…',
-  })
+  const lang = doGetConfig().appLanguage ?? 'ru'
   emitActivity('tool_exec', 'generate_evidence_report', outputDir)
   try {
     const genResult = executeTool('generate_evidence_report', {
@@ -542,8 +570,7 @@ function followUpQualityGates(
     doEmit({ type: 'tool_result', name: 'generate_evidence_report', result: genResult.slice(0, 4000) })
     const reportPath = getGeneratedReportPath(genResult, workspace)
     if (reportPath) {
-      doEmit({ type: 'open_file', filePath: reportPath })
-      doEmit({ type: 'status', content: `✅ Отчёт готов: \`${path.relative(workspace, reportPath)}\` — открываю в редакторе.` })
+      doEmit({ type: 'status', content: lang === 'ru' ? 'Проверяю итоговый отчёт…' : 'Checking the final report…' })
       updateResearchRunState(workspace, {
         outputDir,
         phase: 'report_generated',
@@ -567,12 +594,15 @@ function followUpQualityGates(
     const verifyResult = executeTool('run_quality_gates', verifyArgs, workspace)
     doEmit({ type: 'tool_call', name: 'run_quality_gates', args: verifyArgs })
     doEmit({ type: 'tool_result', name: 'run_quality_gates', result: verifyResult.slice(0, 4000) })
-    const finalStatus = formatQualityGateUserStatus(workspace, outputDir, doGetConfig().appLanguage ?? 'ru')
-    if (finalStatus) doEmit({ type: 'status', content: finalStatus })
+    if (reportPath && !verifyResult.startsWith('Error')) {
+      const finalStatus = formatQualityGateUserStatus(workspace, outputDir, lang, true)
+      if (finalStatus) doEmit({ type: 'status', content: finalStatus })
+      deliverGeneratedReport('generate_evidence_report', genResult, workspace)
+    }
 
     return `${result}\n\n---\n[Auto] ${genResult}\n\n---\n[Post-report verification]\n${verifyResult}`
   } catch (e: any) {
-    doEmit({ type: 'status', content: `⚠ Не удалось сгенерировать report.md: ${e.message ?? e}` })
+    doEmit({ type: 'status', content: lang === 'ru' ? `⚠ Не удалось подготовить отчёт. ${e.message ?? e}` : `⚠ Could not prepare the report. ${e.message ?? e}` })
     return result
   }
 }
@@ -699,7 +729,10 @@ function getSystemPrompt(brief = false): string {
   } catch {}
   const rendered = (brief && preset.id === 'universal' ? base : base + '\n\n' + preset.promptAddon) + '\n\n' + formatResearchProfileForPrompt(profile) + (skillPack ? '\n\n' + skillPack : '') + webSearchInfo + getOsInfo() + sourcesBlock + priorKnowledgeBlock
     + (runtime.currentBridge?.executionGuidance ? '\n\n## Execution permissions\n' + runtime.currentBridge.executionGuidance : '')
-  const prompt = rendered + (/^9B-/i.test(String(cfg.lastQuant ?? '')) ? SMALL_MODEL_WORKFLOW : '')
+  const guidance = cfg.selectedPreset === 'universal' && cfg.phaseToolLoadouts !== false
+    ? '\nUse workspace-relative paths (root is ".", never prefix its directory name). Batch independent known file reads in one response. Wait for results before dependent actions. Use discover_tools for missing capabilities such as academic indexes, background jobs and experiments. Keep progress brief and avoid repeating task state.'
+    : ''
+  const prompt = rendered + guidance + (/^9B-/i.test(String(cfg.lastQuant ?? '')) ? SMALL_MODEL_WORKFLOW : '')
   runtime.systemPromptBase = prompt
   return prompt
 }
@@ -750,7 +783,7 @@ function getDeclaredTools(): any[] {
 
 function emitToolLoadout(): void {
   const active = runtime.activeToolDefs ?? []
-  const rendered = compactSchemas() ? compactToolDefs(active) : active
+  const rendered = serializeTools(active)
   doEmit({ type: 'tool_loadout', toolLoadout: { phase: runtime.toolPhase,
     activeTools: active.map(t => t.function.name),
     deferredCount: scopedTools(getDeclaredTools(), runtime.activeSearchPolicy).length - active.length,
@@ -759,26 +792,48 @@ function emitToolLoadout(): void {
 }
 
 /** Refresh only at a model-turn boundary; an already committed tool batch keeps its loadout. */
-function refreshToolLoadout(): void {
+function refreshToolLoadout(keepRepairPrefix = false): void {
   const small = hasCompactContext()
   const managed = doGetConfig().phaseToolLoadouts !== false && runtime.researchContextMode !== 'off' && runtime.activeResearchOutputDir
   const spec = managed ? refreshResearchRunSpec(runtime.workspace, managed) : null
   // Context capacity is not tool-selection capacity. Small models and low-bit
   // 27B deployments need core tools + discovery even with a 128K window; sending
   // the whole catalog wastes prefill time on their CPU-offloaded layers.
-  const scopedChat = small || doGetConfig().diskBackedInference || /^(?:9B-|27-UD-(?:IQ2|Q2)_)/i.test(String(doGetConfig().lastQuant ?? ''))
+  const cfg = doGetConfig()
+  const universal = !managed && cfg.selectedPreset === 'universal'
+  const lightweight = small || cfg.diskBackedInference || /^(?:9B-|27-UD-(?:IQ2|Q2)_)/i.test(String(cfg.lastQuant ?? ''))
+  const scopedChat = universal || lightweight
   const phase = spec?.state ?? (scopedChat && doGetConfig().phaseToolLoadouts !== false ? 'CHAT' : undefined)
   const actions = spec ? allowedActionsForState(spec.state, spec.lastGateFailures)
-    : phase === 'CHAT' ? ['read_file', 'write_file', 'edit_file', 'list_directory', 'find_files', 'execute_command', 'append_file', 'create_directory'] : undefined
+    : phase === 'CHAT' ? ['read_file', 'write_file', 'edit_file', 'list_directory', 'find_files', 'execute_command', 'append_file', 'create_directory',
+      ...(universal && !lightweight ? ['smart_search', 'search_web', 'search_arxiv', 'fetch_url', 'parse_document',
+        ...cfg.customTools.filter(tool => tool.enabled).map(tool => tool.name)] : [])] : undefined
   const commitEvidence = Boolean(managed && runtime.researchInspectionReads >= 8)
-  const key = JSON.stringify([phase ?? 'chat', actions ?? [], runtime.activeSearchPolicy, commitEvidence])
-  if (runtime.toolPhaseKey !== key) runtime.discoveredTools.clear()
+  const allowPassageSearch = commitEvidence && runtime.researchFocusSearches < 2
+  const trial = !!doGetSession().task?.reportTrial
+  const key = JSON.stringify([trial,phase ?? 'chat', actions ?? [], runtime.activeSearchPolicy, commitEvidence, allowPassageSearch])
+  if (runtime.toolPhaseKey !== key) {
+    runtime.discoveredTools.clear()
+    runtime.wireTools = undefined
+  }
+  if (trial) runtime.discoveredTools.add('record_experiment')
   const changed = runtime.toolPhaseKey !== key || !runtime.activeToolDefs || runtime.activeToolCtxSmall !== small
   runtime.toolPhaseKey = key; runtime.toolPhase = phase ?? 'chat'; runtime.activeToolCtxSmall = small
   runtime.activeToolDefs = selectToolLoadout(getDeclaredTools(), { phase, actions,
     allowedSearchTools: runtime.activeSearchPolicy, activated: runtime.discoveredTools }).active
-  if (commitEvidence) runtime.activeToolDefs = scopedTools(getDeclaredTools(), runtime.activeSearchPolicy).filter(t => ['record_evidence','extract_evidence_from_corpus_item','find_files','update_task'].includes(t.function.name))
-  if (changed) emitToolLoadout()
+  if (commitEvidence) runtime.activeToolDefs = scopedTools(getDeclaredTools(), runtime.activeSearchPolicy).filter(t => ['record_evidence','extract_evidence_from_corpus_item','update_task'].includes(t.function.name) ||
+    (allowPassageSearch && t.function.name==='find_files'))
+  const previous = runtime.repairCatalog?.definitions
+  runtime.repairCatalog = undefined
+  if (keepRepairPrefix && !small && !commitEvidence && !runtime.discoveredTools.size) {
+    runtime.repairCatalog = evidencePrefix(runtime.activeToolDefs!, getBuiltinToolDefinitions(doGetConfig()), phase)
+  }
+  if (!runtime.repairCatalog && keepRepairPrefix && phase === 'GATES_FAILED' && !small && !commitEvidence && !runtime.discoveredTools.size) {
+    const active = runtime.activeToolDefs!
+    const unavailable = previous && repairPrefix(previous, active)
+    runtime.repairCatalog = previous && unavailable ? {definitions:previous, unavailable} : {definitions:active, unavailable:[]}
+  }
+  if (changed || Boolean(previous) !== Boolean(runtime.repairCatalog)) emitToolLoadout()
 }
 
 function compactSchemas() {
@@ -786,7 +841,35 @@ function compactSchemas() {
 }
 function getAllTools(): any[] {
   if (!runtime.activeToolDefs || runtime.activeToolCtxSmall !== hasCompactContext()) refreshToolLoadout()
-  return compactSchemas() ? compactToolDefs(runtime.activeToolDefs!) : runtime.activeToolDefs!
+  return runtime.activeToolDefs!
+}
+
+// Only wire serialization and its token budget see the retained schemas.
+// The registry, discovery, permissions and UI always use the current loadout.
+function serializeTools(active: any[]) {
+  const catalog = runtime.repairCatalog
+  const selected = catalog?.definitions ?? active
+  const compact = Boolean(compactSchemas())
+  const previous = runtime.wireTools
+  // Only rank current definitions. Newly discovered tools go after the
+  // existing prefix, even if they precede it in the registry.
+  const ordered = runtime.toolPhase === 'chat' || runtime.toolPhase === 'CHAT'
+    ? [...selected] : researchPrefixOrder(selected)
+  if (previous && runtime.discoveredTools.size) {
+    const ranks = new Map(previous.ordered.map((tool,i)=>[tool.function.name,i]))
+    ordered.sort((a,b)=>(ranks.get(a.function.name) ?? ranks.size) - (ranks.get(b.function.name) ?? ranks.size))
+  }
+  // Definitions are immutable within the run. Budget checks, telemetry and
+  // transport can share the schema conversion only for the same references.
+  if (previous?.compact === compact && previous.ordered.length === ordered.length &&
+      ordered.every((tool,i)=>tool === previous.ordered[i])) return previous.tools
+  const tools = inferenceToolDefinitions(compact ? compactToolDefs(ordered) : ordered)
+  runtime.wireTools = { ordered, compact, tools }
+  return tools
+}
+
+function requestToolDefinitions() {
+  return serializeTools(getAllTools())
 }
 
 function validateActiveTool(name: string, args: unknown): ToolResult | null {
@@ -809,6 +892,7 @@ function discoverTools(args: { query?: string; tool_names?: string[]; max_result
   for (const tool of found) runtime.discoveredTools.add(tool.function.name)
   const active = new Set([...(runtime.activeToolDefs ?? []).map(t => t.function.name), ...found.map(t => t.function.name)])
   runtime.activeToolDefs = scopedTools(getDeclaredTools(), runtime.activeSearchPolicy).filter(t => active.has(t.function.name))
+  runtime.repairCatalog = undefined
   emitToolLoadout()
   return JSON.stringify({ activated: found.map(t => ({ name: t.function.name, description: t.function.description })),
     note: 'Full argument schemas are active for the next model request. Existing approvals and source policy remain in force.' })
@@ -856,6 +940,18 @@ async function executeAgentTool(name: string, args: Record<string, any>, apiUrl:
       return taskContext(session.task)
     }
     const custom = doGetConfig().customTools.find(tool => tool.enabled && tool.name === name)
+    const launches = name==='execute_command' || name==='start_job' || !!custom
+    const task = doGetSession().task
+    if (task?.reportTrial?.budget && runtime.jobs?.running.length && (launches || name==='record_experiment')) {
+      return {content:'Error: Wait for the active job before another launch or changing the trial.',isError:true,errorCode:'invalid_arguments'}
+    }
+    if (launches && task?.reportTrial) {
+      const experiments=task.experiments ?? []
+      const issue=trialLaunchError(task)
+      if (issue) return {content:'Error: '+issue,isError:true,errorCode:'invalid_arguments'}
+      if (!experiments.some(e=>e.status==='running' || e.status==='concluded') && experiments.filter(e=>e.status==='planned').length!==1)
+        return {content:'Error: Before the trial use record_experiment action plan with a declared criterion_id. If several plans exist, start one explicitly.',isError:true,errorCode:'invalid_arguments'}
+    }
     if (policyAliases.some(n => runtime.projectContract?.approvalTools.includes(n)) || needsApprovalForTool(name, !!custom, args)) {
       const approved = await doRequestApproval(name, args)
       if (runtime.cancelRequested || doIsCancelRequested()) {
@@ -871,15 +967,21 @@ async function executeAgentTool(name: string, args: Record<string, any>, apiUrl:
     if (name === 'record_experiment') {
       const session = doGetSession()
       if (!session.task) throw new Error('No active task')
-      const languageError = [args.hypothesis, args.method, args.success_criterion, args.conclusion].filter(Boolean)
-        .map(reason => validateTaskLanguage({ reason }, doGetConfig().appLanguage)).find(Boolean)
+      const languageError = experimentLanguageIssue(args, doGetConfig().appLanguage)
       if (languageError) return { content: 'Error: ' + languageError, isError: true, errorCode: 'invalid_arguments' }
       session.task = recordExperiment(session.task, args as import('./task-experiments').ExperimentInput)
       publishTask(session)
       return taskContext(session.task)
     }
-    if (['execute_command','start_job'].includes(name)) {
+    if (launches) {
       const session = doGetSession(), experiments = session.task?.experiments ?? []
+      const budget=session.task?.reportTrial?.budget
+      if (budget && session.task) {
+        const issue=trialLaunchError(session.task)
+        if (issue) return {content:'Error: '+issue,isError:true,errorCode:'invalid_arguments'}
+        budget.used++
+        publishTask(session)
+      }
       const queued = experiments.filter(e => e.status === 'planned')
       if (session.task && queued.length === 1 && !experiments.some(e => e.status === 'running')) {
         session.task = recordExperiment(session.task, { action: 'start', id: queued[0].id })
@@ -894,6 +996,10 @@ async function executeAgentTool(name: string, args: Record<string, any>, apiUrl:
         if (custom) return executeCustomTool(custom, args, runtime.workspace)
         if (isAsyncTool(name)) return executeToolAsync(name, args, runtime.workspace, {
           apiUrl, temperature: getBaseTemperature(), allowedSearchTools: runtime.activeSearchPolicy,
+          signal: runtime.cancellation.signal,
+          onFullText: (index, total, title) => emitActivity('tool_exec', doGetConfig().appLanguage === 'ru'
+            ? `Читаю полные тексты · ${index} из ${total}`
+            : `Reading full texts · ${index} of ${total}`, title),
         })
         return executeTool(name, args, runtime.workspace)
       })
@@ -1476,7 +1582,7 @@ async function streamLlmResponse(
     body: JSON.stringify({
       model: 'qwen',
       messages: cleanMsgs,
-      tools: inferenceToolDefinitions(getAllTools()),
+      tools: runtime.finalAnswerOnly ? undefined : requestToolDefinitions(),
       tool_choice: runtime.finalAnswerOnly ? 'none' : 'auto',
       temperature: temp,
       // Full author-recommended sampling set for the active Qwen3.8 mode. top_k/min_p/repeat_penalty
@@ -1809,12 +1915,16 @@ function estimateContextTokens(msgs: Message[]): number {
   return Math.ceil(estimateContextTokensRaw(msgs) * runtime.heuristicCorrectionFactor)
 }
 
-async function countContextTokensAccurate(msgs: Message[]): Promise<number> {
-  const toolText = JSON.stringify(inferenceToolDefinitions(getAllTools()))
+async function measureToolSchemas(): Promise<void> {
+  if (runtime.finalAnswerOnly) return
+  const toolText = JSON.stringify(requestToolDefinitions())
   if (runtime.toolTokenCache?.text !== toolText) {
     const count = await countTokensViaServer(toolText)
     if (count !== null) runtime.toolTokenCache = { text: toolText, count }
   }
+}
+
+async function countContextTokensAccurate(msgs: Message[]): Promise<number> {
   const fullText = msgs.map((m) => {
     let s = `<|${m.role}|>\n${m.content ?? ''}`
     if (m.tool_calls) s += '\n' + JSON.stringify(m.tool_calls)
@@ -1843,7 +1953,8 @@ async function countContextTokensAccurate(msgs: Message[]): Promise<number> {
 }
 
 function toolsOverheadTokens(): number {
-  const text = JSON.stringify(inferenceToolDefinitions(getAllTools()))
+  if (runtime.finalAnswerOnly) return 256
+  const text = JSON.stringify(requestToolDefinitions())
   return (runtime.toolTokenCache?.text === text ? runtime.toolTokenCache.count : estimateTokens(text)) + 256
 }
 
@@ -1895,6 +2006,15 @@ function dynamicToolResultLimit(): number {
 }
 
 function smartTruncateToolResult(toolName: string, result: string, maxChars: number): string {
+  // The next general request includes the authoritative task state. Avoid
+  // sending the same snapshot again for each successful change in a batch.
+  if ((toolName === 'update_task' || toolName === 'record_experiment') &&
+      result.startsWith('[Task state —') && !hasCompactContext()) {
+    const task = runtime.currentBridge?.getSession().task
+    if (task?.protocol === 'general' && result === taskContext(task)) {
+      return toolName + ' succeeded. See latest task state.'
+    }
+  }
   if (isResearchContextTool(toolName)) {
     return compressResearchToolResult(toolName, result, maxChars)
   }
@@ -2650,6 +2770,7 @@ async function manageContext(
   // short English sample can overestimate a large Russian request by tens of
   // thousands of tokens; the initial smoothed heuristic must not reject it.
   if (tokens > budget * compressAt && runtime.tokenizeAvailable !== false) {
+    await measureToolSchemas()
     tokens = await countContextTokensAccurate(msgs)
     if (runtime.tokenizeAvailable === true) {
       const raw = estimateContextTokensRaw(msgs)
@@ -2842,7 +2963,7 @@ function getProjectContext(ws: string): string {
 
     // Build full context (cached at max detail level)
     const tree = executeTool('list_directory', { depth: 2 }, ws)
-    let ctx = `## Project: ${ws}\n\`\`\`\n${tree}\n\`\`\`\n`
+    let ctx = `## Project: ${ws}\nPaths below are relative to ".". Pass the exact child paths to tools, without the project folder prefix.\n\`\`\`\n${tree}\n\`\`\`\n`
 
     const fs = require('fs')
     const path = require('path')
@@ -2934,6 +3055,21 @@ export function resetAgent(ws: string) {
 
 export function isCancelRequested(): boolean {
   return runScope.getStore()?.cancelRequested ?? [...activeRunStates.values()].some(s => s.cancelRequested)
+}
+
+function armTrialDeadline(task:AgentTask) {
+  const state=runScope.getStore()!
+  clearTimeout(state.trialTimer)
+  const budget=task.reportTrial?.budget
+  if (!budget) return
+  const stop=()=>{
+    if (state.cancelRequested) return
+    state.trialExpired=true
+    abortRun(state)
+  }
+  const remaining=budget.deadline-Date.now()
+  if (remaining<=0) stop()
+  else state.trialTimer=setTimeout(stop,remaining)
 }
 
 function abortRun(state: AgentRunState): void {
@@ -3150,16 +3286,23 @@ export class AgentEngine {
       Object.assign(session, restored.session)
       state.recoveringTask = restored.recovered
       bridge.emit({ type: 'inbox', inbox: journal.pendingInputs() })
-      const result = await runScope.run(state, () => config.withRunConfig(snapshot, () =>
+      let result = await runScope.run(state, () => config.withRunConfig(snapshot, () =>
         withSourceScope(canonicalWorkspace, () => {
           if (session.sources) getSourceTracker(session.id).restore(session.sources)
           sourcesReady = true
           return withLlmEndpoint(bridge.getApiUrl(), () => withProjectToolPolicy(state.projectContract!, () => withCommandRuntime({ signal: state.cancellation.signal, onProcess: bridge.onCommandProcess, onProgress: commandProgress => doEmit({ type: 'command_progress', name: state.activeCommandTool ?? 'execute_command', commandProgress }) }, () => withWebSearchRuntime({ ensure: bridge.ensureWebSearch, signal: state.cancellation.signal, progress: () => emitActivity('tool_exec', nativeSearchDetail(nativeSearchService().snapshot(), snapshot.appLanguage)) }, () => withCapabilities(capabilities, () => withDurableRun(journal, () => runAgentWithEndpoint(userMessage, ws, bridge)))))))
         })))
+      clearTimeout(state.trialTimer)
       await jobs.dispose()
       await releaseNativeSearch()
       if (session.task) {
-        if (result === 'Canceled') session.task.status = 'canceled'
+        if (state.trialExpired) {
+          result = snapshot.appLanguage==='ru' ? 'Время эксперимента истекло. Предыдущие измерения сохранены.' : 'Experiment time limit reached. Previous observations were saved.'
+          session.task.status='blocked'
+          session.task.reason=result
+          session.task.reasonCode='criteria_incomplete'
+          bridge.emit({type:'response',content:result,done:true})
+        } else if (result === 'Canceled') session.task.status = 'canceled'
         else if (/^Error:/.test(result)) { session.task.status = 'failed'; session.task.reason = result.slice(0, 1000); session.task.reasonCode = 'runtime_error' }
         else if (result.includes('Reached maximum iterations. Stopping.')) session.task.status = 'iteration_limit'
         if (session.task.status !== 'completed') session.task.completion = 'partial'
@@ -3179,6 +3322,7 @@ export class AgentEngine {
       }
       throw error
     } finally {
+      clearTimeout(state.trialTimer)
       try { await jobs.dispose(); await releaseNativeSearch() } finally { try { journal.close() } finally {
         if (state.researchLease) activeResearchRunDirs.delete(state.researchLease)
         activeRunStates.delete(key)
@@ -3202,6 +3346,7 @@ function consumeInbox(session: Session, messages: Message[], mode: InboxMessage[
     } else if (mode === 'followup') {
       if (session.task) session.taskHistory = [...(session.taskHistory ?? []), session.task].slice(-8)
       session.task = beginTask(undefined, item.text, runtime.activeResearchOutputDir ? 'research' : 'general')
+      armTrialDeadline(session.task)
       session.task.language = doGetConfig().appLanguage
       session.task.projectGates = evaluateProjectGates(runtime.projectContract!, session.task, runtime.workspace)
     }
@@ -3276,7 +3421,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   const wantsResearch = runtime.requestedProtocol === 'research' || explicitNewRun
     || (!generalContinuation && isResearchResumeMessage(userMessage))
   const finishedResearch = pinnedResearchDir && isResearchReportReady(ws, pinnedResearchDir)
-  const detached = runtime.requestedProtocol === 'general' || (finishedResearch && !wantsResearch)
+  const detached = runtime.requestedProtocol === 'general' || !!experimentSource(userMessage) || (finishedResearch && !wantsResearch)
   runtime.activeResearchOutputDir = detached ? null : pinnedResearchDir || resolveResearchOutputDir(ws, messages, userMessage)
   if (runtime.activeResearchOutputDir) {
     const dir = resolveResearchDir(ws, runtime.activeResearchOutputDir)
@@ -3298,6 +3443,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   })
   if (!runtime.activeResearchOutputDir) runtime.researchContextMode = 'off'
   runtime.activeToolDefs = null
+  runtime.wireTools = undefined
+  runtime.repairCatalog = undefined
   if (runtime.activeResearchOutputDir) {
     // Recover legacy runs as well: the durable task objective retains the original
     // kickoff even when resume compaction removed its chat turn.
@@ -3308,13 +3455,16 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     if (screening) ensureResearchRunSpec(ws, runtime.activeResearchOutputDir, { requestedScreenParams: screening })
   }
   const previousTask = session.task
-  session.task = beginTask(previousTask, userMessage, runtime.activeResearchOutputDir ? 'research' : 'general', runtime.recoveringTask)
+  session.task = beginTask(experimentSource(userMessage) && !runtime.recoveringTask ? undefined : previousTask, userMessage, runtime.activeResearchOutputDir ? 'research' : 'general', runtime.recoveringTask)
+  armTrialDeadline(session.task)
   if (previousTask && previousTask.id !== session.task.id) session.taskHistory = [...(session.taskHistory ?? []), previousTask].slice(-8)
   session.task.language = doGetConfig().appLanguage
   session.task.projectGates = evaluateProjectGates(runtime.projectContract!, session.task, ws)
   publishTask(session)
   const resumeLike = isResearchResumeMessage(userMessage)
-  const approvalLike = isPlanApprovalMessage(userMessage)
+  // A continuation after screening or reading must not rewind the workflow.
+  const savedPhase = runtime.activeResearchOutputDir && readResearchRunSpec(ws, runtime.activeResearchOutputDir)?.state
+  const approvalLike = isPlanApprovalMessage(userMessage) && (!savedPhase || savedPhase === 'INIT' || savedPhase === 'PLANNED')
   const approvalPromptPending = hasRecentPlanApprovalPrompt(messages as Message[])
   const hasSavedPlan = Boolean(runtime.activeResearchOutputDir && parsePlan(ws, runtime.activeResearchOutputDir).length > 0)
   const { planApproved, planBootstrapApproved, researchResume } = decideResearchCommandIntent({
@@ -3337,6 +3487,10 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       type: 'status',
       content: `✅ План утверждён. Перехожу к поиску источников для \`${runtime.activeResearchOutputDir}\`.`,
     })
+    const bounds = spec.requestedScreenParams
+    const dates = bounds?.fromDate || bounds?.toDate
+      ? 'Keep the requested dates: ' + (bounds.fromDate ?? 'unbounded') + '..' + (bounds.toDate ?? 'unbounded') + '.'
+      : 'Preserve the original date instructions. Do not invent a date filter.'
     messages.push({
       role: 'user',
       content: [
@@ -3344,7 +3498,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         `The user approved the saved plan for output_dir: "${runtime.activeResearchOutputDir}".`,
         formatWorkflowGuidance(spec),
         'Do not restate the plan and do not ask for approval again.',
-        `Next action: call one focused search tool now (${searchToolHint(runtime.activeSearchPolicy)}) with a query derived from the approved plan and 2024-2026 date range. After search results, build_corpus and screen_corpus for the same output_dir.`,
+        `Next action: call one focused search tool now (${searchToolHint(runtime.activeSearchPolicy)}) with a query derived from the approved plan. ${dates} After search results, build_corpus and screen_corpus for the same output_dir.`,
       ].join('\n'),
     })
   }
@@ -3577,12 +3731,14 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   // from assistant tool calls already stored in the session. This prevents one extra replay
   // of the stale batch immediately after upgrading an in-progress run.
   let restoredSearchSigs = persistedSearchState?.searchSignatures ?? []
-  if (restoredSearchSigs.length === 0) {
+  if (persistedSearchState?.searchSignatures == null) {
+    const successfulCalls = new Set(messages.filter(m => m.role === 'tool' && m.tool_call_id &&
+      m.content && !/^(?:Error|Duplicate search:)/i.test(m.content.trim())).map(m => m.tool_call_id))
     for (const message of messages) {
       if (message.role !== 'assistant' || !message.tool_calls) continue
       for (const call of message.tool_calls) {
         const name = call.function?.name
-        if (!name || !SEARCH_LOOP_TOOLS.has(name)) continue
+        if (!name || !SEARCH_LOOP_TOOLS.has(name) || !successfulCalls.has(call.id)) continue
         try {
           const args = typeof call.function.arguments === 'string'
             ? JSON.parse(call.function.arguments)
@@ -3614,12 +3770,14 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   /**
    * For a search tool call: returns a forward directive (and marks it as a duplicate)
    * when the EXACT same search already ran this run, or null for a fresh search that
-   * should execute normally. First sight of a query is recorded and allowed through.
+   * should execute normally. Only commit a fresh signature after a successful tool result.
    */
-  const duplicateSearchDirective = (name: string, args: any): string | null => {
+  const trackSearchResult = (name: string, args: any, phase: 'check' | 'commit'): string | null => {
     if (!SEARCH_LOOP_TOOLS.has(name)) return null
     const policy = runtime.activeResearchOutputDir ? readResearchRunSpec(runtime.workspace,runtime.activeResearchOutputDir)?.requestedScreenParams : undefined
     const next = registerResearchSearch([...executedSearchSigs], duplicateSearchHits, name, researchSearchArguments(name,args || {},policy))
+    if (phase === 'check' && !next.duplicate) return null
+    if (phase === 'commit' && next.duplicate) return null
     executedSearchSigs.clear()
     for (const sig of next.signatures) executedSearchSigs.add(sig)
     duplicateSearchHits = next.duplicateHits
@@ -3830,11 +3988,13 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   const integrityStagnation = new ResearchStagnationGuard()
   const researchFocusMarker = '[Runtime research focus]'
   function clearResearchFocus(): void {
+    runtime.researchFocusSearches = 0
     for (let i=messages.length-1;i>=0;i--) if(messages[i].role==='user' && messages[i].content?.startsWith(researchFocusMarker)) messages.splice(i,1)
   }
   function recordResearchInspection(tool: string, result: string): void {
     if (!runtime.activeResearchOutputDir) return
-    if (['record_evidence','extract_evidence_from_corpus_item'].includes(tool) && /^Recorded evidence /.test(result)) {
+    if (tool === 'find_files' && runtime.researchInspectionReads >= 8) runtime.researchFocusSearches++
+    if (['record_evidence','extract_evidence_from_corpus_item'].includes(tool) && /^(Recorded|Updated) evidence /.test(result)) {
       runtime.researchInspectionReads = 0
       clearResearchFocus()
     }
@@ -3845,12 +4005,20 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
   let completionHistoryBoundary: number | undefined
   const diskDir = runtime.activeResearchOutputDir
   // A plan checkpoint can split one managed run across multiple chat turns.
-  const brief = diskDir && doGetConfig().diskBackedInference && runtime.researchContextMode !== 'off'
+  const managedBrief = diskDir && runtime.researchContextMode !== 'off'
     && doGetConfig().phaseToolLoadouts !== false && !doGetConfig().approvalForPlans
     ? diskBrief(userMessage, diskDir) ?? messages.slice().reverse()
         .filter(m=>m.role==='user' && m.content?.startsWith('# Start managed research run'))
         .map(m=>diskBrief(m.content!,diskDir)).find(b=>b?.deep)
     : undefined
+  // The run contract determines automatic steps. Loading weights from SSD
+  // is independent of permission to advance a deep full-text investigation.
+  const autoDeep = managedBrief?.deep && !managedBrief.planReview && userMessage.startsWith('# Start managed research run')
+  const brief = doGetConfig().diskBackedInference || autoDeep ? managedBrief : undefined
+  const snapshots = new TaskSnapshots()
+  const replayTask = () => session.task?.protocol === 'general' && !hasCompactContext() && !runtime.finalAnswerOnly
+  let allowSharedSchemas = true
+  const unavailableHelpers = () => runtime.repairCatalog?.unavailable
   const requestView = (history: Message[]) => {
     const managedResearch = session.task?.protocol === 'research' && Boolean(runtime.activeResearchOutputDir)
     if (managedResearch && runtime.activeResearchOutputDir
@@ -3861,28 +4029,38 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       return withLiveSearchGuidance(appendResearchTail(researchCompletionHistory(history,completionHistoryBoundary)), managedResearch)
     }
     completionHistoryBoundary = undefined
-    if (managedResearch && diskDir && brief) return withLiveSearchGuidance(diskResearchView(history,ws,diskDir,brief),true)
-    const request = appendResearchTail(history)
-    const projected = managedResearch
-      ? retainRequestObservations(history, request, Math.min(10000, Math.max(1000, Math.floor(getMessageBudget()*runtime.calibratedRatio*.12)))) : request
-    return withLiveSearchGuidance(projected, managedResearch)
+    if (replayTask()) {
+      const view = snapshots.project(history)
+      return withLiveSearchGuidance(retainRequestObservations(view, appendResearchTail(view), 26000), false)
+    }
+    if (managedResearch) {
+      const view = diskDir && brief ? diskResearchView(history,ws,diskDir,brief)
+        : retainRequestObservations(history, appendResearchTail(history), Math.min(10000, Math.max(1000, Math.floor(getMessageBudget()*runtime.calibratedRatio*.12))))
+      const tail = view.at(-1)
+      const unavailable = unavailableHelpers()
+      if (unavailable?.length && tail?.content?.startsWith(OBSERVATION_MARKER) && view !== history) {
+        view[view.length-1] = {...tail, content:tail.content+'\nUnavailable this turn: '+unavailable.join(', ')+'.'}
+      }
+      return withLiveSearchGuidance(view,true)
+    }
+    return withLiveSearchGuidance(appendResearchTail(history), false)
   }
   for (let i = 0; i < getMaxIterations(); i++) {
     if (doIsCancelRequested()) {
-      doEmit( { type: 'status', content: '⏹ Запрос агента остановлен пользователем' })
+      if (!runtime.trialExpired) doEmit( { type: 'status', content: '⏹ Запрос агента остановлен пользователем' })
       session.updatedAt = Date.now()
       doSaveSession(session)
       return 'Canceled'
     }
 
     runtime.journal!.assertHealthy()
-    if (consumeInbox(session, messages, 'steer')) { duplicateSearchHits = 0; runtime.researchInspectionReads = 0; clearResearchFocus() }
+    if (consumeInbox(session, messages, 'steer')) { snapshots.clear(); duplicateSearchHits = 0; runtime.researchInspectionReads = 0; clearResearchFocus() }
     // Insert only between complete tool batches, preserving tool-call/result pairs.
     if (runtime.activeResearchOutputDir && runtime.researchInspectionReads >= 8 && !messages.some(m=>m.role==='user'&&m.content?.startsWith(researchFocusMarker))) {
-      messages.push({role:'user',content:researchFocusMarker+' Eight full-text excerpts have been inspected without saving evidence. Save ONE source-scoped observation now with record_evidence or extract_evidence_from_corpus_item, an exact contiguous quote from inspected text, its corpus ID and plan item. Preserve qualifiers and numbers. This is an incremental note, not a final conclusion. Use find_files type content on a specific source file to locate a missing supporting passage instead of paging through entire papers. Continue broad reading after that note. If no claim can be grounded, use update_task status blocked with the specific missing evidence; never invent a claim or quote to satisfy this focus step.'})
+      messages.push({role:'user',content:researchFocusMarker+' Eight full-text excerpts have been inspected without saving evidence. Use extract_evidence_from_corpus_item now for one NEW finding with corpus_id, plan_item_id, claim and a contiguous exact quote. Omit claim_id for new findings. Preserve qualifiers and numbers. This is an incremental note, not a final conclusion. Only if needed and available, use find_files type content on a specific file up to twice to locate an exact passage. Then save a supported finding or explain the gap. Continue broad reading after that note. If no claim can be grounded, use update_task status blocked with the specific missing evidence; never invent a claim or quote to satisfy this focus step.'})
       doEmit({type:'status',content:doGetConfig().appLanguage==='ru'?'Фиксирую доказательства из прочитанных фрагментов перед дальнейшим чтением…':'Recording evidence from inspected passages before further reading…'})
     }
-    refreshToolLoadout()
+    refreshToolLoadout(allowSharedSchemas && !!managedBrief?.deep && session.task?.protocol === 'research' && !session.task.directions?.length)
     runtime.finalAnswerOnly = false
     if (runtime.taskReviewedAfterInput && session.task?.protocol === 'general' && session.task.status === 'running'
       && session.task.criteria.length > 0 && taskGaps(session.task).length === 0) {
@@ -3910,6 +4088,15 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       const spec = readResearchRunSpec(runtime.workspace, runtime.activeResearchOutputDir)
       const duplicateLoop = duplicateSearchHits >= 6 && (Number(spec?.searchCallsTotal) || 0) <= (Number(spec?.searchCallsAtLastBuild) || 0)
       const discovery = JSON.stringify({ sources: getSourceTracker(session.id).exportForIpc().map(s => s.url).sort(), directions: session.task.directions })
+      if (runtime.repeatedSynthesisFailure && snapshot?.failed.some(f=>f.gate==='final_report_structure')) {
+        session.task.status = 'blocked'
+        session.task.completion = 'partial'
+        session.task.reasonCode = 'research_stalled'
+        session.task.reason = doGetConfig().appLanguage === 'ru'
+          ? 'Две попытки подготовить выводы по тем же данным не прошли проверку. Черновик и источники сохранены. Подробности в synthesis-attempts.json.'
+          : 'Two attempts to synthesize the same evidence failed validation. Draft and sources saved. See synthesis-attempts.json.'
+        return finishTaskPause(session, messages)!
+      }
       if (duplicateLoop || integrityStagnation.observe(runtime.workspace, runtime.activeResearchOutputDir, blockers, discovery)) {
         session.task.status = 'blocked'; session.task.completion = 'partial'
         session.task.reasonCode = duplicateLoop ? 'search_loop' : 'research_stalled'
@@ -3950,36 +4137,53 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
     // Pre-flight: sanitize structure + ensure messages fit in context budget.
     // Token accounting includes the transient research tail so the clamp is exact.
     messages = sanitizeMessages(messages)
-    const accurateTokens = await countContextTokensAccurate(requestView(messages))
-    const preflightBudget = getMessageBudget()
-    const serverCtx = ctxTokens()
-    debugLog('PREFLIGHT', `iter=${i}, msgs=${messages.length}, tokens=${accurateTokens}, budget=${preflightBudget}, ctx=${serverCtx}, ratio=${(accurateTokens/preflightBudget*100).toFixed(0)}%, maxResp=${getMaxResponseTokens()}`)
-
-    if (accurateTokens > preflightBudget * EMERGENCY_AT) {
-      doEmit( { type: 'status', content: '🗜️ Обрезка контекста перед запросом…' })
-      messages = tier4EmergencyPrune(messages)
-      messages = sanitizeMessages(messages)
-      session.messages = messages
-    }
-
-    // Hard clamp: max_tokens must NEVER exceed (server ctx - prompt tokens)
-    // This prevents HTTP 400 "exceeds available context size" errors
-    const postPruneTokens = await countContextTokensAccurate(requestView(messages))
-    const desiredMaxTokens = getMaxResponseTokens()
-    const availableOutput = serverCtx - toolsOverheadTokens() - postPruneTokens - 64
-    if (availableOutput < 256) return finishAgentError(session, messages, 'Context budget exhausted: required messages, active tool schemas and research state do not fit. Increase context or reduce the input; no new tools were executed.')
-    const hardLimit = availableOutput
-    const effectiveMaxTokens = Math.min(desiredMaxTokens, hardLimit)
-    if (effectiveMaxTokens < desiredMaxTokens) {
-      debugLog('PREFLIGHT', `Clamped max_tokens: ${desiredMaxTokens} → ${effectiveMaxTokens} (ctx=${serverCtx}, prompt=${postPruneTokens})`)
-    }
-
     let streamResult: StreamResult | undefined
     if (brief && diskDir && userMessage.startsWith('# Start managed research run') && session.task?.protocol === 'research' && !session.task.directions?.length && !doIsCancelRequested()) {
       const step = nextDiskStep(ws,diskDir,brief,messages)
       if (step && getAllTools().some(t=>t.function.name===step.name)) {
         const batch = [{id:'runtime_'+crypto.randomUUID(),type:'function',function:{name:step.name,arguments:JSON.stringify(step.args)}}]
         streamResult = {content:'',toolCalls:batch,rawToolCalls:batch,finishReason:'tool_calls'}
+      }
+    }
+    // Mechanical research steps are journaled and validated like model calls,
+    // but do not send a prompt. Never tokenize or prune history for those steps.
+    let sentTaskSnapshot: Message | undefined
+    let prepared = messages
+    let effectiveMaxTokens: number | undefined
+    if (!streamResult) {
+      // Build the projection only after the actual schema cost is known. Count
+      // and send the same snapshot, including the transient research state.
+      await measureToolSchemas()
+      prepared = requestView(messages)
+      const accurateTokens = await countContextTokensAccurate(prepared)
+      let postPruneTokens = accurateTokens
+      const preflightBudget = getMessageBudget()
+      const serverCtx = ctxTokens()
+      debugLog('PREFLIGHT', `iter=${i}, msgs=${messages.length}, tokens=${accurateTokens}, budget=${preflightBudget}, ctx=${serverCtx}, ratio=${(accurateTokens/preflightBudget*100).toFixed(0)}%, maxResp=${getMaxResponseTokens()}`)
+
+      if (accurateTokens > preflightBudget * EMERGENCY_AT && replayTask()) {
+        snapshots.clear()
+        prepared = requestView(messages)
+        postPruneTokens = await countContextTokensAccurate(prepared)
+      }
+      if (postPruneTokens > preflightBudget * EMERGENCY_AT) {
+        doEmit( { type: 'status', content: '🗜️ Обрезка контекста перед запросом…' })
+        messages = tier4EmergencyPrune(messages)
+        messages = sanitizeMessages(messages)
+        session.messages = messages
+        prepared = requestView(messages)
+        postPruneTokens = await countContextTokensAccurate(prepared)
+      }
+
+      // Hard clamp: max_tokens must NEVER exceed (server ctx - prompt tokens)
+      // This prevents HTTP 400 "exceeds available context size" errors
+      const desiredMaxTokens = getMaxResponseTokens()
+      const availableOutput = serverCtx - toolsOverheadTokens() - postPruneTokens - 64
+      if (availableOutput < 256) return finishAgentError(session, messages, 'Context budget exhausted: required messages, active tool schemas and research state do not fit. Increase context or reduce the input; no new tools were executed.')
+      const hardLimit = availableOutput
+      effectiveMaxTokens = Math.min(desiredMaxTokens, hardLimit)
+      if (effectiveMaxTokens < desiredMaxTokens) {
+        debugLog('PREFLIGHT', `Clamped max_tokens: ${desiredMaxTokens} → ${effectiveMaxTokens} (ctx=${serverCtx}, prompt=${postPruneTokens})`)
       }
     }
     // On empty-response retries, bump temperature above the active mode's base to break the model out.
@@ -3992,9 +4196,8 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       runtime.currentAbort = controller
       doEmit({ type: 'stream_stats', tokensPerSecond: 0 })
 
-      // Transient tail: stored `messages` stay append-only; only this call carries
-      // the fresh disk-backed research state at the very end (stable-prefix discipline).
-      let sendMessages = requestView(messages)
+      // Rebuild the transient suffix after a transport retry.
+      let sendMessages = netTransportAttempts ? requestView(messages) : prepared
       if (!brief && session.task?.protocol === 'research' && runtime.activeResearchOutputDir) {
         messages = sanitizeMessages(sendMessages)
         session.messages = messages
@@ -4003,11 +4206,12 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       }
 
       try {
+        if (replayTask()) sentTaskSnapshot = sendMessages.at(-1)
         streamResult = await streamLlmResponse(apiUrl, sendMessages, fullResponse, controller.signal, effectiveMaxTokens, retryTemp)
       } catch (e: any) {
         debugLog('ERROR', `Catch in runAgent: name=${e?.name}, message=${e?.message}, cancelRequested=${runtime.cancelRequested}, stack=${(e?.stack ?? '').slice(0, 500)}`)
         if (doIsCancelRequested()) {
-          doEmit({ type: 'status', content: '⏹ Запрос агента остановлен пользователем' })
+          if (!runtime.trialExpired) doEmit({ type: 'status', content: '⏹ Запрос агента остановлен пользователем' })
           session.updatedAt = Date.now()
           doSaveSession(session)
           return 'Canceled'
@@ -4090,7 +4294,10 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
           try {
             const retryController = new AbortController()
             runtime.currentAbort = retryController
+            snapshots.clear()
             const retryMessages = requestView(messages)
+            sentTaskSnapshot = replayTask() ? retryMessages.at(-1) : undefined
+            await measureToolSchemas()
             const remainingOutput = ctxTokens() - toolsOverheadTokens() - await countContextTokensAccurate(retryMessages) - 64
             if (remainingOutput < 256) return finishAgentError(session, messages, 'Context budget exhausted after recovery: required messages and tools do not fit. No new tools were executed.')
             streamResult = await streamLlmResponse(apiUrl, retryMessages, fullResponse, retryController.signal, Math.min(getMaxResponseTokens(), remainingOutput), retryTemp)
@@ -4221,7 +4428,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
           lastToolSig = textToolSig
 
           // Cross-turn search dedup (mirror of native path).
-          const dupSearchMsg = duplicateSearchDirective(tc.name, toolArgs)
+          const dupSearchMsg = trackSearchResult(tc.name, toolArgs, 'check')
           if (dupSearchMsg) {
             const callId = `text_tc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
             messages.push({
@@ -4245,11 +4452,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
           const uiResult = result.length > 5000 ? result.slice(0, 5000) + '\n… [truncated]' : result
           doEmit( { type: 'tool_result', name: tc.name, result: uiResult })
 
-          // Mirror of the native path: a directly-called generate_evidence_report that
-          // actually wrote report.md must open it. Without this, a reasoning-embedded
-          // successful generate would leave the final report undisplayed.
-          const textReportPath = getGeneratedReportPath(result, runtime.workspace)
-          if (textReportPath) doEmit({ type: 'open_file', filePath: textReportPath })
+          deliverGeneratedReport(tc.name, result, runtime.workspace)
 
           try {
             const sources = extractSourcesFromToolResult(tc.name, result)
@@ -4294,6 +4497,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
 
           // Search-vs-screen backlog guard (mirror of native path).
           if (SEARCH_LOOP_TOOLS.has(tc.name) && !result.startsWith('Error')) {
+            trackSearchResult(tc.name, toolArgs, 'commit')
             searchesSinceScreen++
             await forceScreenBacklog()
             bumpSearchBudget()
@@ -4513,7 +4717,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         if (signature !== lastTaskCompletionGaps) { taskCompletionRetries = 0; lastTaskCompletionGaps = signature }
         if (gaps.length && taskCompletionRetries++ < 2 && i + 1 < getMaxIterations()) {
           messages.push({ role: 'assistant', content: stripThinking(content) })
-          const outputOnly = !verificationGaps.length && !(session.task.experiments ?? []).some(e => e.status === 'planned' || e.status === 'running') && !(session.task.projectGates ?? []).some(g => !g.result.passed) && session.task.steps.every(s => s.status === 'done') && session.task.criteria.every(c => {
+          const outputOnly = !reportTrialGap(session.task) && !verificationGaps.length && !(session.task.experiments ?? []).some(e => e.status === 'planned' || e.status === 'running') && !(session.task.projectGates ?? []).some(g => !g.result.passed) && session.task.steps.every(s => s.status === 'done') && session.task.criteria.every(c => {
             const checks = session.task!.checks.filter(r => r.check.criterion_id === c.id)
             return checks.length && checks.every(r => r.passed || r.check.kind === 'response_contains')
           })
@@ -4544,7 +4748,10 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       if (session.task) { session.task.updatedAt = Date.now(); publishTask(session) }
       if (i + 1 < getMaxIterations() && runtime.journal!.hasPendingInputs()) {
         messages.push({ role: 'assistant', content: stripThinking(content) })
-        if (consumeInbox(session, messages, 'steer') || consumeInbox(session, messages, 'followup')) continue
+        if (consumeInbox(session, messages, 'steer') || consumeInbox(session, messages, 'followup')) {
+          snapshots.clear()
+          continue
+        }
       }
       // Completion is a second, authoritative delivery point. Generation may
       // have happened on an earlier iteration or before the UI became visible.
@@ -4552,11 +4759,16 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         && runtime.activeResearchOutputDir && isResearchReportReady(runtime.workspace, runtime.activeResearchOutputDir)) {
         doEmit({ type: 'open_file', filePath: path.join(resolveResearchDir(runtime.workspace, runtime.activeResearchOutputDir), 'report.md') })
       }
-      const finalText = (visible || content) + taskWarning
+      const trialIncomplete = session.task && taskWarning && reportTrialGap(session.task)
+      const finalText = trialIncomplete
+        ? (doGetConfig().appLanguage === 'ru'
+          ? 'Проверка гипотезы не завершена. Нужны зарегистрированный план, наблюдаемый результат запуска и проверка вывода. Подробности доступны в задаче.'
+          : 'The experiment is incomplete. A registered plan, observed execution result and checked conclusion are required. See the task for details.')
+        : (visible || content) + taskWarning
       fullResponse = appendVisibleSegment(fullResponse, finalText)
       doEmit( { type: 'response', content: fullResponse, done: true })
       emitActivity('done', 'Готово')
-      messages.push({ role: 'assistant', content: stripThinking(content) })
+      messages.push({ role: 'assistant', content: trialIncomplete ? finalText : stripThinking(content) })
       session.messages = messages
       session.updatedAt = Date.now()
       doSaveSession(session)
@@ -4620,6 +4832,12 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
           function:{name:survey.name,arguments:JSON.stringify(survey.args)}})
       }
     }
+    if (uniqueValidToolCalls.length && replayTask()) {
+      // Snapshots are measured in UTF-8 bytes. Allow up to three bytes per
+      // reserved token. The actual request still passes token preflight.
+      snapshots.remember(uniqueValidToolCalls[0], sentTaskSnapshot,
+        Math.min(128 * 1024, Math.floor(getMessageBudget() * .25 * 3)))
+    }
     messages.push({ role: 'assistant', content: stripThinking(content) || undefined, tool_calls: uniqueValidToolCalls })
 
     const budgetedSearch = (name:string) => ['search_arxiv','search_openalex','search_huggingface_papers','search_web'].includes(name)
@@ -4636,6 +4854,9 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
 
       const invalid = validateActiveTool(toolName, toolArgs)
       if (invalid) {
+        // If a model mistakes a cached schema for permission, fall back
+        // to the exact active set for the rest of this run.
+        if (unavailableHelpers()?.includes(toolName)) allowSharedSchemas = false
         doEmit({ type: 'tool_call', name: toolName, args: toolArgs })
         doEmit({ type: 'tool_outcome', name: toolName, toolOutcome: invalid })
         doEmit({ type: 'tool_result', name: toolName, result: invalid.content })
@@ -4688,7 +4909,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       lastToolSig = toolSig
 
       // Cross-turn search dedup (the consecutive guard never catches a rotating batch).
-      const dupSearchMsg = duplicateSearchDirective(toolName, toolArgs)
+      const dupSearchMsg = trackSearchResult(toolName, toolArgs, 'check')
       if (dupSearchMsg) {
         messages.push({ role: 'tool' as any, tool_call_id: tc.id, content: dupSearchMsg })
         doEmit({ type: 'tool_result', name: toolName, result: dupSearchMsg })
@@ -4793,10 +5014,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
         ? result.slice(0, 5000) + `\n… [${Math.round(result.length / 1024)}KB total]`
         : result
       doEmit( { type: 'tool_result', name: toolName, result: uiResult })
-      if (toolName === 'generate_report' || toolName === 'generate_evidence_report') {
-        const reportPath = getGeneratedReportPath(result, runtime.workspace)
-        if (reportPath) doEmit({ type: 'open_file', filePath: reportPath })
-      }
+      deliverGeneratedReport(toolName, result, runtime.workspace)
 
       // Notify renderer to refresh file tree when agent modifies filesystem
       if (shouldNotifyWorkspaceChanged(toolName, isCustom, result)) {
@@ -4815,6 +5033,7 @@ async function runAgentWithEndpoint(userMessage: string, ws: string, bridge: Age
       // Search-vs-screen backlog guard: count searches and, once a large unscreened
       // backlog exists, force a build_corpus + screen_corpus instead of more searching.
       if (SEARCH_LOOP_TOOLS.has(toolName) && !result.startsWith('Error')) {
+        trackSearchResult(toolName, toolArgs, 'commit')
         searchesSinceScreen++
         await forceScreenBacklog()
         bumpSearchBudget()

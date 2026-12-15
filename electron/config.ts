@@ -35,6 +35,7 @@ export interface AppConfig {
   ctxSize: number | null
   modelSelectionMode: 'auto' | 'manual'
   contextSelectionMode: 'auto' | 'manual'
+  qwen4SaveVram: boolean
   gpuMode: GpuMode
   gpuIndex: number | null
   selectedPreset: ResearchPresetId
@@ -106,8 +107,9 @@ const DEFAULT_CONFIG: AppConfig = {
   ctxSize: null,
   modelSelectionMode: 'auto',
   contextSelectionMode: 'auto',
+  qwen4SaveVram: false,
   gpuMode: 'single',
-  gpuIndex: 0,
+  gpuIndex: null,
   selectedPreset: 'universal',
   externalLinksEnabled: true,
   webSearchProvider: 'disabled',

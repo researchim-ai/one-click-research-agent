@@ -1,4 +1,4 @@
-import { AUTOMATIC_CONTEXT_TARGET } from '../model-selection'
+import { AUTOMATIC_CONTEXT_TARGET, initialGpuIndex } from '../model-selection'
 import { execFile, execFileSync } from 'child_process'
 import os from 'os'
 import fs from 'fs'
@@ -143,11 +143,12 @@ function assembleResources(gpus: GpuInfo[], cuda: string, graphics: string, memo
 export function applyGpuPreferences(
   res: SystemResources,
   gpuMode: GpuMode = 'single',
-  gpuIndex: number | null = 0,
+  gpuIndex: number | null = null,
 ): SystemResources {
   if (gpuMode !== 'single' || res.gpus.length === 0) return res
 
-  const selected = res.gpus.find((gpu) => gpu.index === gpuIndex) ?? res.gpus[0]
+  const index = initialGpuIndex(res.gpus,gpuIndex)
+  const selected = res.gpus.find(gpu => gpu.index === index)
   const gpus = selected ? [selected] : []
 
   return {
@@ -397,15 +398,20 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
     return { ...v, fits, diskContext, maxCtx, selectableMaxCtx, fullGpuMaxCtx, mode, recommended: false }
   })
 
-  // Prefer a usable 3+ bit model with an accelerator-resident working set.
-  // Its maximum context may use RAM offload. Quality tiers are preferences,
-  // not measured benchmark scores.
-  const usable = results.filter(v => v.fits && v.bits >= 3 && v.maxCtx >= 16384)
-  let choice: ModelVariantInfo | undefined = usable.filter(v => v.fullGpuMaxCtx >= 16384).sort((a,b) => b.quality-a.quality)[0]
-  if (!choice) choice = usable.sort((a,b) => a.sizeMb-b.sizeMb)[0]
-  if (!choice) choice = results.filter(v => v.fits).sort((a,b) => a.sizeMb-b.sizeMb)[0]
-  const bestFittingIdx = choice ? results.indexOf(choice) : -1
-  if (bestFittingIdx >= 0) results[bestFittingIdx].recommended = true
+  // Compare models at the requested working context. A 16K GPU fit alone
+  // says little about placement when the agent will actually start at 128K.
+  const resident = results.filter(v => v.fits && v.bits >= 2)
+  const target = Math.min(AUTOMATIC_CONTEXT_TARGET, Math.max(0,...resident.map(v => v.maxCtx)))
+  const candidates = resident.filter(v => v.maxCtx >= target)
+  const quality = (a:ModelVariantInfo,b:ModelVariantInfo) => b.quality-a.quality || a.sizeMb-b.sizeMb
+  const accelerated = candidates.filter(v => v.bits >= 3 && v.fullGpuMaxCtx >= 16384)
+  const choice = accelerated.filter(v => v.bits >= 4 && v.fullGpuMaxCtx >= target).sort(quality)[0]
+    ?? accelerated.sort(quality)[0]
+    ?? candidates.filter(v => v.bits >= 3).sort((a,b) => a.sizeMb-b.sizeMb)[0]
+    ?? candidates.filter(v => v.fullGpuMaxCtx >= target).sort(quality)[0]
+    ?? candidates.sort(quality)[0]
+    ?? results.filter(v => v.fits).sort((a,b) => a.sizeMb-b.sizeMb)[0]
+  if (choice) choice.recommended = true
 
   return results
 }
@@ -533,11 +539,10 @@ function selectPresetForSize(
   const maxLayersOnGpu = Math.min(arch.blockCount, Math.max(0, Math.floor((freeVramMb - options.gpuReserveMb) / perLayerVramMb)))
 
 
-  const layerStep = Math.max(1, Math.floor(arch.blockCount / arch.kvLayers))
   let bestCtx = 0
   let bestNGpu = 0
 
-  for (let nGpu = maxLayersOnGpu; nGpu >= 0; nGpu -= layerStep) {
+  for (let nGpu = maxLayersOnGpu; nGpu >= 0; nGpu--) {
     const gpuCapped = Math.min(nGpu, arch.blockCount)
     const cpuL = arch.blockCount - gpuCapped
     const { kvOnGpu, kvOnCpu } = kvLayersSplit(gpuCapped, arch)
@@ -546,6 +551,7 @@ function selectPresetForSize(
     const ramKv = ramTotalMb - RAM_OVERHEAD_MB - cpuModelRam
     const gpuModelMb = gpuCapped * perLayerVramMb + (gpuCapped > 0 ? staticGpuOverheadMb : 0)
     const vramKv = freeVramMb - gpuModelMb - options.gpuReserveMb
+    if (ramKv < 0 || (gpuCapped > 0 && vramKv < 0)) continue
 
     const ctx = calcContextFromMemory(
       Math.max(0, vramKv), kvOnGpu,
@@ -596,8 +602,7 @@ function selectPresetForTargetCtx(
   const staticGpuOverheadMb = Math.max(0, modelVramMb - perLayerVramMb * arch.blockCount)
   const maxLayersOnGpu = Math.min(arch.blockCount, Math.max(0, Math.floor((freeVramMb - options.gpuReserveMb) / perLayerVramMb)))
 
-  const layerStep = Math.max(1, Math.floor(arch.blockCount / arch.kvLayers))
-  for (let nGpu = maxLayersOnGpu; nGpu >= 0; nGpu -= layerStep) {
+  for (let nGpu = maxLayersOnGpu; nGpu >= 0; nGpu--) {
     const gpuCapped = Math.min(nGpu, arch.blockCount)
     const cpuL = arch.blockCount - gpuCapped
     const { kvOnGpu, kvOnCpu } = kvLayersSplit(gpuCapped, arch)
@@ -606,6 +611,7 @@ function selectPresetForTargetCtx(
     const ramKv = ramTotalMb - RAM_OVERHEAD_MB - cpuModelRam
     const gpuModelMb = gpuCapped * perLayerVramMb + (gpuCapped > 0 ? staticGpuOverheadMb : 0)
     const vramKv = freeVramMb - gpuModelMb - options.gpuReserveMb
+    if (ramKv < 0 || (gpuCapped > 0 && vramKv < 0)) continue
 
     const ctx = calcContextFromMemory(
       Math.max(0, vramKv), kvOnGpu,

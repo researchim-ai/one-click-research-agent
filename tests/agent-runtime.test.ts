@@ -102,9 +102,10 @@ it('shows decode throughput reported by llama-server instead of averaging over p
 it.each([
  ...[16384,24576,32768,65536,131072,262144].map(ctx=>({ctx,lastQuant:'27-UD-IQ2_XXS',diskBackedInference:false})),
  {ctx:131072,lastQuant:'4-UD-Q3_K_XL',diskBackedInference:true},
+ ...[131072,262144].map(ctx=>({ctx,lastQuant:'4-UD-Q3_K_XL',diskBackedInference:false})),
 ])('starts a Russian $lastQuant task at context $ctx with bounded tools and discovers research capabilities',async ({ctx,lastQuant,diskBackedInference})=>{
  const f=fixture('laptop-context-'+ctx);f.bridge.getCtxSize=()=>ctx
- Object.assign(f.cfg,{lastQuant,diskBackedInference,systemPrompt:'',selectedPreset:'ml-ai',appLanguage:'ru',phaseToolLoadouts:true})
+ Object.assign(f.cfg,{lastQuant,diskBackedInference,systemPrompt:'',selectedPreset:lastQuant.startsWith('4-') && !diskBackedInference ? 'universal' : 'ml-ai',appLanguage:'ru',phaseToolLoadouts:true})
  let requests=0
  transport((_url,body)=>{
   requests++
@@ -726,6 +727,7 @@ it('runs a general task through plan, artifact verification and completion witho
     }
     if (n === 4) return stream({ tool_calls: [call('update_task', { steps: [{ id: 'build', title: 'Create result', status: 'done' }] })] }, 'tool_calls')
     expect(body.tool_choice).toBe('none')
+    expect(body.tools).toBeUndefined()
     return stream({ content: 'Result created and checked.' })
   })
   expect(await f.engine.run('Create and check result.json', f.ws)).toBe('Result created and checked.')
@@ -1787,14 +1789,249 @@ it('restores reading and clears the transient focus after a real quoted evidence
  fs.mkdirSync(path.join(f.ws,out,'fulltext'),{recursive:true});fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Вопрос\n- [ ] Q1 Проверить исходное наблюдение')
  const localPath=out+'/fulltext/source.md';fs.writeFileSync(path.join(f.ws,localPath),'Наблюдаемый фрагмент источника.\n'.repeat(100))
  fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'),JSON.stringify({id:'source',title:'Observed survey',url:'https://example.invalid/source',publicationType:'survey',screeningStatus:'selected',readStatus:'read',status:'read',textKind:'fulltext',textVersion:2,localPath,score:80,topicalPrecisionScore:80,subQuestions:['Q1'],tags:[],addedAt:0,updatedAt:0})+'\n')
- let reads=0,committed=false,restored=false
+ let reads=0,committed=false,restored=false,passageSearches=0
  transport((_url,body)=>{
   const names=body.tools.map((t:any)=>t.function.name)
   if(committed){restored=names.includes('read_file');expect(body.messages.some((m:any)=>m.role==='user'&&m.content?.startsWith('[Runtime research focus]'))).toBe(false);return stream({tool_calls:[call('update_task',{status:'blocked',reason:'Тестовое независимое подтверждение не предоставлено.'})]},'tool_calls')}
   if(names.includes('read_file')){reads++;return stream({tool_calls:[call('read_file',{path:localPath,offset:reads,limit:8})]},'tool_calls')}
+  if(names.includes('find_files')){
+    passageSearches++
+    return stream({tool_calls:[call('find_files',{type:'content',path:out+'/fulltext',pattern:passageSearches===1?'фрагмент':'источника'})]},'tool_calls')
+  }
+  expect(passageSearches).toBe(2)
   committed=true;return stream({tool_calls:[call('extract_evidence_from_corpus_item',{corpus_id:'source',claim:'В сохранённом источнике содержится наблюдаемый фрагмент.',quote:'Наблюдаемый фрагмент источника.',plan_item_id:'Q1',output_dir:out})]},'tool_calls')
  })
  await f.engine.run('Продолжи исследование из сохранённых источников.',f.ws,{protocol:'research'})
  expect(reads).toBe(8);expect(restored).toBe(true)
  expect(fs.readFileSync(path.join(f.ws,out,'evidence.jsonl'),'utf8')).toContain('Наблюдаемый фрагмент источника.')
+})
+
+it('does not tell the model a failed arXiv query was included in the corpus',async()=>{
+  const f=fixture('failed-search-ledger'),out='.research/failed-search'
+  const {ensureResearchRunSpec,readResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED'})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [ ] Q1. Review reinforcement learning')
+  f.session.researchOutputDir=out
+  f.cfg.maxIterations=2
+  transport(()=>stream({tool_calls:[call('search_arxiv',{query:'reinforcement learning',from_date:'invalid'})]},'tool_calls'))
+  await f.engine.run('Continue the managed research',f.ws)
+  const replies=f.events.filter(e=>e.type==='tool_result' && e.name==='search_arxiv')
+  expect(replies).toHaveLength(2)
+  for(const reply of replies) expect(reply).toMatchObject({result:expect.stringContaining('Error: from_date')})
+  expect(readResearchRunSpec(f.ws,out)?.searchSignatures ?? []).toEqual([])
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('tokenizes an unchanged request once before sending it', async()=>{
+  const f=fixture('preflight-once')
+  const texts:string[]=[]
+  vi.stubGlobal('fetch',async(url:string,opts:any)=>{
+    const body=JSON.parse(opts.body)
+    if(url.endsWith('/tokenize')){
+      texts.push(body.content)
+      return Response.json({tokens:Array(Math.ceil(body.content.length/4)).fill(1)})
+    }
+    return stream({content:'Yes.'})
+  })
+  await f.engine.run('Answer PREFLIGHT_UNIQUE_42 once',f.ws)
+  expect(texts.filter(t=>t.includes('PREFLIGHT_UNIQUE_42'))).toHaveLength(1)
+})
+
+it.each([['4-UD-Q3_K_XL',true],['27-UD-Q3_K_XL',false]] as const)('rejects inactive helpers and drops the shared prefix for %s (SSD=%s)',async(lastQuant,diskBackedInference)=>{
+  const f=fixture('evidence-cache'), out='.research/cache-evidence'
+  Object.assign(f.cfg,{lastQuant,diskBackedInference,phaseToolLoadouts:true,
+    selectedPreset:'deep-research',approvalForPlans:false,maxIterations:2})
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'EVIDENCE'})
+  f.session.researchOutputDir=out
+  const rows=JSON.stringify({id:'C-1',claim:'saved',status:'supported',sourceIdxs:[],corpusIds:[],createdAt:1})+'\n'
+  fs.writeFileSync(path.join(f.ws,out,'evidence.jsonl'),rows)
+  const requests:any[]=[]
+  transport((_url,body)=>{
+    requests.push(body)
+    return stream({tool_calls:[call('extract_evidence_batch',{output_dir:out},'try-'+requests.length)]},'tool_calls')
+  })
+  await f.engine.run(`# Start managed research run
+Topic: Evaluation
+Mode: deep
+Need full text: yes
+Minimum selected sources: 4
+Minimum full-text reads: 3
+Evidence per plan section: 2
+Research artifact directory: ${out}
+User-review checkpoints: none
+Use research_kind: 'academic'`,f.ws,{protocol:'research'})
+  expect(requests.length).toBeGreaterThanOrEqual(2)
+  const names=(i:number)=>requests[i].tools.map((t:any)=>t.function.name)
+  expect(names(0)).toContain('extract_evidence_batch')
+  expect(requests[0].messages.at(-1).content).toMatch(/Unavailable this turn: .*extract_evidence_batch/)
+  expect(names(1)).not.toContain('extract_evidence_batch')
+  expect(f.events.some(e=>e.type==='tool_outcome' && e.name==='extract_evidence_batch' && e.toolOutcome?.errorCode==='inactive_tool')).toBe(true)
+  expect(fs.readFileSync(path.join(f.ws,out,'evidence.jsonl'),'utf8')).toBe(rows)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([['27-UD-Q3_K_XL',false,131072],['4-UD-Q3_K_XL',true,65536],['27-UD-IQ2_XXS',false,24576]] as const)(
+  'appends newly activated schemas and keeps task snapshots request-only for %s SSD=%s ctx=%i',async(lastQuant,diskBackedInference,ctx)=>{
+    const f=fixture('stable-task')
+    f.bridge.getCtxSize=()=>ctx
+    Object.assign(f.cfg,{lastQuant,diskBackedInference,phaseToolLoadouts:true})
+    const requests:any[]=[]
+    transport((_url,body)=>{
+      requests.push(body)
+      const name=['start_job','apply_patch'][requests.length-1]
+      return name ? stream({tool_calls:[call('discover_tools',{tool_names:[name]},'reused')]},'tool_calls') : stream({content:'Ready.'})
+    })
+    await f.engine.run('Inspect the available job and patch capabilities.',f.ws,{protocol:'general'})
+    expect(requests).toHaveLength(3)
+    for (let i=1;i<requests.length;i++) {
+      const prev=requests[i-1], next=requests[i]
+      expect(next.tools.slice(0,prev.tools.length)).toEqual(prev.tools)
+      expect(next.tools.at(-1).function.name).toBe(i===1?'start_job':'apply_patch')
+      expect(next.cache_prompt).toBe(true)
+      if(ctx>32768) expect(next.messages.slice(0,prev.messages.length)).toEqual(prev.messages)
+      else expect(JSON.stringify(next.messages)).not.toContain('[Runtime observations')
+    }
+    expect(JSON.stringify(f.session.messages)).not.toContain('[Runtime observations')
+  },TOOL_DISCOVERY_TEST_TIMEOUT_MS)
+
+it.each(['2018-01-01..2020-12-31','any'])('keeps the original dates after Russian plan approval (%s)',async range=>{
+  const f=fixture('approved-dates'),out='.research/approved-dates'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED'})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Plan\n- [ ] Q1. Assess findings')
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'system',content:'policy'},{role:'user',content:'# Start managed research run\nDate range: '+range+'\nResearch artifact directory: '+out}]
+  f.cfg.maxIterations=1
+  let request=''
+  transport((_url,body)=>{
+    request=body.messages.find((m:any)=>m.content?.startsWith('[Research workflow checkpoint approved]'))?.content??''
+    return stream({tool_calls:[call('list_selected_corpus',{output_dir:out})]},'tool_calls')
+  })
+  await f.engine.run('Утверждаю план!',f.ws,{protocol:'research'})
+  expect(request).toContain(range==='any'?'Do not invent a date filter':range)
+  expect(request).not.toContain('2024-2026')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('keeps a directly generated draft closed when post-generation checks fail',async()=>{
+  const f=fixture('unverified-generation'),out='.research/unfinished'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot,isResearchReportReady}=await import('../electron/quality-gates')
+  ensureResearchRunSpec(f.ws,out,{state:'GATES_PASSED'})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Plan\n- [ ] Q1. Evidence required')
+  writeQualityGateSnapshot(f.ws,out,[{gate:'claim_support',passed:true,blockers:[],warnings:[]}])
+  f.session.researchOutputDir=out
+  f.cfg.maxIterations=1
+  transport(()=>stream({tool_calls:[call('generate_evidence_report',{output_dir:out,title:'Study'})]},'tool_calls'))
+  await f.engine.run('Prepare the managed report',f.ws,{protocol:'research'})
+  expect(fs.existsSync(path.join(f.ws,out,'report.md'))).toBe(true)
+  expect(isResearchReportReady(f.ws,out)).toBe(false)
+  expect(f.events.filter(e=>e.type==='open_file')).toHaveLength(0)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('turns a report into a separate code experiment with measured results and unchanged source',async()=>{
+  const {experimentRequest}=await import('../report-experiment')
+  const f=fixture('report-trial')
+  const dir='.research/2026-12-15_11-06-00_search'
+  const report=dir+'/report.md'
+  fs.mkdirSync(path.join(f.ws,dir),{recursive:true})
+  const original='## Search\nCase sensitivity has not been tested on the project corpus.'
+  fs.writeFileSync(path.join(f.ws,report),original)
+  fs.writeFileSync(path.join(f.ws,'trial.cjs'),`
+    const docs=['Alpha','ALPHA','Beta']
+    const baseline=docs.filter(x=>x==='Alpha').length
+    const candidate=docs.filter(x=>x.toLowerCase()==='alpha').length
+    const result='baseline='+baseline+' candidate='+candidate
+    require('fs').writeFileSync('trial.txt',result)
+    console.log(result)
+  `)
+  f.cfg.maxIterations=12
+  let turn=0
+  transport(()=>{
+    const tool=(name:string,args:unknown)=>stream({tool_calls:[call(name,args)]},'tool_calls')
+    switch(turn++){
+      case 0:return tool('read_file',{path:report})
+      case 1:return tool('update_task',{criteria:[{id:'search',title:'Compare recall on the same corpus'}]})
+      case 2:return tool('record_experiment',{action:'plan',id:'case',criterion_id:'search',hypothesis:'Case folding increases recall',method:'Count matches on the same documents',success_criterion:'More matches than exact search'})
+      case 3:return tool('execute_command',{command:'"'+process.execPath+'" trial.cjs'})
+      case 4:return tool('record_experiment',{action:'conclude',id:'case',outcome:'supported',decision:'investigate',conclusion:'One extra match on this fixture.',evidence:[{observation_id:f.session.task!.observations.at(-1)!.id,quote:'baseline=1 candidate=2'}]})
+      case 5:return tool('verify_task',{checks:[{criterion_id:'search',kind:'experiment_concluded',target:'case',expected:''}]})
+      default:return stream({content:'One extra match on the fixture.'})
+    }
+  })
+  await f.engine.run(experimentRequest(report,'Compare exact and case-insensitive search.',false),f.ws)
+  expect(f.session.task).toMatchObject({protocol:'general',status:'completed',experiments:[{report:{path:report},status:'concluded',outcome:'supported'}]})
+  expect(f.approvals).toContain('execute_command')
+  expect(fs.readFileSync(path.join(f.ws,report),'utf8')).toBe(original)
+  expect(fs.readFileSync(path.join(f.ws,'trial.txt'),'utf8')).toBe('baseline=1 candidate=2')
+},TOOL_DISCOVERY_TEST_TIMEOUT_MS)
+
+it('does not request command approval or report success for a missing trial plan',async()=>{
+  const {experimentRequest}=await import('../report-experiment')
+  const f=fixture('unplanned-trial')
+  let turn=0
+  transport(()=>turn++===0 ? stream({tool_calls:[call('execute_command',{command:'echo premature'})]},'tool_calls') : stream({content:'Trial succeeded.'}))
+  const result=await f.engine.run(experimentRequest('.research/run/report.md','',false),f.ws)
+  expect(f.approvals).toEqual([])
+  expect(f.session.task?.status).toBe('blocked')
+  expect(result).not.toContain('Trial succeeded.')
+  expect(result).toContain('experiment is incomplete')
+},TOOL_DISCOVERY_TEST_TIMEOUT_MS)
+
+it('runs a two-attempt trial and blocks commands beyond the shared launch limit before asking approval',async()=>{
+  const {experimentRequest}=await import('../report-experiment')
+  const f=fixture('trial-cycle'),dir='.research/run',report=dir+'/report.md'
+  fs.mkdirSync(path.join(f.ws,dir),{recursive:true})
+  fs.writeFileSync(path.join(f.ws,report),'Search normalization has not been compared.')
+  fs.writeFileSync(path.join(f.ws,'trial.cjs'),`
+    const docs=['Alpha','ALPHA','Beta']
+    const mode=process.argv[2]
+    const normalize=mode==='lower'?s=>s.toLowerCase():s=>s.trim()
+    const result=docs.filter(x=>normalize(x)===normalize('Alpha')).length
+    require('fs').appendFileSync('trials.txt',mode+'='+result+';')
+    console.log('matches='+result)
+  `)
+  f.cfg.maxIterations=16
+  const plan={action:'plan',id:'trim',criterion_id:'matches',method:'Trim whitespace',hypothesis:'Trimming increases matches',success_criterion:'More than one match'}
+  let turn=0
+  transport(()=>{
+    const tool=(name:string,args:unknown)=>stream({tool_calls:[call(name,args)]},'tool_calls')
+    const run=(mode:string)=>tool('execute_command',{command:'"'+process.execPath+'" trial.cjs '+mode})
+    const finish=(id:string,n:number)=>tool('record_experiment',{action:'conclude',id,outcome:n===1?'refuted':'supported',decision:n===1?'revise':'investigate',conclusion:n===1?'No whitespace. Try case folding.':'One more match.',evidence:[{observation_id:f.session.task!.observations.at(-1)!.id,quote:'matches='+n}]})
+    switch(turn++){
+      case 0:return tool('read_file',{path:report})
+      case 1:return tool('update_task',{criteria:[{id:'matches',title:'Improve exact matches'}]})
+      case 2:return tool('record_experiment',plan)
+      case 3:return run('trim')
+      case 4:return finish('trim',1)
+      case 5:return tool('record_experiment',{...plan,id:'lower',parent_id:'trim',method:'Lowercase both sides',hypothesis:'Letter case caused the missed matches'})
+      case 6:return run('lower')
+      case 7:return run('extra')
+      case 8:return finish('lower',2)
+      case 9:return tool('verify_task',{checks:[{criterion_id:'matches',kind:'experiment_concluded',target:'lower',expected:'supported'}]})
+      default:return stream({content:'Trimming failed. Case folding improved recall.'})
+    }
+  })
+  await f.engine.run(experimentRequest(report,'',false,{attempts:3,minutes:2,launches:2}),f.ws)
+  expect(f.approvals.filter(n=>n==='execute_command')).toHaveLength(2)
+  expect(fs.readFileSync(path.join(f.ws,'trials.txt'),'utf8')).toBe('trim=1;lower=2;')
+  expect(f.session.task).toMatchObject({status:'completed',reportTrial:{budget:{used:2}},experiments:[{outcome:'refuted'},{outcome:'supported',parentId:'trim'}]})
+},TOOL_DISCOVERY_TEST_TIMEOUT_MS)
+
+it('stops a report experiment during approval at its absolute deadline, even with late permission',async()=>{
+  const {experimentRequest}=await import('../report-experiment')
+  const f=fixture('trial-deadline')
+  let ready!:()=>void, grant!:(allow:boolean)=>void
+  const waiting=new Promise<void>(r=>{ready=r})
+  f.bridge.requestApproval=async()=>{ready();return new Promise<boolean>(r=>{grant=r})}
+  transport(()=>stream({tool_calls:[call('write_file',{path:'late.txt',content:'too late'})]},'tool_calls'))
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout','Date']})
+  try {
+    const run=f.engine.run(experimentRequest('.research/run/report.md','',false,{attempts:2,minutes:1,launches:2}),f.ws)
+    await waiting
+    await vi.advanceTimersByTimeAsync(60001)
+    expect(await run).toContain('Experiment time limit reached')
+    expect(f.session.task?.status).toBe('blocked')
+    grant(true)
+    await Promise.resolve()
+    expect(fs.existsSync(path.join(f.ws,'late.txt'))).toBe(false)
+  } finally {vi.useRealTimers()}
 })

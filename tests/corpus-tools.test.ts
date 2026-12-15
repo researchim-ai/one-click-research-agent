@@ -273,6 +273,7 @@ it('excludes publisher cards, bot challenges and abstracts from full-text counts
 it('rejects a references-only publisher page and a PDF store listing, including when cached',async()=>{
  const {nonArticlePage}=await import('../electron/corpus')
  const ref='Title: Study\nURL: https://link.springer.com/chapter/10.1/test\n\n---\n\n## References\n\n1. Other paper'
+ expect(nonArticlePage(ref.replace('## References','A. Prutianova and A. Bogdanova—Equal contributions.\n\n## References'))).toBe('metadata')
  const shop='Title: Study\nURL: https://www.proceedings.com/123.html\n\n---\n\n* **Format:** PDF Paper Download'
  const paper=ref.replace('## References','## Methods\n\nWe measured results.\n\n## References')
  fs.mkdirSync(path.join(ws,OUT),{recursive:true})
@@ -304,4 +305,23 @@ it('distinguishes a performance claim from an actual survey',async()=>{
  const entry=sourceToCorpusEntry({title:'Benchmarking retrieval',snippet:'We achieved state-of-the-art performance.',sourceTool:'search_openalex',url:'https://example.org/study'})
  expect(isReviewLike(entry)).toBe(false)
  expect(isReviewLike({...entry,title:'A systematic review of retrieval methods'})).toBe(true)
+})
+
+it('uses arXiv HTML from OpenAlex before the DOI, preserving the publisher citation', async()=>{
+  const url='https://doi.org/10.1016/j.neunet.2025.107856'
+  writeCorpus([corpusEntry({url,openAccessUrl:'https://arxiv.org/pdf/2409.16694'})])
+  const cache=await import('../electron/search-cache')
+  const get=vi.spyOn(cache,'get').mockReturnValue(null)
+  const set=vi.spyOn(cache,'set').mockImplementation(()=>{})
+  const mod=await import('../electron/url-fetch')
+  const fetch=vi.spyOn(mod,'fetchUrl').mockImplementation((target)=>{
+    const content='A study of inference results. '.repeat(200)
+    return {title:'Survey',url:target,finalUrl:target,length:content.length,content,contentType:'text/html',readable:true} as any
+  })
+  try {
+    const result=await executeToolAsync('read_corpus_item',{id:'item1',output_dir:OUT},ws)
+    expect(result).toContain('Read arXiv 2409.16694')
+    expect(fetch.mock.calls.map(args=>args[0])).toEqual(['https://arxiv.org/html/2409.16694'])
+    expect(loadCorpus(ws,OUT)[0]).toMatchObject({url,readStatus:'read'})
+  } finally { fetch.mockRestore(); get.mockRestore(); set.mockRestore() }
 })

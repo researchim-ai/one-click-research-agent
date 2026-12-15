@@ -17,11 +17,13 @@ import { localHttpGetSnippet } from './service-http'
 import { saveFinding, recallFindings } from './memory'
 import { getSourceTracker, extractSourcesFromToolResult } from './sources'
 import * as searchCache from './search-cache'
-import { HostBreaker, AdaptiveThrottle } from './host-resilience'
+import { HostBreaker } from './host-resilience'
+import { arxivRequest } from './arxiv-request'
+import { appDataRoot } from './data-dir'
 import * as cfg from './config'
 import { parseDocument, summarizeParsedForPrompt, isDocumentExtension } from './document-parser'
 import { checkUrlHealth, formatHealthBadge } from './url-health'
-import { fetchUrl as fetchUrlImpl, classifyUrl as classifyUrlImpl, extractArxivId } from './url-fetch'
+import { fetchMarkdownAsync, fetchUrl as fetchUrlImpl, classifyUrl as classifyUrlImpl, extractArxivId } from './url-fetch'
 import { classifyQuery } from './query-router'
 import { writePlan, parsePlan, updatePlanItem, planProgress, planQuestion, type PlanItem } from './planner'
 import { runSubResearcher, canSpawnMore } from './sub-researcher'
@@ -29,11 +31,11 @@ import { searchHybrid, indexStats, rebuildIndex, indexText as indexTextHybrid } 
 import { exportPdf, exportDocx, exportBibTex } from './export-report'
 import { screenshotPage } from './screenshot'
 import { renderPrompt } from './prompts'
-import { synthesisEvidence, parseGroundedSynthesis } from './report-grounding'
+import { synthesisEvidence, parseGroundedSynthesis, comparisonBlock } from './report-grounding'
 import {
   addSourcesToCorpus, assignCorpusToPlan, fullTextStatus, listCorpus, listSelectedCorpus, loadCorpus, markCorpusItemRead,
   queueFullText, rankCorpus, rejectCorpusItems, screenCorpus, selectFullTextBatch, corpusStats, saveCorpus,
-  semanticQueryKey, lexicalRelevancePreScore, uniqueCorpusWorks, isFullTextRead, nonArticlePage, CORPUS_TEXT_VERSION,
+  semanticQueryKey, lexicalRelevancePreScore, uniqueCorpusWorks, isFullTextRead, isReviewLike, nonArticlePage, CORPUS_TEXT_VERSION,
   type CorpusEntry,
 } from './corpus'
 import { evidenceCoverageByPlan, evidenceMatrix, evidenceStats, listEvidence, loadEvidence, loadActiveEvidence, recordEvidence, reconcileSelectedFromEvidence, repairEvidenceQuotes, verifyClaims, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, corpusReviewExcerpt } from './evidence'
@@ -628,7 +630,7 @@ export const TOOL_DEFINITIONS = [
         type: 'object',
         properties: {
           claim: { type: 'string', description: 'Atomic claim or finding.' },
-          claim_id: { type: 'string', description: 'Existing C-... ID to update in place; use for gate repairs instead of creating another claim.' },
+          claim_id: { type: 'string', description: 'Omit for new findings. Only use an existing C-... ID to repair that row in place.' },
           sources: { type: 'string', description: 'Citation/source ids, e.g. "1,2".' },
           corpus_ids: { type: 'string', description: 'Stable corpus IDs supporting the claim, comma-separated.' },
           source_urls: { type: 'string', description: 'Source URLs supporting the claim, comma-separated.' },
@@ -1202,12 +1204,20 @@ export function isAsyncTool(name: string): boolean {
   return ASYNC_ONLY_TOOLS.has(name) || ASYNC_CAPABLE_TOOLS.has(name)
 }
 
-export async function executeToolAsync(name: string, args: Record<string, any>, workspace: string, ctx?: { apiUrl?: string; temperature?: number; allowedSearchTools?: string[] | null }): Promise<string> {
+interface AsyncToolContext {
+  apiUrl?: string
+  temperature?: number
+  allowedSearchTools?: string[] | null
+  signal?: AbortSignal
+  onFullText?: (index: number, total: number, title: string) => void
+}
+
+export async function executeToolAsync(name: string, args: Record<string, any>, workspace: string, ctx?: AsyncToolContext): Promise<string> {
   const denied = projectToolError(name); if (denied) return denied
   return durableToolAsync(name, args, () => executeToolAsyncImpl(name, args, workspace, ctx))
 }
 
-async function executeToolAsyncImpl(name: string, args: Record<string, any>, workspace: string, ctx?: { apiUrl?: string; temperature?: number; allowedSearchTools?: string[] | null }): Promise<string> {
+async function executeToolAsyncImpl(name: string, args: Record<string, any>, workspace: string, ctx?: AsyncToolContext): Promise<string> {
   if (!workspace) return 'Error: workspace not set. Please set a workspace directory first.'
   try {
     if (CAPABILITY_NAMES.has(name)) {
@@ -1236,7 +1246,7 @@ async function executeToolAsyncImpl(name: string, args: Record<string, any>, wor
       case 'read_corpus_item':
         return await readCorpusItemTool(workspace, args.id, args.output_dir, args.refresh === true)
       case 'read_full_text_batch':
-        return await readFullTextBatchTool(workspace, args.limit, args.output_dir)
+        return await readFullTextBatchTool(workspace, args.limit, args.output_dir, ctx)
       case 'parse_document':
         return await parseDocumentTool(args.path, workspace, args.max_pages)
       case 'screen_corpus': {
@@ -1569,7 +1579,26 @@ function selectFullTextBatchTool(workspace: string, limit: number | undefined, o
   ].filter(Boolean).join('\n')).join('\n\n')
 }
 
-async function readCorpusItemTool(workspace: string, id: string | undefined, outputDir?: string, refresh = false): Promise<string> {
+function arxivMirror(entry: CorpusEntry) {
+  return entry.openAccessUrl?.match(/^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf|html)\/((?:[a-z-]+\/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?)(?:\.pdf)?(?:[?#].*)?$/i)?.[1]
+}
+
+type PreparedPage = { url: string; page: ReturnType<typeof fetchUrlImpl> }
+
+// Only overlap the initial HTTP requests. All fallbacks, parsing of local
+// documents and updates to the shared corpus stay in selection order.
+function batchTarget(entry: CorpusEntry, workspace: string) {
+  if (entry.localPath && hasReadableCorpusArtifact(workspace, entry)) return
+  const paper = entry.arxivId || arxivMirror(entry)
+  const url = paper ? 'https://arxiv.org/html/' + normalizeArxivId(paper) : entry.url.trim()
+  if (!/^https?:\/\//i.test(url) || classifyUrlImpl(url) !== 'html') return
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+    return {url, host}
+  } catch { return }
+}
+
+async function readCorpusItemTool(workspace: string, id: string | undefined, outputDir?: string, refresh = false, prepared?: PreparedPage): Promise<string> {
   const corpusId = String(id ?? '').trim()
   if (!corpusId) return 'Error: id is required.'
   const entry = loadCorpus(workspace, outputDir).find((e) => e.id === corpusId)
@@ -1597,33 +1626,39 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
     markCorpusItemRead(workspace, corpusId, undefined, 'failed', 'Local full-text artifact is missing or empty; fetching again.', outputDir)
     entry.readStatus = 'failed'; entry.status = 'candidate'
   }
+  // OpenAlex can link a journal DOI directly to an arXiv copy. Read its
+  // structured HTML before spending the publisher/PDF timeouts. Keep the DOI.
+  const mirrorId = arxivMirror(entry)
   const hasStableOaLookupKey = Boolean(entry.doi || entry.openAccessUrl || entry.arxivId || extractArxivId(entry.url) || extractSemanticScholarId(entry.url) || extractOpenReviewId(entry.url))
-  const preResolvedScholarly = entry.readStatus === 'failed' && hasStableOaLookupKey
+  const preResolvedScholarly = entry.readStatus === 'failed' && !mirrorId && hasStableOaLookupKey
     ? resolveScholarlyOaLocation(entry)
     : null
-  if (entry.readStatus === 'failed' && /\bHTTP\s*(?:403|404|410|451)\b/i.test(entry.readReason ?? '') && !preResolvedScholarly) {
+  if (entry.readStatus === 'failed' && /\bHTTP\s*(?:403|404|410|451)\b/i.test(entry.readReason ?? '') && !preResolvedScholarly && !mirrorId) {
     return `Error: corpus item ${corpusId} already failed with a non-retriable fetch error (${entry.readReason}). Do not retry this id again; treat it as unavailable, run full_text_status, then run_quality_gates so the limitation is recorded.`
   }
   const baseDir = canonicalResearchOutputDir(outputDir)
   const safeId = corpusId.replace(/[^a-z0-9_-]+/gi, '_')
   const fullTextDir = path.join(baseDir, 'fulltext')
 
-  if (entry.arxivId) {
+  const paperId = entry.arxivId || mirrorId
+  if (paperId) {
     const mdTarget = resolvePath(path.join(fullTextDir, `${safeId}.md`), workspace)
-    const res = await readArxivAsMarkdown(entry.arxivId, mdTarget, fullTextDir, safeId, entry.title, entry.url, workspace)
-    if ('error' in res) {
-      markCorpusItemRead(workspace, corpusId, undefined, 'failed', res.error.slice(0, 500), outputDir)
-      return `Error: could not read arXiv ${entry.arxivId} — ${res.error}\nUpdated corpus ${corpusId}: failed.`
+    const res = await readArxivAsMarkdown(paperId, mdTarget, fullTextDir, safeId, entry.title, entry.url, workspace, prepared)
+    if (!('error' in res)) {
+      markCorpusItemRead(workspace, corpusId, res.localPath, 'read', res.note, outputDir)
+      return `Read arXiv ${paperId} → ${res.localPath} (${res.note}).\n\n${res.excerpt}\nUpdated corpus ${corpusId}: read.`
     }
-    markCorpusItemRead(workspace, corpusId, res.localPath, 'read', res.note, outputDir)
-    return `Read arXiv ${entry.arxivId} → ${res.localPath} (${res.note}).\n\n${res.excerpt}\nUpdated corpus ${corpusId}: read.`
+    if (entry.arxivId) {
+      markCorpusItemRead(workspace, corpusId, undefined, 'failed', res.error.slice(0, 500), outputDir)
+      return `Error: could not read arXiv ${paperId} — ${res.error}\nUpdated corpus ${corpusId}: failed.`
+    }
   }
 
   const target = resolvePath(path.join(fullTextDir, `${safeId}.md`), workspace)
   assertInWorkspace(target, workspace)
   fs.mkdirSync(path.dirname(target), { recursive: true })
 
-  const fetched = fetchUrlTool(entry.url, 'markdown', workspace, true)
+  const fetched = fetchUrlTool(entry.url, 'markdown', workspace, true, prepared)
   const directBody = fetched.startsWith('Error:') ? 0 : fetchedContentLength(fetched)
 
   // Direct fetch returned real content → store it and we're done.
@@ -1644,7 +1679,7 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
   // proven arXiv pipeline (readable HTML) so surveys become real full-text evidence instead
   // of dragging down full_text_coverage / unread_top_sources.
   const scholarly = preResolvedScholarly ?? resolveScholarlyOaLocation(entry)
-  if (scholarly?.arxivId) {
+  if (scholarly?.arxivId && scholarly.arxivId !== mirrorId) {
     const mdTarget = resolvePath(path.join(fullTextDir, `${safeId}.md`), workspace)
     const res = await readArxivAsMarkdown(scholarly.arxivId, mdTarget, fullTextDir, safeId, entry.title, entry.url, workspace)
     if (!('error' in res)) {
@@ -1663,6 +1698,7 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
   }
   const oaPdfUrls = [...new Set([scholarly?.pdfUrl, ...(scholarly?.pdfUrls ?? [])].filter(Boolean) as string[])]
   for (const [index, pdfUrl] of oaPdfUrls.entries()) {
+    if (mirrorId && extractArxivId(pdfUrl) === mirrorId) continue
     const pdfPath = resolvePath(path.join(fullTextDir, `${safeId}${index ? `-${index + 1}` : ''}.pdf`), workspace)
     const parsed = await downloadAndParseOaPdf(pdfUrl, pdfPath, target, entry.title, entry.url, workspace)
     if (!parsed.startsWith('Error:')) {
@@ -1696,14 +1732,31 @@ async function readCorpusItemTool(workspace: string, id: string | undefined, out
   return `Error: could not retrieve readable full text for ${entry.url} — ${why}. Treat this source as unavailable (do not retry the same id); its abstract/snippet is still in the corpus. Run full_text_status, then run_quality_gates so the limitation is recorded.\nUpdated corpus ${corpusId}: failed.`
 }
 
-async function readFullTextBatchTool(workspace: string, limit: number | undefined, outputDir?: string): Promise<string> {
+async function readFullTextBatchTool(workspace: string, limit: number | undefined, outputDir?: string, ctx?: AsyncToolContext): Promise<string> {
   const batch = selectFullTextBatch(workspace, limit, outputDir)
   if (batch.length === 0) {
     return 'Error: no selected corpus items are queued for full-text batch reading. Do not call read_full_text_batch again with the same arguments. Call full_text_status to inspect failed/unread items; if a high-priority item failed, call read_corpus_item with that specific id once, then run_quality_gates.'
   }
   const lines = [`Reading ${batch.length} selected corpus item(s):`, '']
-  for (const item of batch) {
-    const result = await readCorpusItemTool(workspace, item.id, outputDir)
+  const targets = batch.map(item => batchTarget(item, workspace))
+  const pages = new Map<number, PreparedPage>()
+  for (const [index, item] of batch.entries()) {
+    // Let the worker receive cancellations between synchronous document fetches.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    if (ctx?.signal?.aborted) return 'Error: full-text batch canceled. Completed reads are saved.'
+    ctx?.onFullText?.(index + 1, batch.length, item.title.slice(0, 180))
+    const first = targets[index], next = targets[index + 1]
+    if (first && !pages.has(index)) {
+      const pair = next && next.host !== first.host ? [first, next] : [first]
+      await Promise.all(pair.map(async ({url}, offset) => {
+        if (searchCache.get('fetch_url', pageKey(url, 'markdown', true))) return
+        const page = await fetchMarkdownAsync(url, ctx?.signal)
+        pages.set(index + offset, {url, page})
+      }))
+    }
+    if (ctx?.signal?.aborted) return 'Error: full-text batch canceled. Completed reads are saved.'
+    const result = await readCorpusItemTool(workspace, item.id, outputDir, false, pages.get(index))
+    pages.delete(index)
     lines.push(`## ${item.id}: ${item.title}`, result, '')
   }
   lines.push(fullTextStatus(workspace, outputDir))
@@ -1803,7 +1856,8 @@ function generateEvidenceReportTool(workspace: string, title: string, outputPath
   let synthesis = composeSynthesisReport(workspace, effectiveTitle, outputDir, ru)
   // Best-effort LLM quality pass: rate each section (read-only, no fact rewriting).
   try {
-    const review = llmReviewReportSections(synthesis, ru)
+    const review = /^## (Синтез требует проверки|Synthesis Requires Review)$/m.test(synthesis)
+      ? null : llmReviewReportSections(synthesis, ru)
     if (review) {
       const reviewPath = path.join(resolveResearchDir(workspace,outputDir),'report-review.md')
       fs.writeFileSync(reviewPath,`# ${ru ? 'Редакторские заметки' : 'Editorial notes'}\n\n${ru ? 'Неформальная оценка модели по сокращённым выдержкам. Это не проверка полного отчёта и не фактическая верификация; непоказанные части нельзя считать отсутствующими.' : 'Advisory model feedback on condensed excerpts, not a full-report or factual verification. Unshown parts are not missing.'}\n\n${review}\n`,'utf8')
@@ -2273,12 +2327,13 @@ function llmReportSynthesis(
   topic: string,
   claimLines: string[],
   ru: boolean,
-  diagnosticsPath?: string,
-): { tldr: string[]; conclusion: string } | null {
+  diagnosticsPath: string,
+  distinctWorks: (a:string,b:string)=>boolean,
+): { tldr: string[]; conclusion: string; comparisons: string[] } | null {
   if (!claimLines.length || process.env.VITEST) return null
   const sys = renderPrompt(ru ? 'report.synthesis.system.ru' : 'report.synthesis.system.en') + '\n' + (ru
-    ? 'Указывай отдельно условия каждого измерения, оборудование, точность весов и активаций, базу сравнения и единицы, если они известны. Не объединяй результаты разных работ в диапазон. Не округляй множители. Потенциальные ускорения не выдавай за измеренные. Если прямого сравнения нет в приведённых данных, явно скажи об этом.'
-    : 'Keep hardware, weight and activation precision, units and baselines separate for each measurement when known. Never merge different results into a range or round multipliers. Distinguish potential from measured speedups. Explicitly flag missing direct comparisons in the supplied evidence.')
+    ? 'Начни с прямого ответа на вопрос исследования. Отдельно ответь на каждую часть сравнения или укажи, каких измерений не хватает. Указывай отдельно условия каждого измерения, оборудование, точность весов и активаций, базу сравнения и единицы, если они известны. Не объединяй результаты разных работ в диапазон. Не округляй множители. Потенциальные ускорения не выдавай за измеренные. Если прямого сравнения нет в приведённых данных, явно скажи об этом.'
+    : 'Lead with the answer to the research question. Address each comparison dimension or specify which measurements are missing. Keep hardware, weight and activation precision, units and baselines separate for each measurement when known. Never merge different results into a range or round multipliers. Distinguish potential from measured speedups. Explicitly flag missing direct comparisons in the supplied evidence.')
   const evidence = claimLines.join('\n')
   const user = renderPrompt(
     ru ? 'report.synthesis.user.ru' : 'report.synthesis.user.en',
@@ -2291,13 +2346,23 @@ function llmReportSynthesis(
     catch (e: any) { console.warn('[report] Could not save synthesis diagnostics:', e.message) }
   }
   for (let attempt = 0; attempt < 2; attempt++) {
-    const request = attempt === 0 ? user : user + '\n\nThe previous response failed JSON/citation validation. Return only the required JSON. Every factual tldr item and the conclusion must cite an exact [source-id](URL) copied from the supplied evidence; no invented or renamed citation labels. Keep fewer takeaways if necessary.'
-    const out = callLocalChat(sys, request, { maxTokens: 3200, timeoutMs: 120000 })
+    const request = user + '\n\n' + (attempt === 0
+      ? (ru
+        ? 'Один вывод — одно измерение для одной конфигурации. Не объединяй минимум и максимум даже из одной статьи, если модели или условия различаются. Для каждого вывода и заключения скопируй точные короткие ссылки [ID источника].'
+        : 'Use one measurement per takeaway. Never combine endpoints even within one paper across models or conditions. Copy exact short [source ID] citations into every takeaway and the conclusion.')
+      : (ru
+        ? 'Первая попытка не прошла проверку. Дай качественный синтез. Оставь численные результаты в основной части отчёта. В JSON верни 2–3 коротких вывода и один абзац заключения без численных диапазонов, процентов и множителей. Сравни условия и ограничения. В каждом выводе и в заключении укажи короткую ссылку в квадратных скобках с точным ID источника из 10 символов. Не используй ID утверждений C- или URL.'
+        : 'Validation failed. Give a qualitative synthesis. Leave measurements in the body of the report. Return JSON with 2–3 concise takeaways and one conclusion paragraph without numeric intervals, percentages or multipliers. Compare conditions and limitations. Cite an exact ten-character source ID in brackets in each takeaway and the conclusion. Do not use C- claim IDs or URLs.'))
+    const compare = (ru
+      ? 'Добавь в JSON поле comparisons. Выбери до трёх пар утверждений из разных работ об одном вопросе. Только здесь используй ID утверждений C- без скобок. В reason объясни словами, без цифр и ссылок, чем отличаются условия или результаты. divergent допустимо только при противоположных выводах для сопоставимых метрик, выборок и базовых условий. При разных условиях или сравнении оценки с замером укажи different_settings. Если подходящих пар нет, верни пустой массив.'
+      : 'Add comparisons to the JSON. Pair up to three observations from different studies on the same question. Only here use bare C- claim IDs. Explain the conditions or outcomes in reason without digits or links. Use divergent only for opposing findings on comparable metrics, samples and baselines. Use different_settings for mismatched conditions or estimates versus measurements. Return an empty array if no pairs fit.')
+      + '\n"comparisons": [{"left":"C-…","right":"C-…","relation":"consistent|different_settings|divergent","reason":"…"}]'
+    const out = callLocalChat(sys, request+'\n'+compare, { maxTokens: 3200, timeoutMs: 120000 })
     try {
-      const { tldr, conclusion } = parseGroundedSynthesis(out, evidence)
+      const { tldr, conclusion, comparisons } = parseGroundedSynthesis(out, evidence)
       attempts.push({response:out})
       persistAttempts('passed')
-      return { tldr, conclusion }
+      return { tldr, conclusion, comparisons: comparisonBlock(comparisons, evidence, ru, distinctWorks) }
     } catch (e: any) {
       attempts.push({response:out,error:String(e.message || e)})
       if (!out) break
@@ -2328,8 +2393,7 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
     : (Number(th.minSelected) > 0 ? Number(th.minSelected) : 0)
   const rankedRead = uniqueCorpusWorks([...read].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0) || ((b.year ?? 0) - (a.year ?? 0))))
   const reportSources = reportCount > 0 ? rankedRead.slice(0, reportCount) : rankedRead
-  const reportSourceIds = new Set(reportSources.map((e) => e.id))
-  const reviews = reportSources.filter((e) => e.publicationType === 'survey' || e.publicationType === 'review')
+  const reviews = rankedRead.filter(isReviewLike)
   const plan = parsePlan(workspace, outputDir)
   const byPlan = new Map<string, typeof claims>()
   for (const claim of claims) {
@@ -2469,14 +2533,27 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
     return ru ? '— (выжимка появится после извлечения доказательств)' : '— (summary pending evidence extraction)'
   }
   // Cross-source synthesis: key takeaways (top) + closing conclusion (end).
+  const questions = plan.slice(0,12).map(p=>p.id+' '+p.text.slice(0,240)).join('\n')
   const synthesis = (() => {
-    try { return llmReportSynthesis(title, [synthesisEvidence([...byPlan.values()], c => `[${c.id}] ${c.claim} ${cite(c)}`)], ru, path.join(resolveResearchDir(workspace, outputDir), 'synthesis-attempts.json')) } catch { return null }
+    try {
+      const evidence = synthesisEvidence([...byPlan.values()], c => {
+        const claim = c.claim.replace(/\s+/g,' ').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1')
+        return `[${c.planItemId || 'other'}] [${c.id}] ${claim} ${cite(c)}`
+      })
+      return llmReportSynthesis(questions ? title+'\n'+questions : title, [evidence], ru,
+        path.join(resolveResearchDir(workspace, outputDir), 'synthesis-attempts.json'),
+        (a,b) => {
+          const left=sourceById.get(a), right=sourceById.get(b)
+          return !!left && !!right && uniqueCorpusWorks([left,right]).length===2
+        })
+    } catch { return null }
   })()
   const keyTakeawaysBlock = synthesis?.tldr?.length
     ? [ru ? '## Ключевые выводы' : '## Key Takeaways', '', ...synthesis.tldr.map((t) => `- ${t}`), '']
     : [ru ? '## Синтез требует проверки' : '## Synthesis Requires Review', '', ru
       ? 'Автоматический синтез недоступен или не прошёл проверку цитат. Ниже сохранены утверждения с источниками; итоговые выводы требуют проверки.'
       : 'Automatic cross-source synthesis was unavailable or failed citation validation. Source-linked findings remain below; final conclusions require review.', '']
+  if (synthesis) keyTakeawaysBlock.push(...synthesis.comparisons)
   const conclusionBlock = synthesis?.conclusion
     ? [ru ? '## Заключение' : '## Conclusion', '', synthesis.conclusion, '']
     : []
@@ -2601,7 +2678,7 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
     return [
       '## Executive Summary',
       '',
-      `This report presents the ${reportSources.length} most relevant sources, drawn from ${read.length} read full-text sources and ${selected.length} selected (out of a larger raw corpus). It includes ${reviews.length} review/survey sources and ${claims.length} supported evidence claims. It separates raw discovery from the evidence base: only selected and read material is used for conclusions.`,
+      `This report presents the ${reportSources.length} most relevant sources, drawn from ${read.length} read full-text sources and ${selected.length} selected (out of a larger raw corpus). The full reading set includes ${reviews.length} review/survey sources. The report draws on ${claims.length} supported claims. It separates raw discovery from the evidence base: only selected and read material is used for conclusions.`,
       '',
       `The strongest parts of the report are the sections with multiple linked claims, read sources, and direct quotes. Sections with metadata-only evidence, failed full-text access, or few independent sources are treated as limitations rather than settled conclusions.`,
       '',
@@ -2678,7 +2755,7 @@ export function composeSynthesisReport(workspace: string, title: string, outputD
   return [
     '## Краткое резюме',
     '',
-    `В отчёте представлены ${reportSources.length} наиболее релевантных источников (отобраны из ${read.length} прочитанных полнотекстовых и ${selected.length} отобранных, при большем сыром корпусе). Включено ${reviews.length} обзорных источников и ${claims.length} поддержанных доказательных утверждений. Важно: сырой корпус не считается доказательной базой; выводы строятся только по отобранным и прочитанным источникам.`,
+    `В отчёте представлены ${reportSources.length} наиболее релевантных источников (отобраны из ${read.length} прочитанных полнотекстовых и ${selected.length} отобранных, при большем сыром корпусе). Среди прочитанных работ обзорных — ${reviews.length}. Подтверждено утверждений — ${claims.length}. Важно: сырой корпус не считается доказательной базой; выводы строятся только по отобранным и прочитанным источникам.`,
     '',
     'Самые сильные части отчёта — те, где есть несколько связанных доказательных утверждений, прочитанные источники и прямые цитаты. Разделы, где опора идёт только на метаданные, аннотации, единичные источники или недоступный полный текст, отмечаются как ограничения, а не как окончательные выводы.',
     '',
@@ -2897,17 +2974,8 @@ function throttleHost(host: string, minIntervalMs: number): void {
   sleepSync(delay)
 }
 
-// Circuit breaker: once a host rate-limits us (e.g. arXiv answering 400/429/500),
-// it stays angry for a while. Hammering it just keeps the penalty alive and wastes
-// time. After a trip we "open the breaker" for a cooldown window and short-circuit
-// further calls so the agent immediately pivots to alternative sources instead.
-// arXiv is a primary source, so prefer adaptive backoff over abandoning it: only
-// open the breaker after a *sustained* streak (4 in a row), and keep the cooldown
-// short. The adaptive throttle below does the real work of staying under the limit.
+// Keep repeated transport failures separate from the shared arXiv 429 cooldown.
 const hostBreaker = new HostBreaker(4, 15000)
-// Base 3s spacing (arXiv's published guideline), widening up to 30s when it
-// rate-limits and decaying back to 3s as requests succeed again.
-const arxivThrottle = new AdaptiveThrottle(3000, 30000, 2)
 
 /**
  * Snippet injected into spawned fetch scripts so every network request has a hard
@@ -2925,43 +2993,6 @@ const __fetchErr = (err) => {
   const name = err && err.name
   if (name === 'AbortError' || name === 'TimeoutError') return 'request timed out after ${Math.round(ms / 1000)}s'
   return String((err && err.message) || err)
-}`
-}
-
-/**
- * Injects __fetchRetry(url, init, retries, baseDelayMs) into a spawned script.
- * Used only for arXiv's export API, which — on rapid bursts — rate-limits with
- * 400/429/500 (confirmed: a burst returns HTTP 400 even for well-formed queries).
- * Our arXiv queries are always well-formed (all:...), so all of these are treated
- * as transient and retried with backoff.
- * Retries on transient failures (HTTP 5xx / 429 and network errors) with
- * exponential backoff, while propagating abort/timeout immediately. APIs like
- * arXiv's export endpoint return 500/503 when hit in rapid bursts, so a couple
- * of polite retries turn a hard failure into a successful response.
- */
-function fetchRetrySnippet(): string {
-  return `async function __fetchRetry(url, init, retries, baseDelayMs) {
-  let lastErr
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const res = await fetch(url, init)
-      if ((res.status >= 500 || res.status === 429 || res.status === 400) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, baseDelayMs * Math.pow(2, attempt)))
-        continue
-      }
-      return res
-    } catch (err) {
-      lastErr = err
-      const name = err && err.name
-      if (name === 'AbortError' || name === 'TimeoutError') throw err
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, baseDelayMs * Math.pow(2, attempt)))
-        continue
-      }
-      throw err
-    }
-  }
-  throw lastErr
 }`
 }
 
@@ -3339,11 +3370,7 @@ function searchArxiv(
   const cached = searchCache.get('search_arxiv', cacheParams)
   if (cached) return `[cached]\n${cached}`
 
-  // Avoid the export endpoint during a rate-limit cooldown.
-  const cooldown = hostBreaker.coolingDownFor('arxiv')
-  if (cooldown > 0) {
-    return `Error: arXiv is cooling down after rate-limiting (~${Math.ceil(cooldown / 1000)}s left). Do NOT keep retrying arXiv now. Use search_openalex, search_semantic_scholar, or search_crossref instead — they index most arXiv papers — or call smart_search to query several sources at once.`
-  }
+  if (hostBreaker.coolingDownFor('arxiv') > 0) return 'Error: arXiv temporarily unavailable. Use another permitted source or retry later.'
 
   // arXiv treats `all:a b c` as an implicit AND of every word. That has two failure modes:
   //   1. ANDing a rare/odd token (acronyms like RLVR, "sim-to-real", "DeepSeek-R1") with a
@@ -3420,14 +3447,18 @@ function searchArxiv(
   let reviewTitleQuery = ''
   // A review of LLM quantization must still discuss both LLMs and quantization.
   // A bare modifier like "extreme" otherwise matches astronomical surveys.
-  if (surveyWords.length && /\b(?:llms?|large language models?)\b/.test(lowerQuery)) {
+  if (/\b(?:llms?|large language models?)\b/.test(lowerQuery)) {
     const subjects = topicalUnits.filter(t => !/^(?:llms?|large language models?|extreme|efficient|fast|low-bit|post-training|\d+-bit)$/.test(t))
-    if (subjects.length) {
+    // A broad LLM-only search can consume the whole source budget. Keep
+    // named techniques even when the exact hardware/metric query is empty.
+    const techniques = subjects.filter(t => /^(?:quantization|quantisation|pruning|distillation|sparsity|lora|fine-tuning|retrieval[- ]augmented generation|reinforcement learning|preference optimization)$/.test(t))
+    const anchors = techniques.length ? techniques : surveyWords.length ? subjects : []
+    if (anchors.length) {
       const domain = '(all:llm OR all:llms OR all:"large language models") AND '
-      const terms = subjects.map(arxTerm)
+      const terms = anchors.map(arxTerm)
       broadTopical = domain + '(' + terms.join(' OR ') + ')'
       broadSurvey = titleSurvey
-      reviewTitleQuery = '(' + domain + '(' + terms.map(t=>t.replace(/^all:/,'ti:')).join(' OR ') + ')' + broadSurvey + ')' + dateFilter
+      if (surveyWords.length) reviewTitleQuery = '(' + domain + '(' + terms.map(t=>t.replace(/^all:/,'ti:')).join(' OR ') + ')' + broadSurvey + ')' + dateFilter
     }
   }
   const broadenedQuery = `(${broadTopical}${broadSurvey})${dateFilter}`
@@ -3442,8 +3473,6 @@ function searchArxiv(
   }
 
   const script = `
-${fetchWithTimeoutSnippet(25000)}
-${fetchRetrySnippet()}
 const searchQuery = process.argv[1]
 const limit = Number(process.argv[2] || '5')
 const sortBy = process.argv[3] || 'relevance'
@@ -3452,58 +3481,28 @@ const startOffset = Number(process.argv[5] || '0')
 // Use https directly: http://export.arxiv.org now 301-redirects to https, and
 // the extra hop is a needless failure point.
 const url = 'https://export.arxiv.org/api/query?search_query=' + encodeURIComponent(searchQuery) + '&start=' + startOffset + '&max_results=' + limit + '&sortBy=' + encodeURIComponent(sortBy) + '&sortOrder=' + encodeURIComponent(sortOrder)
-// Fail fast: do NOT retry. arXiv's export API rate-limits per IP, and retrying a
-// 429/500 only deepens the penalty (and the website CDN stays up, which is why
-// arxiv.org loads in a browser while this API 500s). One attempt, then pivot.
-__fetchRetry(url, {
-  headers: { 'User-Agent': 'one-click-research-agent/0.1 (mailto:research@example.com)' },
-  signal: __abortSignal,
-}, 0, 0).then(async (res) => {
-  if (!res.ok) throw new Error('HTTP ' + res.status)
-  const text = await res.text()
-  process.stdout.write(text)
-}).catch((err) => {
-  console.error(__fetchErr(err))
-  process.exit(1)
-}).finally(() => clearTimeout(__timer))
+${arxivRequest}
 `
 
   let entries: string[] = []
   let usedTier: ArxivTier = tiers[0]
   for (const tier of tiers) {
-    // arXiv asks for no more than ~1 request every 3s and a single connection at a
-    // time. Use adaptive spacing: stays at 3s normally, widens automatically if arXiv
-    // starts rate-limiting, so a long run keeps using arXiv without tripping the limit.
-    throttleHost('arxiv', arxivThrottle.current('arxiv'))
-
     let xml = ''
     try {
-      xml = runNodeScript(script, [tier.searchQuery, String(limit), safeSortBy, safeSortOrder, String(startOffset)], 40000)
+      xml = runNodeScript(script, [tier.searchQuery, String(limit), safeSortBy, safeSortOrder, String(startOffset), appDataRoot()], 49000)
     } catch (e: any) {
-      const stderr = String(e?.stderr || e?.message || e).trim()
-      const rateLimited = /HTTP 5\d\d|HTTP 429|HTTP 400|timed out/i.test(stderr)
-      // Back off adaptively so the NEXT arXiv call waits longer instead of piling
-      // onto the limit. Only open the breaker after a *sustained* streak.
-      if (rateLimited) arxivThrottle.onRateLimited('arxiv')
-      const tripped = rateLimited && hostBreaker.recordFailure('arxiv')
-      const cause = /timed out/i.test(stderr)
-        ? ' arXiv (export.arxiv.org) did not respond in time.'
-        : /HTTP 5\d\d|HTTP 429|HTTP 400/i.test(stderr)
-          ? ' arXiv throttles rapid bursts with 400/429/500 (the export API is a separate service, so it can be busy even when arxiv.org opens fine in a browser).'
-          : ''
-      const guidance = tripped
-        ? ' arXiv is now on a short cooldown — pause it and use search_openalex / search_semantic_scholar / search_crossref (they index most arXiv papers) or smart_search.'
-        : rateLimited
-          ? ' This is usually transient — wait a few seconds and retry, or query search_openalex / search_semantic_scholar / search_crossref / smart_search meanwhile.'
-          : ''
-      return `Error: failed to search arXiv.${cause}${guidance} ${stderr}`.trim()
+      const stderr = String(e?.stderr || e?.message || e).trim().slice(0,400)
+      if (/HTTP 5\d\d|timed out/i.test(stderr)) hostBreaker.recordFailure('arxiv')
+      const guidance = /HTTP 429|API busy/.test(stderr)
+        ? ' Do not repeat this batch. Use another permitted index such as search_openalex if allowed, or pause until retry.'
+        : /HTTP 400/.test(stderr) ? ' Check the search syntax before retrying.' : ''
+      return `Error: failed to search arXiv. ${stderr}${guidance}`
     }
-    // Successful contact clears any prior penalty assumption and decays the spacing
-    // back toward the base interval so arXiv speeds up again once it's happy.
     hostBreaker.recordSuccess('arxiv')
-    arxivThrottle.onSuccess('arxiv')
-
     entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)].map((match) => match[1]).slice(0, limit)
+    if (entries.some(entry => /^https?:\/\/arxiv\.org\/api\/errors?\b/i.test(extractXmlTag(entry, 'id')))) {
+      return 'Error: arXiv rejected the search query. Check the query syntax before retrying.'
+    }
     usedTier = tier
     if (entries.length > 0) break
   }
@@ -4024,13 +4023,14 @@ async function readArxivAsMarkdown(
   title: string,
   sourceUrl: string,
   workspace: string,
+  prepared?: PreparedPage,
 ): Promise<{ localPath: string; note: string; excerpt: string } | { error: string }> {
   const id = normalizeArxivId(arxivId)
   fs.mkdirSync(path.dirname(mdTarget), { recursive: true })
   // 1) HTML → markdown (fast, high-fidelity, no binary). classifyUrl treats arxiv.org/html/<id>
   //    as a normal HTML page, so fetchUrlTool parses it via Readability/Turndown.
   const htmlUrl = `https://arxiv.org/html/${id}`
-  const fetched = fetchUrlTool(htmlUrl, 'markdown', workspace, true)
+  const fetched = fetchUrlTool(htmlUrl, 'markdown', workspace, true, prepared)
   if (!fetched.startsWith('Error:') && fetchedContentLength(fetched) >= MIN_FULLTEXT_CHARS) {
     fs.writeFileSync(mdTarget, fetched, 'utf-8')
     return {
@@ -4624,7 +4624,11 @@ function smartSearch(query: string, maxPerSource: number | undefined, workspace:
   return parts.concat(mergedResults).join('\n\n')
 }
 
-function fetchUrlTool(url: string, format: string | undefined, workspace: string, fullContent = false): string {
+function pageKey(url: string, format: string, fullContent: boolean) {
+  return { url, format, textVersion: CORPUS_TEXT_VERSION, tableVersion: 2, fullContent }
+}
+
+function fetchUrlTool(url: string, format: string | undefined, workspace: string, fullContent = false, prepared?: PreparedPage): string {
   const u = String(url ?? '').trim()
   if (!u) return 'Error: url is required.'
   if (!/^https?:\/\//i.test(u)) return 'Error: only http(s) URLs are supported.'
@@ -4648,11 +4652,11 @@ function fetchUrlTool(url: string, format: string | undefined, workspace: string
     }
   }
 
-  const cacheKey = { url: u, format: fmt, textVersion: CORPUS_TEXT_VERSION, fullContent }
+  const cacheKey = pageKey(u, fmt, fullContent)
   const cached = searchCache.get('fetch_url', cacheKey)
   if (cached) return `[cached]\n${cached}`
 
-  const result = fetchUrlImpl(u, fmt)
+  const result = prepared?.url === u ? prepared.page : fetchUrlImpl(u, fmt)
   if ('error' in result && result.error) {
     if (result.isBinary && result.contentTypeHint === 'pdf') {
       return `fetch_url: remote returned a PDF (Content-Type: ${result.contentType}). Use download_arxiv_pdf or save the file with execute_command and parse_document.`

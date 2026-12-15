@@ -11,6 +11,22 @@ export function needsRussianPresentation(text: string): boolean {
     .replace(/\b(?:JSON|CSV|PDF|DOCX|SHA-?256|GPU|CPU|VRAM|RAM|LLM|API|CLI|UI|SQL|HTML|CSS|JS|TS|Python|Windows|Linux|macOS|Qwen|DFlash|BM25|RAG|MCP|HTTP|HTTPS)\b/gi, '')
   return /[a-zA-Z]{2,}/.test(prose)
 }
+export function experimentLanguageIssue(args: Record<string,unknown>, language: 'ru'|'en') {
+  if (language !== 'ru') return null
+  const invalid = ['hypothesis','method','success_criterion','conclusion'].filter(key=>{
+    const value=args[key]
+    if (typeof value !== 'string') return false
+    // A numeric threshold or comparison of two metric identifiers is code.
+    if (key==='success_criterion') {
+      const comparison=/^[a-z_]\w*(?:\.\w+)*\s*(?:>=?|<=?|={1,3}|!=|≥|≤)\s*(?:[a-z_]\w*(?:\.\w+)*|-?\d+(?:[.,]\d+)?%?)$/i
+      const parts=value.trim().match(/^([^()]+?)(?:\s*\(([^()]+)\))?$/)
+      if (parts && parts.slice(1).every(part=>!part || comparison.test(part.trim()))) return false
+    }
+    return needsRussianPresentation(value)
+  })
+  return invalid.length ? 'Запишите по-русски поля эксперимента '+invalid.join(', ')+'. Сохраните формулы и идентификаторы.' : null
+}
+
 export function validateTaskLanguage(patch: TaskPatch, language: 'ru' | 'en'): string | null {
   if (language !== 'ru') return null
   const fields: Array<[string, string | undefined]> = [ ['title', patch.title], ['reason', patch.reason],

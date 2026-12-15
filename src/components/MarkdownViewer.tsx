@@ -1,3 +1,5 @@
+import { reportPath } from '../../report-experiment'
+import { ReportExperiment } from './ReportExperiment'
 import { lazy, memo, Suspense, useMemo, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -12,6 +14,7 @@ const remarkPlugins = [remarkGfm] as any[]
 const CodeEditor = lazy(() => import('./CodeEditor').then(module => ({ default: module.CodeEditor })))
 
 interface Props {
+  onExperiment?: (message: string, title: string) => Promise<boolean>
   file: OpenFile
   workspace?: string
   onAttachCode?: (info: CodeSelectionInfo) => void
@@ -34,6 +37,7 @@ function relPath(workspace: string | undefined, filePath: string): string {
 export const MarkdownViewer = memo(function MarkdownViewer({
   file,
   workspace,
+  onExperiment,
   onAttachCode,
   onOpenFile,
   onContentChange,
@@ -116,6 +120,7 @@ export const MarkdownViewer = memo(function MarkdownViewer({
         </div>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-6">
+        {onExperiment && reportPath(title) && <ReportExperiment path={title} ru={L} start={onExperiment} unsaved={file.diskContent!==undefined && file.diskContent!==file.content} />}
         <article className="markdown-preview mx-auto max-w-[920px] rounded-2xl border border-zinc-800/70 bg-zinc-950/45 px-8 py-7 shadow-2xl shadow-black/20">
           <Markdown
             remarkPlugins={remarkPlugins}

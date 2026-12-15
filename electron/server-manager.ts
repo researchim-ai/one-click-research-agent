@@ -1,3 +1,4 @@
+import { inferenceCalibration, type TuningPlan } from './inference-calibration'
 import { serviceFetch } from './service-http'
 import { execSync, execFileSync, spawn, ChildProcess } from 'child_process'
 import { BrowserWindow } from 'electron'
@@ -74,8 +75,9 @@ function getInstalledVariant(): string | null {
 }
 
 
-function backendOf(variant: string | null): 'cuda' | 'vulkan' | 'cpu' {
+function backendOf(variant: string | null): 'cuda' | 'vulkan' | 'metal' | 'cpu' {
   const v = (variant || '').toLowerCase()
+  if (v === 'macos-arm64') return 'metal'
   if (v.includes('cuda')) return 'cuda'
   if (v.includes('vulkan')) return 'vulkan'
   return 'cpu'
@@ -99,7 +101,7 @@ export async function getInstalledInfo(): Promise<{
   variant: string | null
   tag: string | null
   installed: boolean
-  backend: 'cuda' | 'vulkan' | 'cpu'
+  backend: 'cuda' | 'vulkan' | 'metal' | 'cpu'
   cpuFallbackDespiteGpu: boolean
 }> {
   const variant = getInstalledVariant()
@@ -487,7 +489,7 @@ export async function queryActualCtxSize(): Promise<number | null> {
 }
 
 /** Validate launch options without stopping a running server or loading weights. */
-export function validateInferenceSettings(cfg: config.AppConfig, quant?: string): { extraFlags: string[]; reserve: number; nativeFit: boolean; ramCacheFlag: boolean } {
+export function validateInferenceSettings(cfg: config.AppConfig, quant?: string): { extraFlags: string[]; reserve: number; nativeFit: boolean; ramCacheFlag: boolean; promptCheckpoints: boolean } {
   if (!['auto', 'on', 'off'].includes(cfg.cudaGraphs ?? 'auto')) throw new Error('CUDA graphs: укажите auto, on или off.')
   physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch)
   const bin = findServerBin()
@@ -534,7 +536,9 @@ export function validateInferenceSettings(cfg: config.AppConfig, quant?: string)
   // Reserve it on every participating GPU;
   // this is conservative on split setups until measured backend allocation is available.
   const reserve = cfg.speculativeDecoding !== 'off' ? 2048 + draftWeightMb : 0
-  return { extraFlags, reserve, nativeFit, ramCacheFlag: help.includes('--cache-ram') }
+  const promptCheckpoints = (family === 'qwen4-35b-a3b' || family === 'qwen3.8-27b') && cfg.speculativeDecoding === 'off' &&
+    ['--checkpoint-min-step','--ctx-checkpoints'].every(flag=>help.includes(flag))
+  return { extraFlags, reserve, nativeFit, ramCacheFlag: help.includes('--cache-ram'), promptCheckpoints }
 }
 
 export function start(
@@ -552,21 +556,40 @@ export function start(
   const detected = detectedResources ?? detect(bin)
   const effectiveResources = applyGpuPreferences(detected, cfg.gpuMode, cfg.gpuIndex)
   const selectedGpu = effectiveResources.gpus[0] ?? null
-  const { extraFlags, reserve, nativeFit, ramCacheFlag } = validateInferenceSettings(cfg, quant)
+  const { extraFlags, reserve, nativeFit, ramCacheFlag, promptCheckpoints } = validateInferenceSettings(cfg, quant)
   const budgetResources = { ...effectiveResources,
     ramAvailableMb: Math.max(0, effectiveResources.ramAvailableMb - reserve),
     gpus: effectiveResources.gpus.map((gpu) => ({ ...gpu, vramFreeMb: Math.max(0, gpu.vramFreeMb - reserve) })),
   }
   const la = { ...(args ?? computeOptimalArgs(budgetResources, quant, userCtxSize, true)) }
   const nativeGpuFit=nativeFit && !args && effectiveResources.gpus.length>0
-  const diskBacked = la.diskBacked && nativeGpuFit && backendOf(getInstalledVariant()) === 'cuda'
+  const saveVram = !args && cfg.qwen4SaveVram === true &&
+    MODEL_VARIANTS.some(v => v.quant === quant && v.family === 'qwen4-35b-a3b')
+  const canPage = nativeGpuFit && backendOf(getInstalledVariant()) === 'cuda'
+  if (saveVram && !canPage) {
+    throw new Error(cfg.appLanguage === 'en'
+      ? 'SSD memory saving requires a CUDA GPU and llama-server with lazy loading and automatic fitting. Disable memory saving or change the backend.'
+      : 'Для экономии видеопамяти нужны CUDA и llama-server с отложенной загрузкой и автоподбором памяти. Отключите экономию или смените движок.')
+  }
+  const diskBacked = (saveVram || la.diskBacked) && canPage
+  // Restore hybrid state before changing tool suffixes, even on short
+  // turns. Keep explicit launch profiles and unsupported builds untouched.
+  if (!args && promptCheckpoints) extraFlags.push('--checkpoint-min-step', '1024', '--ctx-checkpoints', '8')
   if (diskBacked) {
-    extraFlags[extraFlags.indexOf('--fit-target') + 1] = '1536'
+    // --fit-target is free memory to leave on EACH device, not a usage cap.
+    // Share one 6400 MiB budget across cards. Retain the display margin.
+    const perDevice = Math.floor(6400 / budgetResources.gpus.length)
+    const margins = saveVram ? budgetResources.gpus.map(g => {
+      const free = Math.min(g.vramFreeMb,g.vramTotalMb)
+      if (!Number.isFinite(free) || free <= 0) throw new Error(cfg.appLanguage === 'en'
+        ? 'Cannot estimate free GPU memory for SSD mode.' : 'Не удалось определить свободную видеопамять для режима SSD.')
+      return Math.max(1536, Math.ceil(free - perDevice))
+    }) : [1536]
+    extraFlags[extraFlags.indexOf('--fit-target') + 1] = margins.join(',')
     // Keep active slot KV reuse, leave host RAM for the mapped GGUF pages.
     if (ramCacheFlag) extraFlags.push('--cache-ram', '0')
     la.flashAttn = true
     la.cacheTypeK = la.cacheTypeV = 'q8_0'
-    appendServerDebug('placement: SSD-backed Qwen4, lazy mmap, 1536 MiB device margin')
   } else if (la.diskBacked && !args && userCtxSize == null) {
     la.ctxSize = Math.min(16384, la.ctxSize)
   }
@@ -609,11 +632,36 @@ export function start(
   // is re-prefilled from scratch (observed prompt-eval of 40–150s for 24k–65k tokens every turn).
   // One slot keeps the conversation KV resident across turns → only new tokens are prefilled.
   cmdArgs.push('--parallel', '1', ...extraFlags)
-  // Keep the logical batch large; use a smaller physical batch on Vulkan to
-  // reduce transient memory use and the duration of individual GPU submissions.
+  // Minute fluctuations in free memory must not erase a learned profile
+  // or bypass the safety record for an otherwise identical launch.
+  const profileArgs = () => saveVram
+    ? cmdArgs.map((arg,i) => cmdArgs[i-1] === '--fit-target' ? 'save-vram-6400' : arg)
+    : cmdArgs
+  const variant = getInstalledVariant()
+  const backend = backendOf(variant)
+  const freeMb = selectedGpu ? Math.min(...budgetResources.gpus.map(g=>Math.min(g.vramFreeMb,g.vramTotalMb))) : 0
+  // Larger batches reuse mapped expert pages across more prompt tokens.
+  const diskBatch = freeMb >= 7936 && budgetResources.ramAvailableMb >= 12288 && la.ctxSize <= 131072 ? 512 : 256
+  const batch = physicalBatchSize(backend, cfg.inferenceUbatch ?? (diskBacked ? diskBatch : null), freeMb)
+  const tuneGpu = usingGpu && selectedGpu && backend !== 'cpu'
+  const plan: TuningPlan = tuneGpu
+    ? {parameter:'batch', initial:batch, disk:Boolean(diskBacked)}
+    : {parameter:'threads', initial:la.threads, disk:false}
+  let calibration: ReturnType<typeof inferenceCalibration> | undefined
+  if (!args && cfg.inferenceUbatch == null && cfg.speculativeDecoding === 'off' &&
+      MODEL_VARIANTS.some(v => v.quant === quant) && (tuneGpu || la.threads > 1)) {
+    const key = launchFingerprint(bin,profileArgs(),JSON.stringify({
+      version:2,quant,tag:getInstalledTag(),variant,plan,graphs:cfg.cudaGraphs,
+      devices:effectiveResources.gpus.map(g=>[g.name,g.index,g.vramTotalMb,g.backend]),
+      split:la.tensorSplit,flash:la.flashAttn,platform:process.platform,arch:process.arch,
+      cpu:effectiveResources.cpuModel,ram:effectiveResources.ramTotalMb,cuda:effectiveResources.cudaVersion,
+      freeGpuGiB:Math.floor(freeMb/1024),freeRamTier:Math.floor(budgetResources.ramAvailableMb/4096),
+    }))
+    calibration = inferenceCalibration(dataDir(),key,plan)
+    if (!tuneGpu) cmdArgs[cmdArgs.indexOf('--threads')+1] = String(calibration.value)
+  }
   if (usingGpu) {
-    const ubatch = physicalBatchSize(backendOf(getInstalledVariant()), cfg.inferenceUbatch ?? (diskBacked ? 256 : null),
-      Math.min(...effectiveResources.gpus.map(g=>Math.min(g.vramFreeMb,g.vramTotalMb))))
+    const ubatch = tuneGpu && calibration ? calibration.value : batch
     cmdArgs.push('--batch-size', '2048', '--ubatch-size', String(ubatch))
   }
   // Keep the backend's mmap/page-cache policy. Locking the entire model also
@@ -625,10 +673,12 @@ export function start(
 
   lastServerLog = []
   appendServerDebug('--- llama-server start ---')
+  if (calibration) appendServerDebug('Auto '+plan.parameter+': '+calibration.value+' ('+calibration.reason+')')
   appendServerDebug(`bin=${bin}`)
   appendServerDebug(`args=${cmdArgs.map((a) => JSON.stringify(a)).join(' ')}`)
   appendServerDebug(`gpuMode=${cfg.gpuMode}, gpuIndex=${cfg.gpuIndex}, detectedGpus=${detected.gpus.map((gpu) => `${gpu.index}:${gpu.name}:${gpu.vramFreeMb}/${gpu.vramTotalMb}MB`).join('; ')}`)
   appendServerDebug(`launch: nGpuLayers=${la.nGpuLayers}, ctx=${la.ctxSize}, threads=${la.threads}, cache=${la.cacheTypeK}/${la.cacheTypeV}, tensorSplit=${la.tensorSplit ?? '-'}, flashAttn=${la.flashAttn}`)
+  if (diskBacked) appendServerDebug('placement: SSD-backed Qwen4, lazy mmap, '+(saveVram?'user target 6400 MiB total':'automatic'))
   if (nativeGpuFit && !diskBacked) appendServerDebug('placement: native tensor-aware GPU fit, fixed requested context, 2048 MiB device margin')
   // CUDA graphs give a meaningful (~5–15%) decode speedup on a single GPU, but can be
   // unstable across multiple GPUs (P2P). Only disable them when we're actually spanning
@@ -665,7 +715,7 @@ export function start(
     delete spawnEnv.GGML_VK_VISIBLE_DEVICES
   }
   appendServerDebug(`env: CUDA_VISIBLE_DEVICES=${spawnEnv.CUDA_VISIBLE_DEVICES ?? '-'}, GGML_VK_VISIBLE_DEVICES=${spawnEnv.GGML_VK_VISIBLE_DEVICES ?? '-'}, GGML_CUDA_DISABLE_GRAPHS=${spawnEnv.GGML_CUDA_DISABLE_GRAPHS ?? '-'}`)
-  const fingerprint = launchFingerprint(bin, cmdArgs, JSON.stringify({
+  const fingerprint = launchFingerprint(bin, profileArgs(), JSON.stringify({
     variant: getInstalledVariant(), devices: effectiveResources.gpus.map(g => g.index),
     cuda: spawnEnv.CUDA_VISIBLE_DEVICES, vulkan: spawnEnv.GGML_VK_VISIBLE_DEVICES,
     graphs: spawnEnv.GGML_CUDA_DISABLE_GRAPHS,
@@ -690,6 +740,7 @@ export function start(
   }
   const handleLine = (line: string) => {
     if (!line) return
+    calibration?.observe(line)
     lastServerLog.push(line)
     if (lastServerLog.length > 200) lastServerLog.shift()
     appendServerDebug(`[server] ${line}`)
@@ -733,6 +784,7 @@ export function start(
       // SIGKILL can come from OOM killer or an external action; it is not proof of GPU loss.
       fail('process_exit', `exit code=${code ?? 'null'} signal=${signal ?? 'null'}`)
     }
+    if (!faulted && (code === 0 || intentionalStops.has(child))) calibration?.finish()
     if (serverProcess === child) { serverProcess = null;servingValidated=false }
   })
 }

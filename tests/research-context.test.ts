@@ -261,10 +261,12 @@ it('grounds completion in the current report and removes its brief when evidence
     writeQualityGateSnapshot(ws,out,[{gate:'claim_support',passed:true,score:100,blockers:[],warnings:[]}])
     const context=buildResearchWorkingSet(ws,out,6000)
     expect(context).toContain('CURRENT_VERIFIED_FINDING')
+    expect(context).toContain('Final verification: 1/1 including the report')
     expect(context).toContain('Earlier chat drafts may include rejected findings')
     expect(context).not.toContain('EXCLUDED_APPENDIX')
     fs.writeFileSync(path.join(ws,out,'evidence.jsonl'),JSON.stringify({id:'changed',claim:'New unverified claim'})+'\n')
     expect(buildResearchWorkingSet(ws,out,6000)).not.toContain('CURRENT_VERIFIED_FINDING')
+    expect(buildResearchWorkingSet(ws,out,6000)).not.toContain('Final verification:')
   }finally{fs.rmSync(ws,{recursive:true,force:true})}
 })
 

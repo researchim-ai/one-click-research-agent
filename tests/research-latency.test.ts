@@ -2,7 +2,7 @@ import { it, expect } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { retainRequestObservations, OBSERVATION_MARKER } from '../electron/request-observations'
+import { TaskSnapshots, retainRequestObservations, OBSERVATION_MARKER } from '../electron/request-observations'
 import { ResearchStagnationGuard } from '../electron/research-stagnation'
 import { repairToolsForGate } from '../electron/research-workflow'
 import { compressResearchToolResult, primaryNextAction } from '../electron/research-context'
@@ -119,4 +119,19 @@ it('counts new full-text inspection once but never counts repeated reads or corp
     guard.noteInspection(root,run,read('A newly inspected second passage'))
     expect(guard.observe(root,run,'claim_support')).toBe(false)
   }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+
+it('bounds task snapshot bytes and never attaches old observations to a reused ID',()=>{
+  const snapshots=new TaskSnapshots()
+  const call={id:'same'}, newer={id:'same'}
+  const snapshot={role:'user', content:OBSERVATION_MARKER+' Проверка'}
+  const bytes=Buffer.byteLength(snapshot.content)
+  const history=[call,newer].map(tc=>({role:'assistant',tool_calls:[tc]}))
+  snapshots.remember(call,snapshot,bytes)
+  expect(snapshots.project(history)).toEqual([snapshot,...history])
+  snapshots.remember(newer,snapshot,bytes)
+  expect(snapshots.project(history)).toEqual([history[0],snapshot,history[1]])
+  snapshots.clear()
+  snapshots.remember(call,snapshot,bytes-1)
+  expect(snapshots.project(history)).toEqual(history)
 })

@@ -1,5 +1,5 @@
-import {resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
-import {ModelSelectionControls} from './ModelSelectionControls'
+import {initialGpuIndex, resolveModelLaunchSelection, resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
+import {ModelSelectionControls, Qwen4MemoryControl} from './ModelSelectionControls'
 import { useState, useEffect, useRef } from "react";
 import type {
   AppStatus,
@@ -124,6 +124,7 @@ export function SetupWizard({
   const [selectedCtx, setSelectedCtx] = useState<number>(AUTOMATIC_CONTEXT_TARGET);
   const [modelMode,setModelMode] = useState<SelectionMode>('auto');
   const [contextMode,setContextMode] = useState<SelectionMode>('auto');
+  const [saveVram,setSaveVram] = useState(false);
   const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>("single");
   const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0);
   const [useSearxngSearch, setUseSearxngSearch] = useState(false);
@@ -142,9 +143,10 @@ export function SetupWizard({
     ])
       .then(async ([cfg, detected, fams]) => {
         const gpuMode = cfg.gpuMode ?? "single";
-        const gpuIndex = cfg.gpuIndex ?? detected.gpus[0]?.index ?? 0;
+        const gpuIndex = initialGpuIndex(detected.gpus,cfg.gpuIndex);
         const v = await window.api.getModelVariants({ gpuMode, gpuIndex });
 
+        setSaveVram(cfg.qwen4SaveVram === true);
         setResources(detected);
         setVariants(v);
         setFamilies(fams);
@@ -320,6 +322,7 @@ export function SetupWizard({
         modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
+        qwen4SaveVram: saveVram,
         gpuMode: selectedGpuMode,
         gpuIndex: selectedGpuIndex,
         webSearchProvider: nextWebSearchProvider,
@@ -375,7 +378,8 @@ export function SetupWizard({
 
       const freshVariants=await window.api.getModelVariants({gpuMode:selectedGpuMode,gpuIndex:selectedGpuIndex});
       setResources(await window.api.detectResources());
-      const verified=resolveModelSelection(freshVariants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
+      const resolveStart = needsDeviceDetection ? resolveModelSelection : resolveModelLaunchSelection;
+      const verified=resolveStart(freshVariants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
       if(!verified.canAttemptLaunch)throw new Error(L?'Выберите поддерживаемую модель и допустимый для неё контекст.':'Choose a supported model and a valid context size.');
       setVariants(freshVariants);setSelectedQuant(verified.quant);setSelectedCtx(verified.context);
       if(verified.variant)setSelectedFamilyId(verified.variant.family);
@@ -796,6 +800,12 @@ export function SetupWizard({
                     </div>
                   </label>
                 </div>
+                {selectedFamilyId === 'qwen4-35b-a3b' && <Qwen4MemoryControl language={appLanguage}
+                  cuda={!!resources?.cudaAvailable} enabled={saveVram} onChange={enabled=>{
+                    setSaveVram(enabled);
+                    setModelMode('manual');
+                    void persistSelection({qwen4SaveVram:enabled,lastQuant:selectedQuant,modelSelectionMode:'manual'});
+                  }}/>}
                 <p className="setup-hint">
                   {selectedGpuMode === "split"
                     ? L

@@ -103,11 +103,19 @@ chmod +x one-click-research-agent-0.1.14-x86_64.AppImage
 
 ### Models and memory
 
-The catalog includes **Qwen4-35B-A3B** and **Qwen3.8-27B**. Several GGUF quantizations are available; the interface estimates placement based on hardware and context length. The default context is 128K when available memory permits, otherwise a smaller window is selected. Larger contexts can be selected manually.
+The catalog includes **Qwen4-35B-A3B** and **Qwen3.8-27B** in several GGUF quantizations. Automatic selection targets a **128K context** and picks a smaller window when available memory is limited. You can also choose the model and context manually. After startup, the app checks that the model responds.
 
-Different CPU/GPU configurations are supported, including partial weight placement in RAM. Speed, usable context, and quality depend on the model, quantization, backend, VRAM, and RAM. A model's maximum context does not imply it will fit or run quickly on every computer. The smaller 9B model provides an entry point for less powerful hardware; larger models and longer contexts require more memory.
+The planner accounts for free VRAM and RAM, including partial weight placement in RAM. It counts shared memory on Apple Silicon only once and treats unknown Vulkan memory types as a single pool. Actual speed and usable context depend on hardware and workload.
 
-Automatic model and context selection are separate settings: starting context is capped at 32K, and manual choices persist across launches. Recommendations account for available memory and weight placement; they are estimates, not hardware benchmarks. Apple Silicon shared memory is not added to RAM a second time. Unknown Vulkan memory types use a conservative single-pool estimate. A short response check runs after loading; failure does not trigger an unbounded retry loop.
+For **Qwen4-35B-A3B on CUDA**, enable **Save GPU memory · SSD / NVMe** during setup or in model settings, even if the weights fit on the GPU. The server targets approximately 6.25 GiB of VRAM across the selected GPUs. Actual usage can exceed this target depending on context and tensor placement. Store the GGUF on an SSD for faster access. The files stay on their original drive, and the OS may cache pages in RAM. Responses may be slower. With this option off, automatic placement can still use disk-backed loading when memory is limited.
+
+**Context reuse.** In chat, coding and experiments, newly discovered tools go at the end of the list. With context above 32K, the agent also keeps recent task snapshots in memory for the current run. It drops these copies first under context pressure. In automatic deep research above 32K, local tool descriptions stay stable across reading, evidence collection and some verification steps. The engine checks each action against current permissions.
+
+For automatic Qwen3.8-27B and Qwen4-35B-A3B launches without speculative decoding, the app sets minimum checkpoint spacing to 1,024 tokens and a limit of eight checkpoints per slot when llama-server supports both options. This applies to single and multiple GPUs, including SSD mode. Savings depend on shared prefix length and available memory.
+
+**Automatic performance tuning** measures ordinary requests after warmup. If a session provides at least five suitable samples and processing is slow, the next normal launch may try a smaller GPU microbatch or fewer CPU threads. The trial session may be slower. The app keeps the new setting only if estimated time for a typical request drops by at least 8% and neither prompt processing nor generation loses more than 10% of its speed.
+
+Local profiles store only numerical rates and token counts. Calibration does not restart the server or send extra requests. Setting a manual microbatch or enabling speculative decoding disables calibration.
 
 ### Web search without Docker
 

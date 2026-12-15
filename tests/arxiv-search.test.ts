@@ -1,7 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { execFileSync } from 'child_process'
 import { executeTool } from '../electron/tools'
-import { AdaptiveThrottle } from '../electron/host-resilience'
 
 vi.mock('child_process', async original => ({ ...await original<typeof import('child_process')>(), execFileSync: vi.fn() }))
 vi.mock('../electron/search-cache', () => ({ get: () => null, set: () => {} }))
@@ -9,7 +8,6 @@ vi.mock('../electron/search-cache', () => ({ get: () => null, set: () => {} }))
 const run = vi.mocked(execFileSync)
 beforeEach(() => {
   run.mockReset().mockReturnValue('<feed></feed>')
-  vi.spyOn(AdaptiveThrottle.prototype, 'current').mockReturnValue(0)
 })
 
 it('keeps subject phrases, dates and date ordering when broadening a recent arXiv search', () => {
@@ -70,4 +68,19 @@ it('keeps both the LLM domain and subject when broadening a survey request', () 
 it('does not accept incidental review mentions in the first arXiv query',()=>{
  executeTool('search_arxiv',{query:'extreme low-bit quantization LLM survey review'},process.cwd())
  expect((run.mock.calls[0][1] as string[])[2]).toContain('(ti:survey OR ti:review)')
+})
+
+it('does not register an Atom error as an arXiv paper or broaden a rejected query',()=>{
+  run.mockReturnValueOnce('<feed><entry><id>https://arxiv.org/api/errors#bad_query</id><title>Error</title></entry></feed>')
+  expect(executeTool('search_arxiv',{query:'learning models survey'},process.cwd())).toMatch(/^Error: arXiv rejected/)
+  expect(run).toHaveBeenCalledTimes(1)
+})
+
+it.each(['post-training quantization large language models 2-bit 4-bit quality speed','LLM quantization survey extreme low-bit weight activation'])('keeps the method when an exact query for %s has no results',query=>{
+  executeTool('search_arxiv',{query,from_date:'2022-01-01',to_date:'2024-12-31'},process.cwd())
+  const fallback=(run.mock.calls[1][1] as string[])[2]
+  expect(fallback).toContain('all:"large language models") AND (')
+  expect(fallback).toContain(query.includes('survey')?'ti:quantization':'all:quantization')
+  expect(fallback).not.toContain('OR ti:weight')
+  expect(fallback).toContain('submittedDate:[202201010000 TO 202412312359]')
 })
