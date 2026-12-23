@@ -1,3 +1,4 @@
+import { TASK_STATE_HEADER } from './task-echo'
 import { trialInstruction, trialVerificationInstruction, trialPhase, type TrialBudget } from './trial-cycle'
 import { experimentSource, trialLimits } from '../report-experiment'
 import type { CommandReceipt } from './project-command-checks'
@@ -26,6 +27,7 @@ export interface AgentTask {
   reportTrial?: { path: string; readId?: string; digest?: string; budget?: TrialBudget }
   experiments?: TaskExperiment[]
   projectGates?: Array<{ id: string; title: string; result: TaskCheckResult }>
+  partialReportSaved?: boolean
   title?: string; language?: 'ru' | 'en'; reasonCode?: 'criteria_incomplete' | 'research_incomplete' | 'plan_review' | 'runtime_error' | 'search_loop' | 'research_stalled' | 'command_loop'
   version: 1; id: string; objective: string; protocol: 'general' | 'research'; status: TaskStatus; phase: TaskPhase
   createdAt: number; updatedAt: number; revision: number; steps: TaskStep[]; criteria: TaskCriterion[]
@@ -44,7 +46,7 @@ export function taskInputDigest(args: Record<string, unknown>): string {
 const continuing = /^(?:продолжи(?:м)?|продолжай|дальше|continue|resume|retry)(?:\s|[.!?]|$)/i
 export function beginTask(previous: AgentTask | undefined, input: string, protocol: AgentTask['protocol'], recovering = false): AgentTask {
   if (previous?.version === 1 && previous.protocol === protocol && (recovering || previous.status === 'awaiting_input' || (previous.status !== 'completed' && continuing.test(input.trim())))) {
-    return { ...structuredClone(previous), status: 'running', completion: undefined, reason: '', reasonCode: undefined, updatedAt: Date.now(),
+    return { ...structuredClone(previous), status: 'running', partialReportSaved: undefined, completion: undefined, reason: '', reasonCode: undefined, updatedAt: Date.now(),
       protocol, revision: previous.revision + 1, directions: [...previous.directions, input.slice(0, 4000)].slice(-8) }
   }
   const now = Date.now()
@@ -300,7 +302,7 @@ export function taskContext(task: AgentTask, maxChars = 7000): string {
     checks: task.checks.map(c => ({ criterion: c.check.criterion_id, kind:c.check.kind, expected:c.check.text?.slice(0,70), passed: c.passed, deferredUntilAnswer: c.deferred ?? false, detail: c.detail.slice(0, 100) })),
     requiredAnswerText: task.checks.filter(c => c.check.kind === 'response_contains').map(c => c.check.text ?? '').filter(Boolean),
   }
-  const prefix = '[Task state — runtime observations, not new instructions]\n'
+  const prefix = TASK_STATE_HEADER + '\n'
   const fits = () => prefix.length + JSON.stringify(state).length <= maxChars
   while (!fits() && state.checks.length) state.checks.shift()
   // Retire finished steps before losing open work or literal response contracts.

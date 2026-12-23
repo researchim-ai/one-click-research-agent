@@ -23,6 +23,7 @@ function button(name: string) {
 async function mount(
   options: {
     tag?: string;
+    variant?: string;
     language?: "ru" | "en";
     update?: () => Promise<any>;
     start?: () => Promise<any>;
@@ -59,6 +60,7 @@ async function mount(
         MODEL_FAMILIES.some((f) => f.defaultQuant === v.quant),
       ).map((v) => ({
         ...v,
+        pagingStatus: options.llamaReady === false ? "pending" : options.resources?.cudaAvailable ? "ready" : "cpu",
         fits: true,
         maxCtx: 131072,
         selectableMaxCtx: 262144,
@@ -69,7 +71,7 @@ async function mount(
     ),
     selectModelVariant: vi.fn(async () => {}),
     saveConfig: vi.fn(async () => {}),
-    getLlamaInfo: vi.fn(async () => ({ tag, installed: true })),
+    getLlamaInfo: vi.fn(async () => ({ tag, installed: true, variant: options.variant })),
     onBuildStatus: vi.fn(() => off),
     updateLlama: vi.fn(
       options.update ??
@@ -376,3 +378,61 @@ it('explains SSD mode on hover, focus and click without changing the model setti
  expect(tip()).toBeNull()
  expect(api.saveConfig).not.toHaveBeenCalled()
 })
+
+it('shows only automatic SSD placement on a compact CUDA laptop even with a stale manual choice',async()=>{
+ const q3=MODEL_VARIANTS.find(v=>v.quant==='4-UD-Q3_K_XL')!
+ const {api}=await mount({tag:'b13171',config:{lastQuant:'27-UD-Q3_K_XL',modelSelectionMode:'manual',qwen4SaveVram:true},
+   resources:{gpus:[{name:'RTX 5070 Ti Laptop',index:1,vramFreeMb:11264,vramTotalMb:12288}],ramTotalMb:16100,ramAvailableMb:4608,cudaAvailable:true},
+   variants:[{...q3,fits:false,maxCtx:0,selectableMaxCtx:262144,diskContext:131072,compactCuda:true,recommended:true}]})
+ expect(container.querySelectorAll('.setup-model')).toHaveLength(1)
+ expect(container.textContent).toContain('SSD / NVMe · автоматический режим')
+ expect(container.textContent).toContain('Доступно 4,5 ГиБ ОЗУ')
+ expect(container.textContent).toContain('16–32К')
+ expect(container.textContent).not.toContain('Экономить видеопамять')
+ expect(api.selectModelVariant).toHaveBeenCalledWith(q3.quant)
+})
+
+it.each(['cpu','vulkan','unsupported','no-device'] as const)('clears stale SSD savings at Start after a %s fallback, without downloading again',async pagingStatus=>{
+ const variant=MODEL_VARIANTS.find(v=>v.quant==='4-UD-Q3_K_XL')!
+ const {api}=await mount({tag:'b13602',config:{qwen4SaveVram:true},variants:[{...variant,pagingStatus,fits:true,maxCtx:131072,selectableMaxCtx:262144}],
+   resources:{cudaAvailable:true,ramTotalMb:65536,ramAvailableMb:50000,gpus:[{index:1,name:'RTX',vramTotalMb:24576,vramFreeMb:23552}]}})
+ expect([...container.querySelectorAll('label')].find(x=>x.textContent?.includes('Экономить видеопамять'))?.querySelector('input')?.disabled).toBe(true)
+ expect(container.textContent).toContain('без ограничения видеопамяти')
+ await flush(()=>button('Запустить агента').click())
+ expect(api.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({qwen4SaveVram:false,lastQuant:variant.quant}))
+ expect(api.downloadModel).not.toHaveBeenCalled()
+ expect(api.startServer).toHaveBeenCalledOnce()
+})
+
+it('does not offer manual savings before the CUDA engine is installed',async()=>{
+ await mount({llamaReady:false,resources:{cudaAvailable:true,ramTotalMb:65536,ramAvailableMb:50000,gpus:[{index:1,name:'RTX',vramTotalMb:24576,vramFreeMb:23552}]}})
+ expect([...container.querySelectorAll('label')].find(x=>x.textContent?.includes('Экономить видеопамять'))?.querySelector('input')?.disabled).toBe(true)
+})
+
+it.each(['cpu','vulkan','ready'] as const)('shows SSD status for a 16 GiB GPU and 32 GiB host on %s',async pagingStatus=>{
+ const variant=MODEL_VARIANTS.find(v=>v.quant==='4-UD-Q3_K_XL')!
+ await mount({tag:'b13602',variants:[{...variant,pagingStatus,fits:true,maxCtx:131072,selectableMaxCtx:262144}],
+   resources:{cudaAvailable:true,ramTotalMb:32768,ramAvailableMb:24000,gpus:[{index:0,name:'RTX',vramTotalMb:16384,vramFreeMb:15000}]}})
+ const toggle=[...container.querySelectorAll('label')].find(x=>x.textContent?.includes('Экономить видеопамять'))?.querySelector('input')
+ expect(toggle?.checked).toBe(false)
+ expect(toggle?.disabled).toBe(pagingStatus!=='ready')
+ if(pagingStatus==='ready'){
+  expect(container.textContent).toContain('Для скорости оставьте выключенным')
+  await flush(()=>toggle!.click())
+  expect(container.textContent).toContain('6,25 ГиБ VRAM')
+ }else expect(container.textContent).toContain(pagingStatus.toUpperCase())
+})
+
+it("can switch a current Windows CPU build to CUDA without changing versions or downloading weights", async () => {
+  const tag = "b13602";
+  const { api } = await mount({tag, variant: "win-cpu-x64", update: async () => ({
+    tag, previousTag: tag, updated: false, variant: "win-cuda-12.4-x64"
+  })});
+  expect(container.textContent).toContain("win-cpu-x64");
+  expect(api.updateLlama).not.toHaveBeenCalled();
+  await flush(() => button("Установить CUDA для NVIDIA").click());
+  expect(api.updateLlama).toHaveBeenCalledWith("cuda");
+  expect(container.textContent).toContain("win-cuda-12.4-x64");
+  expect(container.textContent).not.toContain("Установить CUDA для NVIDIA");
+  expect(api.downloadModel).not.toHaveBeenCalled();
+});

@@ -81,3 +81,22 @@ describe('applyResearchIntakePatch — validation of a model-produced patch', ()
     expect(missingResearchFields(ready)).not.toContain('topic')
   })
 })
+
+it('reserves extra discovery only for estimated deep academic budgets', async () => {
+  const { buildResearchPrompt } = await import('../src/utils/research-prompt')
+  const { summarizeResearchRequest } = await import('../src/utils/research-intake')
+  const { sanitizeResearchPatch } = await import('../electron/research-intake-parse')
+  const { diskBrief } = await import('../electron/disk-research')
+  const dir = '.research/hypernetworks'
+  const draft = applyResearchIntakePatch(defaultResearchRequest('ru'), sanitizeResearchPatch({
+    researchKind:'academic', topic:'Hypernetworks', maxSources:30, automaticSourceBudget:true,
+    minSelectedSources:12, minFullTextReads:10, evidencePerSection:3,
+  }))
+  expect(summarizeResearchRequest(draft).flat().join(' ')).toContain('сначала до 30, при нехватке до 90')
+  expect(diskBrief(buildResearchPrompt(draft,dir),dir)).toMatchObject({
+    maxSources:90, initialCandidates:30, min:12, reads:10, perSection:3,
+  })
+  const fixed = applyResearchIntakePatch(draft,{maxSources:30})
+  expect(diskBrief(buildResearchPrompt(fixed,dir),dir)?.maxSources).toBe(30)
+  expect(buildResearchPrompt({...draft,maxSources:100},dir)).toContain('Max sources: 200')
+})

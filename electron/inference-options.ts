@@ -5,9 +5,21 @@ export type ReasoningEffort = 'default' | 'low' | 'medium' | 'xhigh'
 
 /** Host-side prefix snapshots are additional to the live GPU KV cache. Recent
  * servers default to 8 GiB here, which can exhaust a 16 GiB laptop over turns. */
-export function hostPromptCacheMb(availableRamMb:number):number {
+export function hostPromptCacheMb(availableRamMb:number, context=0):number {
   if(!Number.isFinite(availableRamMb)||availableRamMb<=0)return 0
-  return Math.min(1024,Math.floor(availableRamMb*0.05/128)*128)
+  // Long hybrid snapshots can exceed 1 GiB. Keep the 5% ceiling on all hosts.
+  const ceiling = context >= 262144 ? 4096 : context >= 131072 ? 2560 : 1024
+  return Math.min(ceiling,Math.floor(availableRamMb*0.05/128)*128)
+}
+
+/** Larger microbatches amortize repeated expert reads when the OS cannot
+ * retain the working set. Limit this to the measured Q3 CUDA laptop profile.
+ * The native fitter receives the batch size and still reserves display VRAM. */
+export function diskMicrobatch(compact: boolean, freeGpuMb: number, availableRamMb: number, context: number) {
+  if (context > 131072) return 256
+  if (compact && freeGpuMb >= 9600 + 1536 && availableRamMb >= 4096 && availableRamMb < 8192) return 1024
+  if (compact && freeGpuMb >= 10240 && availableRamMb >= 8192) return 512
+  return freeGpuMb >= 7936 && availableRamMb >= 12288 ? 512 : 256
 }
 
 export function physicalBatchSize(backend: string, override?: number | null, vramBudgetMb?:number): number {

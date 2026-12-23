@@ -118,6 +118,20 @@ describe('computeGateEscapeValve', () => {
     expect(results.find((r) => r.gate === 'review_source_coverage')!.passed).toBe(false)
   })
 
+  it('tracks discovery effort since the last coverage improvement without waiving strict evidence',()=>{
+    const results=[gate('plan_section_coverage',false,['Q1'],75)]
+    const baseline=computeGateEscapeValve(results,{}, {},{searchCalls:7,allowDowngrade:false})
+    expect(baseline.searchBaseline.plan_section_coverage).toBe(7)
+    const plateau=computeGateEscapeValve(results,{plan_section_coverage:10},baseline.scores,
+      {searchCalls:11,priorSearchBaseline:baseline.searchBaseline,allowDowngrade:false})
+    expect(plateau.searchBaseline.plan_section_coverage).toBe(7)
+    expect(plateau.results[0].passed).toBe(false)
+    const progress=computeGateEscapeValve([gate('plan_section_coverage',false,['Q1'],88)],plateau.attempts,plateau.scores,
+      {searchCalls:12,priorSearchBaseline:plateau.searchBaseline,allowDowngrade:false})
+    expect(progress.searchBaseline.plan_section_coverage).toBeUndefined()
+    expect(progress.attempts.plan_section_coverage).toBe(0)
+  })
+
   it('downgrades a non-search structural gate to a warning once attempts reach the threshold', () => {
     // plan_section_coverage is structural but not "gather more sources" recoverable, so it
     // downgrades on stall alone (no search-effort requirement).

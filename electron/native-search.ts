@@ -12,7 +12,7 @@ import { PYTHON_VERSION, SEARXNG_SOURCE } from './runtime-pins'
 import { NATIVE_SEARCH_LOCK } from './native-search-lock'
 import { NATIVE_SEARCH_COMPAT_VERSION, portableValkeySource, frozenSearxngVersion } from './native-search-compat'
 export type NativeSearchPhase='not-installed'|'installing-python'|'installing-packages'|'starting'|'ready'|'stopped'|'error'
-export interface NativeSearchState { phase:NativeSearchPhase; installed:boolean; pythonVersion:string; url:string|null; error?:string; revision:string }
+export interface NativeSearchState { phase:NativeSearchPhase; installed:boolean; pythonVersion:string; url:string|null; error?:string; transfer?:string; revision:string }
 const lockHash=createHash('sha256').update(NATIVE_SEARCH_LOCK).digest('hex')
 const revision=SEARXNG_SOURCE.commit.slice(0,12)+'-'+lockHash.slice(0,10)+'-'+PYTHON_VERSION+'-'+NATIVE_SEARCH_COMPAT_VERSION
 /** Some wheel DLL loaders still have MAX_PATH limits even with long paths enabled.
@@ -86,29 +86,45 @@ export function nativeSearchDetail(state:NativeSearchState,language:'ru'|'en'='r
   'installing-packages':['Устанавливаем SearXNG и зависимости…','Installing SearXNG and dependencies…'],
   starting:['Запускаем локальный SearXNG…','Starting local SearXNG…'],ready:['Локальный SearXNG готов. JSON API работает.','Local SearXNG is ready. Its JSON API works.'],
   stopped:['Локальный поиск установлен и запустится при обращении.','Local search is installed and will start when needed.'],error:['Не удалось подготовить локальный поиск.','Local search could not be prepared.']}
- return labels[state.phase][language==='ru'?0:1]+(state.error?' '+state.error:'')
+ const ru=language==='ru'
+ let detail=labels[state.phase][ru?0:1]
+ if(state.transfer){
+  const [kind,value]=state.transfer.split(':')
+  if(kind==='retry')detail+=ru?` Повторная попытка ${value}.`:` Retry ${value}.`
+  if(kind==='downloading'){
+   const size=(Number(value)/1048576).toFixed(1)
+   detail+=ru?` Скачано ${size} МиБ.`:` Downloaded ${size} MiB.`
+  }
+ }
+ return detail+(state.error?' '+state.error:'')
 }
 export function nativeSearchEndpoint(root=appDataRoot()):string|null{
  try{const state=JSON.parse(fs.readFileSync(nativeSearchPaths(root).receipt,'utf8'));const url=new URL(state.url);return state.phase==='ready'&&state.revision===revision&&url.protocol==='http:'&&url.hostname==='127.0.0.1'&&url.port?url.origin:null}catch{return null}
 }
 export async function installNativeSearch(root:string,signal:AbortSignal,progress?:RuntimeProgress):Promise<string>{
  const paths=nativeSearchPaths(root)
- progress?.('installing-python');const runtime=await ensureManagedPython(path.join(root,'runtimes'),signal,()=>progress?.('installing-python'))
+ const report=(stage:NativeSearchPhase):RuntimeProgress=>(event,value)=>{
+  const transfer=(event==='retry'||event==='downloading')&&value ? event+':'+value : undefined
+  progress?.(stage,transfer)
+ }
+ progress?.('installing-python')
+ const runtime=await ensureManagedPython(path.join(root,'runtimes'),signal,report('installing-python'))
  return withRuntimeLock(paths.service,signal,async()=>{
-  if(installed(root)){try{await runRuntimeProgram(paths.python,['-I','-c','import searx,granian,lxml,curl_cffi'],{cwd:paths.install,env:runtime.env,signal,timeoutMs:30000});return paths.python}catch(error){if(signal.aborted)throw error}}
+  if(installed(root)){try{await runRuntimeProgram(paths.python,['-I','-c','import searx,granian,lxml,curl_cffi'],{cwd:paths.install,env:runtime.env,signal,timeoutMs:120_000});return paths.python}catch(error){if(signal.aborted)throw error}}
   progress?.('installing-packages');fs.rmSync(paths.install,{recursive:true,force:true});fs.mkdirSync(paths.install,{recursive:true})
   const archive=path.join(root,'runtimes','downloads',`searxng-${SEARXNG_SOURCE.commit}.zip`)
-  await verifiedDownload(SEARXNG_SOURCE.url,archive,SEARXNG_SOURCE.sha256,signal,()=>progress?.('installing-packages'))
+  await verifiedDownload(SEARXNG_SOURCE.url,archive,SEARXNG_SOURCE.sha256,signal,report('installing-packages'))
+  progress?.('installing-packages')
   await runRuntimeProgram(runtime.python,['-I','-c',UNZIP_SCRIPT,archive,path.join(paths.install,'source')],{cwd:paths.install,env:runtime.env,signal})
   await runRuntimeProgram(runtime.uv,['venv','--managed-python','--python',runtime.python,path.join(paths.install,'env')],{cwd:paths.install,env:runtime.env,signal})
   const requirements=path.join(paths.install,'requirements.lock');writeFileAtomic(requirements,NATIVE_SEARCH_LOCK)
-  await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--require-hashes','--only-binary',':all:','--index-url','https://pypi.org/simple','-r',requirements],{cwd:paths.install,env:runtime.env,signal,timeoutMs:600000,progress:()=>progress?.('installing-packages')})
+  await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--require-hashes','--only-binary',':all:','--index-url','https://pypi.org/simple','-r',requirements],{cwd:paths.install,env:runtime.env,signal,timeoutMs:60*60_000,progress:()=>progress?.('installing-packages')})
   const source=path.join(paths.install,'source','searxng-'+SEARXNG_SOURCE.commit)
   writeFileAtomic(path.join(source,'searx','version_frozen.py'),frozenSearxngVersion(SEARXNG_SOURCE.commit))
   const valkeySource=path.join(source,'searx','valkeydb.py')
   fs.writeFileSync(valkeySource,portableValkeySource(fs.readFileSync(valkeySource,'utf8')))
-  await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--no-deps','--no-build-isolation',source],{cwd:paths.install,env:runtime.env,signal,timeoutMs:180000,progress:()=>progress?.('installing-packages')})
-  await runRuntimeProgram(paths.python,['-I','-c','import searx,granian,lxml,curl_cffi;print("RUNTIME_OK")'],{cwd:paths.install,env:runtime.env,signal,timeoutMs:30000})
+  await runRuntimeProgram(runtime.uv,['pip','install','--python',paths.python,'--no-deps','--no-build-isolation',source],{cwd:paths.install,env:runtime.env,signal,timeoutMs:10*60_000,progress:()=>progress?.('installing-packages')})
+  await runRuntimeProgram(paths.python,['-I','-c','import searx,granian,lxml,curl_cffi;print("RUNTIME_OK")'],{cwd:paths.install,env:runtime.env,signal,timeoutMs:120_000})
   writeFileAtomic(paths.marker,JSON.stringify({revision,python:runtime.version,source:SEARXNG_SOURCE.commit,sourceSha256:SEARXNG_SOURCE.sha256,requirementsSha256:lockHash,compatibility:NATIVE_SEARCH_COMPAT_VERSION},null,2))
   return paths.python
  })
@@ -141,7 +157,14 @@ export class NativeSearchService{
   if(this.child){await stopOwnedChild(this.child);this.child=null}
   try{
    if(controller.signal.aborted)throw new Error('Local search startup canceled')
-   const python=await this.prepare(this.root,controller.signal,(phase)=>this.update(phase==='installing-python'?'installing-python':'installing-packages',progress))
+   const python=await this.prepare(this.root,controller.signal,(phase,transfer)=>{
+    const stage=phase==='installing-python'?'installing-python':'installing-packages'
+    if(this.current.phase!==stage)this.update(stage,progress)
+    else {
+     this.current.transfer=transfer
+     progress?.(stage,transfer)
+    }
+   })
    if(controller.signal.aborted)throw new Error('Local search startup canceled')
    const p=nativeSearchPaths(this.root);fs.mkdirSync(p.install,{recursive:true});fs.mkdirSync(path.join(p.service,'data'),{recursive:true})
    this.token=randomBytes(32).toString('hex')
@@ -158,7 +181,7 @@ export class NativeSearchService{
    child.stdout!.on('data',record);child.stderr!.on('data',record)
    let launchError:Error|undefined;child.once('error',error=>{launchError=error})
    child.once('close',code=>{if(this.child===child){this.child=null;this.update('error',undefined,launchError?.message??`Local search exited (${code}). ${tail.slice(-1000)}`)}})
-   const deadline=Date.now()+90000;let lastProgress=0
+   const deadline=Date.now()+180_000;let lastProgress=0
    while(Date.now()<deadline){
     if(controller.signal.aborted)throw new Error('Local search startup canceled')
     if(launchError||child.exitCode!==null||!this.child)throw new Error(launchError?.message??`Local search exited during startup. ${tail.slice(-2000)}`)
@@ -166,7 +189,7 @@ export class NativeSearchService{
     if(Date.now()-lastProgress>5000){lastProgress=Date.now();progress?.('starting')}
     await new Promise(r=>setTimeout(r,250))
    }
-   throw new Error('Local search did not become ready. '+tail.slice(-2000))
+   throw new Error('Local search did not become ready in 180 seconds. '+tail.slice(-2000))
   }catch(error:any){
    const failedPhase=this.current.phase
    if(this.child){await stopOwnedChild(this.child);this.child=null}

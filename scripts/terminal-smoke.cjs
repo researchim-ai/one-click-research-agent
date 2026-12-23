@@ -3,7 +3,10 @@ const { randomBytes } = require('node:crypto')
 /** Prove shell execution, not echoed input; then require a clean shell exit. */
 async function checkTerminalHandshake(pty, options) {
   const { platform, cwd, env, timeoutMs = 10000, terminateOwnedProcess = () => {} } = options
-  const shell = platform === 'win32' ? 'powershell.exe' : '/bin/sh'
+  const root = env.SystemRoot || env.SYSTEMROOT || env.windir
+  const shell = platform !== 'win32' ? '/bin/sh' : root
+    ? require('node:path').win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe'
   const args = platform === 'win32' ? ['-NoLogo', '-NoProfile', '-NoExit'] : ['-i']
   const nonce = randomBytes(12).toString('hex')
   const marker = `OCA_PTY_${nonce}`

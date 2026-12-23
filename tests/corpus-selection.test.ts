@@ -91,3 +91,17 @@ describe('setCorpusItemIncluded', () => {
     expect(res.selected).toBe(1)
   })
 })
+
+it('preserves reversible user exclusions through agent assignment and re-screening',async()=>{
+  const {selectionItems,assignCorpusToPlan,screenCorpus,rejectCorpusItems}=await import('../electron/corpus')
+  writeCorpus([corpusEntry({id:'mine'}),corpusEntry({id:'other'})])
+  setCorpusItemIncluded(ws,'mine',false,OUT)
+  rejectCorpusItems(ws,'mine,other','unrelated',OUT)
+  assignCorpusToPlan(ws,'mine','Q2',OUT)
+  screenCorpus(ws,{question:'Paper under test',minSelected:2},OUT)
+  const entries=loadCorpus(ws,OUT)
+  expect(selectionItems(entries)).toMatchObject([{id:'mine',included:false}])
+  expect(entries.find(e=>e.id==='mine')?.pinnedStatus).toBe('rejected')
+  setCorpusItemIncluded(ws,'mine',true,OUT)
+  expect(selectionItems(loadCorpus(ws,OUT))).toMatchObject([{id:'mine',included:true}])
+})

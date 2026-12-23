@@ -43,19 +43,6 @@ function offsetToLineColumn(content: string, offset: number): { line: number; co
   return { line: lines.length, column: 1 }
 }
 
-let defaultLibContent: string | null = null
-function getDefaultLibContent(): string {
-  if (defaultLibContent) return defaultLibContent
-  try {
-    const tsPath = require.resolve('typescript')
-    const libPath = path.join(path.dirname(tsPath), 'lib.d.ts')
-    defaultLibContent = fs.readFileSync(libPath, 'utf-8')
-  } catch {
-    defaultLibContent = '/* default lib */'
-  }
-  return defaultLibContent
-}
-
 export interface TsServiceHost {
   workspacePath: string
   fileOverrides: Map<string, string>
@@ -77,9 +64,6 @@ export function createTsHost(workspacePath: string): TsServiceHost {
       if (fileOverrides.has(normalized)) {
         return ts.ScriptSnapshot.fromString(fileOverrides.get(normalized)!)
       }
-      if (fileName.includes('lib.') && fileName.endsWith('.d.ts')) {
-        return ts.ScriptSnapshot.fromString(getDefaultLibContent())
-      }
       try {
         if (fs.existsSync(normalized)) {
           return ts.ScriptSnapshot.fromString(fs.readFileSync(normalized, 'utf-8'))
@@ -94,7 +78,7 @@ export function createTsHost(workspacePath: string): TsServiceHost {
 export function createLanguageService(host: TsServiceHost): ts.LanguageService {
   const compilerOptions: ts.CompilerOptions = {
     target: ts.ScriptTarget.ESNext,
-    module: ts.ModuleKind.ESNext,
+    module: ts.ModuleKind.NodeNext,
     moduleResolution: ts.ModuleResolutionKind.NodeNext,
     allowJs: true,
     checkJs: false,

@@ -72,3 +72,16 @@ it('builds working-memory effects only from local successful results, not denied
     { role: 'user', content: 'Next task' }, ...pair('missing', 'A different turn must not satisfy the missing result')]
   expect(completedToolCalls(messages, 0).map(call => call.id)).toEqual(['ok'])
 })
+
+it('bounds the protected research history by whole batches even with only two real user turns', () => {
+  const messages: ContextMessage[] = [
+    {role:'user', content:'topic'}, {role:'user',content:'approved'},
+    ...pair('large'), ...pair('old'), {role:'user',content:'snapshot'},
+    ...pair('a'), ...pair('b'), {role:'user',content:'new snapshot'},
+    {role:'assistant',tool_calls:[...pair('c')[0].tool_calls!,...pair('d')[0].tool_calls!]},
+    pair('c')[1], pair('d')[1],
+  ]
+  expect(recentContextBoundary(messages,4)).toBe(0)
+  expect(recentContextBoundary(messages,4,3)).toBe(7)
+  assertPairs(messages.slice(recentContextBoundary(messages,4,3)))
+})

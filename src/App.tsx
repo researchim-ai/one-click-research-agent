@@ -1,3 +1,4 @@
+import { ActivityButton } from './components/ToolActivity'
 import { ProjectSettings } from './components/ProjectSettings'
 import { TaskDashboard } from './components/TaskDashboard'
 import { TaskStrip } from './components/TaskStrip'
@@ -30,10 +31,7 @@ import { TitleBar } from './components/TitleBar'
 import { AppBrand } from './components/AppBrand'
 import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react'
 import { normalizeExternalHttpUrl } from './utils/external-links'
-import { RESEARCH_PROFILES } from '../research-profiles'
-import type { ResearchPresetId } from '../research-presets'
-import { makeResearchRunDirFromTopic } from '../research-slug'
-import { normalizeAllowedSearchTools, searchSourceLabel } from '../search-sources'
+import { buildResearchPrompt, presetForResearch } from './utils/research-prompt'
 
 const CodeEditor = lazy(() => import('./components/CodeEditor').then(module => ({ default: module.CodeEditor })))
 const DiffViewer = lazy(() => import('./components/DiffViewer').then(module => ({ default: module.DiffViewer })))
@@ -54,7 +52,7 @@ export function App() {
   const [composeRequest, setComposeRequest] = useState<{ id: number; text?: string; scope: string; target?: 'approval' }>()
   const {
     messages, busy, status, downloadProgress, buildStatus,
-    workspace, setWorkspace, contextUsage, tokensPerSecond, autoOpenFile,
+    workspace, setWorkspace, contextUsage, tokensPerSecond, prefill, autoOpenFile,
     agentActivity, busyElapsedSec, gpuResources,
     sendMessage, startResearchRun, resetChat, pollStatus, respondApproval, cancel,
     queuedMessages, removeQueuedMessage,
@@ -168,139 +166,6 @@ export function App() {
     }
   }, [autoOpenFile?.token])
 
-  const makeResearchRunDir = useCallback((topic: string): string => {
-    return makeResearchRunDirFromTopic(topic)
-  }, [])
-
-  const buildResearchPrompt = useCallback((request: NewResearchRequest): string => {
-    const profile = RESEARCH_PROFILES.find((p) => p.id === request.profileId) ?? RESEARCH_PROFILES[0]
-    const runDir = makeResearchRunDir(request.topic)
-    const dateRange = request.dateRange === 'custom'
-      ? request.customDateRange || 'custom range not specified'
-      : request.dateRange
-    const reportLanguageLabel = request.reportLanguage === 'ru' ? 'Russian / русский' : 'English'
-    // Resolve the date range into explicit year bounds so the period is actually
-    // ENFORCED by search (year_from/year_to) and screening (strict cutoff). Without
-    // explicit years, strict_date_range has nothing to compare against and is a no-op.
-    const nowYear = new Date().getFullYear()
-    const yearBounds: { from?: number; to?: number } = (() => {
-      switch (request.dateRange) {
-        case 'any': return {}
-        case 'last-year': return { from: nowYear - 1, to: nowYear }
-        case 'last-2-years': return { from: nowYear - 2, to: nowYear }
-        case 'since-2024': return { from: 2024, to: nowYear }
-        case 'custom': {
-          const ys = (request.customDateRange.match(/\b(?:19|20)\d{2}\b/g) || []).map(Number)
-          return ys.length ? { from: Math.min(...ys), to: Math.max(...ys) } : {}
-        }
-        default: return {}
-      }
-    })()
-    const fromDate = request.dateRange === 'custom'
-      ? (request.customDateRange.split('..')[0]?.trim() || (yearBounds.from ? `${yearBounds.from}-01-01` : ''))
-      : (yearBounds.from ? `${yearBounds.from}-01-01` : '')
-    const toDate = request.dateRange === 'custom'
-      ? (request.customDateRange.split('..')[1]?.trim() || (yearBounds.to ? `${yearBounds.to}-12-31` : ''))
-      : (yearBounds.to ? `${yearBounds.to}-12-31` : '')
-    const hasBounds = yearBounds.from != null || yearBounds.to != null
-    const yearArgs = hasBounds
-      ? `\`year_from: ${yearBounds.from ?? '*'}\`, \`year_to: ${yearBounds.to ?? nowYear}\`, `
-      : ''
-    // A genuine SUB-YEAR window (custom "YYYY-MM-DD..YYYY-MM-DD") must be enforced at day
-    // precision, not floored to a calendar year. For coarse enum ranges (last-2-years, etc.)
-    // year granularity is the intent, so we keep year_from/year_to only.
-    const isDayWindow = request.dateRange === 'custom' && /^\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}$/.test(request.customDateRange.trim())
-    const screenDateArgs = isDayWindow
-      ? `\`from_date: ${fromDate}\`, \`to_date: ${toDate}\`, `
-      : yearArgs
-    // Non-academic ("general") topics use a separate, web-first contract: the tuned
-    // academic pipeline stays the default, but for the general profile we tell the
-    // agent to rely on web search and we relax academic-only quality gates.
-    // researchKind is classified at intake (model + heuristic safety net) and is
-    // independent of the profile domain. A consumer/market topic mapped to the
-    // finance profile must NOT trigger the academic science pipeline. Fall back to
-    // the old profile-domain heuristic only if the field is somehow unset.
-    const researchKind = request.researchKind === 'general' || request.researchKind === 'academic'
-      ? request.researchKind
-      : (profile.domain === 'general' ? 'general' : 'academic')
-    const isGeneral = researchKind === 'general'
-    const restrictedSources = normalizeAllowedSearchTools(request.allowedSearchTools)
-    const restrictedSourcesLabel = restrictedSources
-      ? restrictedSources.map((id) => `${id} (${searchSourceLabel(id)})`).join(', ')
-      : ''
-    return [
-      '# Start managed research run',
-      '',
-      `Topic: ${request.topic}`,
-      `Research profile: ${profile.label} (${profile.domain})`,
-      `Mode: ${request.mode}`,
-      `Date range: ${dateRange}${hasBounds ? ` (years ${yearBounds.from ?? '*'}–${yearBounds.to ?? nowYear})` : ' (no date restriction)'}`,
-      `Max sources: ${request.maxSources}`,
-      `Need full text: ${request.needFullText ? 'yes' : 'no'}`,
-      `Minimum selected sources: ${request.minSelectedSources}`,
-      `Minimum full-text reads: ${request.minFullTextReads}`,
-      `Evidence per plan section: ${request.evidencePerSection}`,
-      `Strict date range: ${request.strictDateRange ? 'yes' : 'no'}`,
-      `Require quality pass before report: ${request.requireQualityPass ? 'yes' : 'no'}`,
-      `Report language: ${reportLanguageLabel}`,
-      `Research artifact directory: ${runDir}`,
-      `Requested outputs: ${request.outputs.join(', ') || 'brief'}`,
-      `User-review checkpoints: ${request.checkpoints.join(', ') || 'none'}`,
-      request.extraDirections ? `Extra directions: ${request.extraDirections}` : '',
-      '',
-      'Run this as a managed, editable research workflow, not as a one-shot answer.',
-      `All user-facing research outputs, checkpoints, briefings, report sections, limitations, and generated Markdown artifacts must be written in ${reportLanguageLabel}.`,
-      request.reportLanguage === 'ru'
-        ? 'Keep terminology consistent in Russian. English technical terms are allowed only as terms of art, preferably with Russian explanation on first use. Do not produce mixed-language prose.'
-        : 'Keep terminology consistent in English. Do not switch to Russian unless the user explicitly asks.',
-      '',
-      'The system "Managed research contract" and the live "Research state" block at the end of the',
-      'conversation are authoritative for the workflow and report rules. This kickoff only sets run',
-      'parameters and checkpoints. Follow the contract; do not re-derive or contradict it.',
-      '',
-      'Run parameters:',
-      `- Store all artifacts in \`${runDir}\` (not the shared \`.research/\` root). Treat the directory as an opaque id: copy it exactly into \`output_dir\` for every tool that supports it. Never translate or re-slugify it.`,
-      restrictedSources
-        ? `- Allowed search sources: ${restrictedSources.join(', ')}. HARD restriction — use ONLY these discovery tools; do NOT call any other search_* engine or smart_search. If coverage is thin, broaden queries and shift the date window WITHIN these sources instead of switching engines.`
-        : '',
-      hasBounds
-        ? (isDayWindow
-          ? `- Date period is a SUB-YEAR window ${fromDate}..${toDate}. ENFORCE it at DAY precision: pass \`from_date: ${fromDate}\`, \`to_date: ${toDate}\` to search_arxiv/search tools AND the same \`from_date\`/\`to_date\` to screen_corpus (do NOT collapse it to a whole year — year_from/year_to alone would wrongly admit older ${yearBounds.from ?? nowYear} papers). ${request.strictDateRange ? 'strict_date_range is true — sources outside this window must be rejected, not just down-ranked; sources with no determinable date are kept for review but not auto-selected.' : 'strict_date_range is false — prefer in-window sources but older seminal works are allowed.'}`
-          : `- Date period is ${yearBounds.from ?? '*'}–${yearBounds.to ?? nowYear}. ENFORCE it: pass ${yearArgs}(or \`from_date: ${fromDate}\`, \`to_date: ${toDate}\`) to search_arxiv/search tools, and the same \`year_from\`/\`year_to\` to screen_corpus. ${request.strictDateRange ? 'strict_date_range is true — sources outside this period must be rejected, not just down-ranked.' : 'strict_date_range is false — prefer in-period sources but older seminal works are allowed.'}`)
-        : '- No date restriction: do not filter by year, but still prefer recent work for fast-moving topics.',
-      `- The final report.md must PRESENT exactly the top ${request.minSelectedSources} most relevant read sources (each with a short summary in ${reportLanguageLabel}, plus an overall synthesis). Discovery and full-text reading are intentionally LARGER than ${request.minSelectedSources} so the best ${request.minSelectedSources} can be chosen — do not stop discovery/reading at ${request.minSelectedSources}.`,
-      `- screen_corpus: \`min_selected: ${request.minSelectedSources}\` (FLOOR — at least this many on-topic selected so the report can present ${request.minSelectedSources}), \`max_selected: ${Math.min(request.maxSources, Math.max(request.minSelectedSources + 5, Math.round(request.minSelectedSources * 1.4)))}\` (select a bit more than the report needs), ${screenDateArgs}\`strict_date_range: ${request.strictDateRange ? 'true' : 'false'}\`, \`research_kind: '${researchKind}'\`. To get the freshest work, pass \`sub_questions\` and prefer recent items; when discovering via search_arxiv use \`sort_by: 'submittedDate'\` for "latest/новые" requests.`,
-      `- run_quality_gates: \`min_selected: ${request.minSelectedSources}\`, \`min_full_text_reads: ${request.minFullTextReads}\`, \`evidence_per_section: ${request.evidencePerSection}\`, \`research_kind: '${researchKind}'\`.`,
-      isGeneral
-        ? (restrictedSources
-          ? `- GENERAL research, but discovery is HARD-restricted to: ${restrictedSourcesLabel}. Use ONLY these engines (no other search_* / smart_search). Survey/review coverage and recency are NOT required for this kind; rank by topical relevance and authority. Ground every claim in a read source with a quote/passage.`
-          : '- GENERAL (non-academic) research: prioritize web sources. Use `smart_search`/`search_web` to discover pages and `fetch_url` to read them; arXiv/OpenAlex/PubMed are optional and only when actually relevant. Survey/review coverage and recency are NOT required for this kind — do not waste turns hunting for academic surveys or recent-year papers; rank by topical relevance and source authority/credibility instead. Still ground every claim in a read source with a quote/passage.')
-        : (restrictedSources
-          ? `- ACADEMIC research, HARD-restricted to: ${restrictedSourcesLabel}. Lead discovery with these sources ONLY — do NOT call any other engine or smart_search. When a relevant paper is only a closed DOI, look up its open-access version reachable via an allowed source and read that instead.`
-          : '- ACADEMIC research: PREFER open, well-dated scholarly indexes — lead discovery with `search_arxiv` and `search_openalex` (then `search_semantic_scholar`/`search_crossref`/`search_pubmed`). These carry reliable dates and readable full text. Closed publisher landing pages (Springer/Elsevier/IEEE/ACM/Wiley) are usually paywalled and often undated, so they are down-ranked in screening and hard to read — do not rely on them: when a relevant paper is only a closed DOI, look up its arXiv/OpenAlex open-access version and read that instead.'),
-      `- maxSources (${request.maxSources}) is the raw search/corpus cap, NOT the number of sources presented in the report (${request.minSelectedSources}). Report found/selected/read/evidence counts separately.`,
-      request.requireQualityPass
-        ? '- A quality pass is required before the report: data/evidence gates must pass before `generate_evidence_report`.'
-        : '- A non-passing report is allowed: still produce it only via `generate_evidence_report`, including blockers and limitations.',
-      '',
-      'User-review checkpoints (stop and ask me before continuing):',
-      request.checkpoints.includes('plan') ? '- plan: call `plan_research` to save `plan.md`, then stop. The runtime will show the approval checkpoint; do not continue to search before approval and do not duplicate the checkpoint prose.' : '',
-      request.checkpoints.includes('corpus') ? '- corpus: stop after corpus building; ask which sources/directions to keep, remove, or prioritize.' : '',
-      request.checkpoints.includes('evidence') ? '- evidence: stop after evidence extraction; ask what claims/gaps to revise.' : '',
-      request.checkpoints.includes('report') ? '- report: show gaps and quality warnings before the final report; ask for approval or edits.' : '',
-      request.checkpoints.length === 0 ? '- none: work autonomously through the contract phases.' : '- Between checkpoints, work autonomously using the profile tools.',
-      '',
-      'Start now with `plan_research`.',
-    ].filter(Boolean).join('\n')
-  }, [makeResearchRunDir])
-
-  const presetForResearch = useCallback((request: NewResearchRequest): ResearchPresetId => {
-    if (request.mode === 'reproduction') return 'paper-reproduction'
-    if (request.profileId === 'universal' && (request.mode === 'deep' || request.mode === 'systematic' || request.mode === 'idea-scout')) return 'deep-research'
-    const profile = RESEARCH_PROFILES.find((p) => p.id === request.profileId) ?? RESEARCH_PROFILES[0]
-    return profile.presetIds[0]
-  }, [])
-
   // Always open the New Research dialog in a clean state: bump the key so the dialog
   // remounts (fresh topic/draft/intake chat), and close the library if it was open.
   const openNewResearch = useCallback(() => {
@@ -319,7 +184,7 @@ export function App() {
     setCodeRefs([])
     const title = `Research: ${request.topic}`
     await startResearchRun(buildResearchPrompt(request), title)
-  }, [buildResearchPrompt, presetForResearch, startResearchRun, closeAll])
+  }, [startResearchRun, closeAll])
 
   const addCodeRef = useCallback((ref: CodeReference) => {
     const sameScope = codeRefScope.current === scope
@@ -565,7 +430,7 @@ export function App() {
               </div>
             )}
           </div>
-          {editorFirst && <button type="button" onClick={() => setRunActivityOpen(true)} className="px-3 py-1 text-[11px] text-zinc-400 hover:text-zinc-200" style={{ WebkitAppRegion: 'no-drag' } as any}>{appLanguage === 'ru' ? 'Ход работы' : 'Activity'}</button>}
+          {editorFirst && <ActivityButton editor ru={appLanguage === 'ru'} counts={runActivity.counts} onClick={() => setRunActivityOpen(true)} />}
           <div role="group" aria-label={appLanguage === 'ru' ? 'Вид рабочего пространства' : 'Workspace layout'} className="ml-auto flex items-center rounded-md border border-zinc-700 p-0.5 text-[11px]" style={{ WebkitAppRegion: 'no-drag' } as any}>
             <button type="button" aria-pressed={!editorFirst} title={appLanguage === 'ru' ? 'Проекты, задачи и диалог на первом плане' : 'Projects, tasks and conversation first'} onClick={() => { if (editorFirst && showResultPanel && (activeFile || diffView || taskOverview || taskState.task || activeResearchDir || showTerminal)) setResultHidden(false); chooseLayout('agent'); setFilesOpen(false) }} className={`rounded px-3 py-1 ${!editorFirst ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>{appLanguage === 'ru' ? 'Агент' : 'Agent'}</button>
             <button type="button" aria-pressed={editorFirst} title={appLanguage === 'ru' ? 'Файлы, код, изменения и терминал на первом плане' : 'Files, code, changes and terminal first'} onClick={() => { if (!editorFirst) setEditorResultHidden(false); chooseLayout('editor'); setFilesOpen(false) }} className={`rounded px-3 py-1 ${editorFirst ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>{appLanguage === 'ru' ? 'Редактор' : 'Editor'}</button>
@@ -693,10 +558,11 @@ export function App() {
               <main aria-label={appLanguage === 'ru' ? 'Диалог задачи' : 'Task conversation'} style={editorFirst && showResultPanel ? {width:editorChat.size,maxWidth:'50%',minWidth:280} : undefined} className={`flex min-w-0 flex-col overflow-hidden ${editorFirst && showResultPanel ? (editorChat.collapsed ? 'hidden order-3' : 'order-3 shrink-0') : 'flex-1'}`}>
                 {editorFirst && runningProjects.length > 0 && <div className="flex shrink-0 flex-wrap gap-2 border-b border-zinc-800 px-3 py-2 text-xs text-zinc-400"><span>{appLanguage === 'ru' ? 'В работе:' : 'Running:'}</span>{runningProjects.map(run => <button key={JSON.stringify([run.workspace,run.sessionId])} title={run.workspace} onClick={() => void openRunningProject(run)} className="max-w-40 truncate text-blue-300">{run.workspace.split(/[/\\]/).filter(Boolean).pop()}{run.needsApproval ? (appLanguage === 'ru' ? ' · нужно решение' : ' · needs input') : ''}</button>)}</div>}
                 {editorFirst && <SessionTabs sessions={sessions} activeSessionId={activeSessionId} busy={false} runningSessionIds={runningProjects.filter(run => run.workspace === workspace).map(run => run.sessionId)} onNew={newSession} onNewResearch={openNewResearch} onSwitch={switchToSession} onDelete={removeSession} onCollapse={showResultPanel ? () => editorChat.setCollapsed(true) : undefined} appLanguage={appLanguage} />}
-                <TaskStrip task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} awaitingApproval={awaitingApproval}
+                <TaskStrip counts={runActivity.counts} task={taskState.task} error={taskState.error} busy={busy} language={appLanguage} awaitingApproval={awaitingApproval}
                   onDetails={showChecks} onChat={() => focusConversation(undefined, 'approval')} onCancel={cancel}
                   onResult={taskState.task || activeResearchDir ? showOverview : undefined} onActivity={() => setRunActivityOpen(true)} onFiles={workspace ? () => showFiles() : undefined} />
                 <Chat
+                  planReviewPending={taskState.task?.status === 'awaiting_input' && taskState.task.reasonCode === 'plan_review'}
                   key={scope}
                   composeRequest={composeRequest?.scope === scope ? composeRequest : undefined}
                   sessionId={activeSessionId}
@@ -860,7 +726,7 @@ export function App() {
       {/* Status bar */}
       {!showSetup && <div className="flex items-center shrink-0">
         <div className="flex-1">
-          <StatusBar appLanguage={appLanguage} status={status} tokensPerSecond={tokensPerSecond} />
+          <StatusBar prefill={prefill} appLanguage={appLanguage} status={status} tokensPerSecond={tokensPerSecond} />
         </div>
         {!showSetup && (
           <button

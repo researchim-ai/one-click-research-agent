@@ -20,6 +20,7 @@ export interface CorpusEntry {
   snippet?: string
   venue?: string
   citationCount?: number
+  citationIndex?: NonNullable<Source['citations']>['index']
   publicationType?: 'survey' | 'review' | 'benchmark' | 'method' | 'tool' | 'safety' | 'background' | 'unknown'
   tier: 'primary' | 'secondary' | 'background'
   screeningStatus?: 'raw' | 'selected' | 'rejected' | 'needs_review'
@@ -31,6 +32,7 @@ export interface CorpusEntry {
    * topical_precision gate to be downgraded and let off-topic papers into the report.
    */
   pinnedStatus?: 'selected' | 'rejected'
+  userExcluded?: boolean
   screeningReason?: string
   relevanceScore?: number
   recencyScore?: number
@@ -51,6 +53,7 @@ export interface CorpusEntry {
   /** Full-text excerpt seen during a bounded reassessment of a borderline source. */
   semanticFullTextHash?: string
   semanticPromptHash?: string
+  semanticInputHash?: string
   textVersion?: number
   textKind?: 'fulltext' | 'abstract'
   /**
@@ -74,6 +77,7 @@ export interface CorpusEntry {
   summary?: string
   /** Language of the cached summary ('ru' | 'en') so we can regenerate on language change. */
   summaryLang?: string
+  summaryKey?: string
   addedAt: number
   updatedAt: number
 }
@@ -206,7 +210,8 @@ export function uniqueCorpusWorks(entries: CorpusEntry[]): CorpusEntry[] {
   const seen = new Set<string>()
   return entries.filter(entry => {
     const arxiv = entry.arxivId || extractArxivId(`${entry.doi ?? ''} ${entry.url}`)
-    const key = arxiv ? `arxiv:${arxiv.toLowerCase().replace(/v\d+$/, '')}` : keyFor(entry)
+    const key = arxiv ? `arxiv:${arxiv.toLowerCase().replace(/v\d+$/, '')}`
+      : entry.doi || entry.pmid || entry.url || entry.title ? keyFor(entry) : 'id:'+entry.id
     // A conference DOI often has no arXiv identifier. Require both the
     // complete title and author list to agree before joining across IDs.
     const normalize = (s: string) => s.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ')
@@ -214,7 +219,13 @@ export function uniqueCorpusWorks(entries: CorpusEntry[]): CorpusEntry[] {
     const title = normalize(entry.title || '')
     const alias = (arxiv || entry.doi) && title && authors && !/^(?:unknown|anonymous|n\/a)$/.test(authors)
       ? JSON.stringify([title, authors]) : undefined
-    const duplicate = seen.has(key) || (alias && seen.has(alias))
+    // Proceedings and presentation records can list different author orders.
+    // Require a substantial matching abstract prefix as well as an exact title.
+    const excerpt = normalize(entry.snippet || '').replace(/[^\p{L}\p{N}]+/gu,' ').slice(0,160)
+    const abstractKey = title.length >= 30 && excerpt.length === 160
+      ? JSON.stringify(['abstract',title,excerpt]) : undefined
+    const duplicate = seen.has(key) || (alias && seen.has(alias)) || (abstractKey && seen.has(abstractKey))
+    if (abstractKey) seen.add(abstractKey)
     seen.add(key)
     if (alias) seen.add(alias)
     return !duplicate
@@ -238,6 +249,11 @@ export function nonArticlePage(markdown: string): 'challenge' | 'metadata' | nul
   const url = header.match(/^URL: (https?:\/\/\S+)/m)?.[1]
   if (!url) return null
   const body = opening.slice(header.length).replace(/^\s*---\s*/, '')
+  // Repository records can exceed the full-text length threshold on author
+  // and deposit metadata alone. Do not reject an actual thesis or PDF.
+  if (/^Abstract:\s/i.test(body) && /^\[Expand abstract\]\(#[^)]*\)/mi.test(body)
+      && !/^#{1,6}\s+(?:\d+[. ]*)?(?:Introduction|Methods|Results)\b/mi.test(body)
+      && /^#{1,6}\s+Authors\s*$/mi.test(body) && /^(?:Deposit date|Awarding institution):/mi.test(body)) return 'metadata'
   if (/^https?:\/\/(?:www\.)?proceedings\.com\//i.test(url)
       && /Format:\*\*\s*PDF Paper Download/i.test(body)) return 'metadata'
   if (/^https?:\/\/link\.springer\.com\/(?:chapter|article)\//i.test(url)
@@ -333,11 +349,12 @@ function scoreEntry(entry: CorpusEntry): number {
 export function sourceToCorpusEntry(source: Source | Omit<Source, 'idx'>, tags: string[] = []): CorpusEntry {
   const now = Date.now()
   const text = `${source.title}\n${source.url}\n${source.snippet ?? ''}`
-  const doi = extractDoi(text)
-  const arxivId = extractArxivId(text)
-  const pmid = extractPmid(text)
+  // Web snippets often quote the bibliography of a different paper.
+  const identity = source.sourceTool?.includes('web') ? source.url : text
+  const doi = extractDoi(identity)
+  const arxivId = extractArxivId(identity)
+  const pmid = extractPmid(identity)
   const venue = extractLineValue(text, 'Venue')
-  const citationCount = extractNumberLineValue(text, 'Citations')
   const year = Number(String(source.date ?? '').match(/\b(19|20)\d{2}\b/)?.[0]) || undefined
   const tier: CorpusEntry['tier'] = source.sourceTool?.includes('web') ? 'secondary' : 'primary'
   const id = slugHash(keyFor({ title: source.title, url: source.url, doi, arxivId, pmid }))
@@ -351,7 +368,8 @@ export function sourceToCorpusEntry(source: Source | Omit<Source, 'idx'>, tags: 
     pmid,
     authors: source.authors,
     venue,
-    citationCount,
+    citationCount: source.citations?.count,
+    citationIndex: source.citations?.index,
     year,
     date: source.date,
     sourceTool: source.sourceTool,
@@ -374,16 +392,39 @@ export function sourceToCorpusEntry(source: Source | Omit<Source, 'idx'>, tags: 
 
 export function mergeCorpusEntries(existing: CorpusEntry[], incoming: CorpusEntry[]): { entries: CorpusEntry[]; added: number; updated: number } {
   const byKey = new Map<string, CorpusEntry>()
-  for (const e of existing) byKey.set(keyFor(e), e)
+  // The arXiv DOI and versioned arXiv URL can arrive in different batches.
+  // Never delete legacy IDs already referenced by evidence or rewrite a read
+  // article's bibliographic identity to that of a later version.
+  const aliases = new Map<string,string>()
+  const preprint = (e:CorpusEntry) => {
+    if (e.doi && !/^10\.48550\/arxiv\./i.test(e.doi)) return
+    return (e.arxivId || extractArxivId(e.doi || e.url))?.toLowerCase().replace(/v\d+$/, '')
+  }
+  for (const e of existing) {
+    const key=keyFor(e), alias=preprint(e)
+    byKey.set(key,e)
+    if (alias) aliases.set(alias,key)
+  }
   let added = 0
   let updated = 0
   for (const next of incoming) {
-    const k = keyFor(next)
+    const alias=preprint(next)
+    const nativeKey=keyFor(next)
+    const k=byKey.has(nativeKey) ? nativeKey : (alias && aliases.get(alias)) || nativeKey
+    if (alias) aliases.set(alias,k)
     const prev = byKey.get(k)
     if (!prev) {
       byKey.set(k, next)
       added++
     } else {
+      if (k!==nativeKey) {
+        byKey.set(k, {...prev, openAccessUrl:prev.openAccessUrl || next.openAccessUrl,
+          ...(next.citationIndex && next.citationCount != null && !prev.citationIndex
+            ? {citationIndex:next.citationIndex,citationCount:next.citationCount} : {}),
+          arxivId:prev.arxivId || next.arxivId, tags:[...new Set([...(prev.tags||[]), ...(next.tags||[])])]})
+        updated++
+        continue
+      }
       // A freshly-built incoming entry carries default/raw progress (readStatus
       // 'not_read', screeningStatus 'raw', no localPath). Spreading it over `prev`
       // would wipe screening/read progress accumulated during the run — which made
@@ -583,16 +624,10 @@ function extractLineValue(text: string, label: string): string | undefined {
   return text.match(new RegExp(`^\\s*${label}:\\s*(.+)$`, 'im'))?.[1]?.trim()
 }
 
-function extractNumberLineValue(text: string, label: string): number | undefined {
-  const value = extractLineValue(text, label)
-  if (!value) return undefined
-  const n = Number(value.replace(/[^\d.-]+/g, ''))
-  return Number.isFinite(n) ? n : undefined
-}
-
-function classifyPublicationType(entry: Pick<CorpusEntry, 'title' | 'snippet' | 'venue' | 'url'>): CorpusEntry['publicationType'] {
+function classifyPublicationType(entry: Pick<CorpusEntry, 'title' | 'snippet' | 'venue' | 'url' | 'sourceTool'>): CorpusEntry['publicationType'] {
   const text = `${entry.title} ${entry.snippet ?? ''} ${entry.venue ?? ''} ${entry.url ?? ''}`.toLowerCase()
-  if (/\b(systematic\s+review|meta[- ]analysis|survey|review|overview)\b/i.test(text)) return /survey/i.test(text) ? 'survey' : 'review'
+  const reviewText = reviewDescription(entry)
+  if (REVIEW_WORDS.test(reviewText)) return /survey/i.test(reviewText) ? 'survey' : 'review'
   if (/\bbenchmark|leaderboard|evaluation suite|dataset\b/i.test(text)) return 'benchmark'
   if (/\bframework|library|toolkit|open-source|github|trl|openrlhf|verl|vllm\b/i.test(text)) return 'tool'
   if (/\bsafety|alignment|poison|bias|jailbreak|harm|robustness\b/i.test(text)) return 'safety'
@@ -600,10 +635,21 @@ function classifyPublicationType(entry: Pick<CorpusEntry, 'title' | 'snippet' | 
   return 'unknown'
 }
 
-export function isReviewLike(entry: Pick<CorpusEntry, 'publicationType' | 'title' | 'snippet'>): boolean {
-  return entry.publicationType === 'survey'
-    || entry.publicationType === 'review'
-    || /\b(survey|review|overview|systematic review|meta[- ]analysis)\b/i.test(`${entry.title} ${entry.snippet ?? ''}`)
+const REVIEW_WORDS = /\b(survey|review|overview|systematic review|meta[- ]analysis)\b/i
+type ReviewMetadata = Pick<CorpusEntry, 'title' | 'snippet'> & Partial<Pick<CorpusEntry,'sourceTool'>>
+// Observational surveys and peer review describe data or publication
+// processes. They do not establish that a work synthesizes prior studies.
+const NON_REVIEW_TERMS = /\b(?:(?:multi|cross|sky|spectroscopic|galaxy|redshift|respondent)[- ]survey|peer[- ]review|survey[- ](?:data|respondents|responses|participants|observations))\b/gi
+function reviewDescription(entry: ReviewMetadata): string {
+  // A web snippet can be an unrelated bibliography entry, not the paper's abstract.
+  const text = entry.sourceTool?.includes('web') ? entry.title : entry.title + ' ' + (entry.snippet ?? '')
+  return text.replace(NON_REVIEW_TERMS,' ')
+}
+
+export function isReviewLike(entry: ReviewMetadata & Pick<CorpusEntry, 'publicationType'>): boolean {
+  if (REVIEW_WORDS.test(reviewDescription(entry))) return true
+  if (entry.sourceTool?.includes('web') || entry.title.match(NON_REVIEW_TERMS)) return false
+  return entry.publicationType === 'survey' || entry.publicationType === 'review'
 }
 
 /**
@@ -696,6 +742,7 @@ function relevanceFor(entry: CorpusEntry, terms: string[], subQuestions: string[
 /** Parse a corpus entry's publication date to an ISO YYYY-MM-DD, if determinable. */
 function entryIsoDate(entry: CorpusEntry): string | null {
   if (entry.date) {
+    if (/^\d{4}(-\d{2})?$/.test(String(entry.date).trim())) return null
     const m = String(entry.date).match(/(\d{4})-(\d{2})-(\d{2})/)
     if (m) return `${m[1]}-${m[2]}-${m[3]}`
     const d = new Date(entry.date)
@@ -746,12 +793,19 @@ function outsideRequestedWindow(entry: CorpusEntry, opts: CorpusScreenOptions): 
     if (opts.toDate && iso > opts.toDate) return true
     return false
   }
-  if (entry.year && (opts.yearFrom || opts.yearTo)) {
-    if (opts.yearFrom && entry.year < opts.yearFrom) return true
-    if (opts.yearTo && entry.year > opts.yearTo) return true
+  const year = iso ? Number(iso.slice(0,4)) : entry.year
+  if (year && (opts.yearFrom || opts.yearTo)) {
+    if (opts.yearFrom && year < opts.yearFrom) return true
+    if (opts.yearTo && year > opts.yearTo) return true
     return false
   }
   return false
+}
+
+export function runScreenParams(workspace: string, outputDir?: string): Partial<CorpusScreenOptions> {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(researchDir(workspace, outputDir), 'run.json'), 'utf8')).screenParams ?? {}
+  } catch { return {} }
 }
 
 /** Recheck actual source dates rather than trusting a model-written screening reason. */
@@ -909,12 +963,7 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
     const withType = { ...entry, publicationType }
     const authority = authorityFor(withType)
     const outsideDate = Boolean(opts.strictDateRange && outsideRequestedWindow(entry, opts))
-    // Under a STRICT day-precise window a source WITHOUT a real day date cannot be confirmed
-    // in-range — a bare year (2026) says nothing about whether it falls in Apr–Jul. Such a
-    // source must never auto-select; we demote it to needs_review instead of rejecting
-    // ("resolve then demote"): resolve its exact date (OpenAlex/arXiv/DOI) and it can count.
-    // (Entries whose KNOWN year is already outside the window are rejected via outsideDate above.)
-    const undatedUnderStrictWindow = Boolean(opts.strictDateRange && hasDayWindow(opts) && !entryIsoDate(entry))
+    const undatedUnderStrictWindow = !outsideDate && violatesStrictCorpusDateWindow(entry, opts)
     const windowLabel = hasDayWindow(opts)
       ? `${opts.fromDate ?? '*'}..${opts.toDate ?? '*'}`
       : `${opts.yearFrom ?? '*'}-${opts.yearTo ?? '*'}`
@@ -941,7 +990,7 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
         : rel.score < 18
           ? `Low topic relevance; matched: ${rel.matched.join(', ') || 'none'}`
         : undatedUnderStrictWindow
-          ? `No day-precise date${entry.year ? ` (only year ${entry.year})` : ''} — cannot confirm within strict window ${windowLabel}; kept for review, not auto-selected. Resolve its exact date (OpenAlex/arXiv/DOI) to include it.`
+          ? `${hasDayWindow(opts) ? 'No day-precise date' : 'No publication year'}${entry.year ? ` (only year ${entry.year})` : ''} — cannot confirm within strict window ${windowLabel}; kept for review, not auto-selected. Resolve its exact date (OpenAlex/arXiv/DOI) to include it.`
           : `Selected score ${Math.round(selectedScore)}; precision ${Math.round(rel.topicalPrecision)}; type=${publicationType}; citations=${entry.citationCount ?? 'unknown'}; matched: ${rel.matched.slice(0, 8).join(', ') || 'semantic/context'}`,
       readPriority: selectedScore >= 62 && rel.topicalPrecision >= 60 ? 'high' : selectedScore >= 44 ? 'medium' : 'low',
       readStatus: entry.readStatus ?? (entry.status === 'read' ? 'read' : 'not_read'),
@@ -957,7 +1006,7 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
       if (!/pinned/i.test(updated.screeningReason ?? '')) {
         updated.screeningReason = `Pinned as rejected (manual). ${updated.screeningReason ?? ''}`.trim()
       }
-    } else if (entry.pinnedStatus === 'selected') {
+    } else if (entry.pinnedStatus === 'selected' && !outsideDate && !undatedUnderStrictWindow) {
       updated.screeningStatus = 'selected'
       if (!/pinned/i.test(updated.screeningReason ?? '')) {
         updated.screeningReason = `Pinned as selected (manual). ${updated.screeningReason ?? ''}`.trim()
@@ -982,8 +1031,18 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
     || (e.screeningStatus === 'needs_review'
       && (e.topicalPrecisionScore ?? 0) >= MIN_SELECTABLE_TOPICAL_PRECISION
       && (e.relevanceScore ?? 0) >= 18
-      && !/^No day-precise date/.test(e.screeningReason ?? ''))
-  const pool = screened.filter(isSelectableEntry)
+      && !violatesStrictCorpusDateWindow(e, opts))
+  // Keep alternative records on disk for recovery, but spend a selection
+  // slot once. Prefer a pinned or already read copy without changing ranking.
+  const selectable = screened.filter(isSelectableEntry)
+  const preference = (e:CorpusEntry) => {
+    if (e.pinnedStatus === 'selected') return 5
+    if (e.readStatus === 'failed') return 0
+    // A borderline copy must not displace a qualifying record merely because it was read.
+    return (e.screeningStatus === 'selected' ? 3 : 1) + Number(isFullTextRead(e))
+  }
+  const representatives = new Set(uniqueCorpusWorks([...selectable].sort((a,b)=>preference(b)-preference(a))))
+  const pool = selectable.filter(e=>representatives.has(e))
   const covers = (e: CorpusEntry, q: string) => (e.subQuestions ?? []).includes(q)
   // A low max_selected — often the MODEL's arbitrary guess (e.g. 17) — must not discard
   // genuinely strong, clearly on-topic SURVEY/REVIEW sources that cover a plan sub-topic.
@@ -1059,7 +1118,7 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
       entry.score = scoreEntry(entry)
     }
   }
-  let selectedCount = keep.size
+  let selectedCount = uniqueCorpusWorks(screened.filter(e => keep.has(e.id))).length
   // Soft floor: if the user asked for a minimum, promote the best ON-TOPIC
   // needs_review items (never rejected/off-topic) up to that floor. We never inject
   // off-topic noise just to hit a number — if there genuinely aren't enough on-topic
@@ -1067,11 +1126,11 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
   if (minSelected > selectedCount) {
     for (const entry of screened) {
       if (selectedCount >= minSelected) break
-      if (entry.screeningStatus !== 'needs_review') continue
+      if (entry.screeningStatus !== 'needs_review' || !representatives.has(entry) || keep.size >= effectiveMax) continue
       // Never re-promote a source demoted for lacking a day-precise date under a strict window —
       // that would silently re-admit exactly what "resolve then demote" is meant to keep out. Its
       // exact date must be resolved (OpenAlex/arXiv/DOI) before it can count toward the window.
-      if (/^No day-precise date/.test(entry.screeningReason ?? '')) continue
+      if (violatesStrictCorpusDateWindow(entry, opts)) continue
       // Only promote items that will also satisfy the topical_precision gate — otherwise a
       // promoted-to-hit-the-count item is flagged by the gate and the run loops/downgrades.
       const onTopic = (entry.topicalPrecisionScore ?? 0) >= MIN_SELECTABLE_TOPICAL_PRECISION && (entry.relevanceScore ?? 0) >= 18
@@ -1085,10 +1144,11 @@ export function screenCorpus(workspace: string, opts: CorpusScreenOptions, outpu
   }
   saveCorpus(workspace, screened, outputDir)
   const stats = corpusStats(workspace, outputDir)
+  const distinct = uniqueCorpusWorks(screened.filter(e=>e.screeningStatus==='selected'))
   return [
     `Screened ${screened.length} corpus item(s).`,
-    `Selected: ${stats.selected}; needs review: ${stats.needsReview}; rejected: ${stats.rejected}.`,
-    `Review/survey coverage: ${stats.selectedReviewLike}/${stats.selected} selected.`,
+    `Selected: ${distinct.length}; needs review: ${stats.needsReview}; rejected: ${stats.rejected}.`,
+    `Review/survey coverage: ${distinct.filter(isReviewLike).length}/${distinct.length} selected.`,
     '',
     listSelectedCorpus(workspace, 30, outputDir),
   ].join('\n')
@@ -1116,10 +1176,13 @@ export function listSelectedCorpus(workspace: string, max = 30, outputDir?: stri
  * Sorted best-first so the most relevant sources are at the top of the checklist.
  */
 export function getCorpusSelection(workspace: string, outputDir?: string, max = 80): CorpusSelectionItem[] {
-  return loadCorpus(workspace, outputDir)
-    .filter((e) => e.screeningStatus === 'selected')
+  return selectionItems(loadCorpus(workspace, outputDir).filter(e=>e.screeningStatus==='selected'), Math.min(200,max))
+}
+
+export function selectionItems(entries:CorpusEntry[], max=entries.length): CorpusSelectionItem[] {
+  return entries.filter(e=>e.screeningStatus==='selected' || e.userExcluded)
     .sort((a, b) => (b.score - a.score) || ((b.relevanceScore ?? 0) - (a.relevanceScore ?? 0)))
-    .slice(0, Math.max(1, Math.min(200, max)))
+    .slice(0, Math.max(1,max))
     .map((e) => ({
       id: e.id,
       title: e.title,
@@ -1127,7 +1190,7 @@ export function getCorpusSelection(workspace: string, outputDir?: string, max = 
       url: e.url,
       publicationType: e.publicationType,
       subQuestions: e.subQuestions,
-      included: true,
+      included: e.screeningStatus === 'selected',
     }))
 }
 
@@ -1148,14 +1211,17 @@ export function setCorpusItemIncluded(
   const selectedCount = () => entries.filter((e) => e.screeningStatus === 'selected').length
   if (!entry) return { ok: false, selected: selectedCount() }
   if (included) {
+    if (violatesStrictCorpusDateWindow(entry, runScreenParams(workspace, outputDir))) return { ok: false, selected: selectedCount() }
     entry.screeningStatus = 'selected'
     entry.pinnedStatus = 'selected'
     if (entry.status === 'rejected') entry.status = 'candidate'
+    delete entry.userExcluded
     entry.screeningReason = 'Re-included by user'
   } else {
     entry.screeningStatus = 'rejected'
     entry.pinnedStatus = 'rejected'
     entry.status = 'rejected'
+    entry.userExcluded = true
     entry.screeningReason = 'Excluded by user'
   }
   entry.updatedAt = Date.now()
@@ -1170,7 +1236,7 @@ export function rejectCorpusItems(workspace: string, idsRaw: string, reason = 'R
   const entries = loadCorpus(workspace, outputDir)
   let changed = 0
   for (const e of entries) {
-    if (ids.has(e.id)) {
+    if (ids.has(e.id) && !e.userExcluded) {
       e.screeningStatus = 'rejected'
       e.pinnedStatus = 'rejected'
       e.status = 'rejected'
@@ -1192,7 +1258,7 @@ export function assignCorpusToPlan(workspace: string, idsRaw: string, planItemId
   const entries = loadCorpus(workspace, outputDir)
   let changed = 0
   for (const e of entries) {
-    if (ids.has(e.id)) {
+    if (ids.has(e.id) && !e.userExcluded) {
       e.subQuestions = [...new Set([...(e.subQuestions || []), planId])]
       // Deliberately routing a source to a plan item is an explicit re-inclusion, so a
       // prior rejection pin must be cleared (otherwise screening would revert it).
@@ -1207,9 +1273,14 @@ export function assignCorpusToPlan(workspace: string, idsRaw: string, planItemId
   return `Assigned ${changed} corpus item(s) to ${planId}.`
 }
 
+export function needsBatchRead(e:CorpusEntry) {
+  return e.screeningStatus==='selected' && e.pinnedStatus!=='rejected' &&
+    !['read','failed'].includes(e.readStatus ?? e.status)
+}
+
 export function selectFullTextBatch(workspace: string, limit = 12, outputDir?: string): CorpusEntry[] {
   return loadCorpus(workspace, outputDir)
-    .filter((e) => e.screeningStatus === 'selected' && e.readStatus !== 'read' && e.readStatus !== 'failed')
+    .filter(needsBatchRead)
     .sort((a, b) => {
       const prio = (x: CorpusEntry) => x.readPriority === 'high' ? 3 : x.readPriority === 'medium' ? 2 : 1
       return prio(b) - prio(a) || b.score - a.score

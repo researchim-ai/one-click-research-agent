@@ -17,6 +17,13 @@ files:
   - dist/**/*
   - dist-electron/**/*
   - "!dist-electron/agent-worker.js"
+  # The editor uses typescript.js and standard declarations, without the CLI.
+  - "!**/*.map"
+  - "!**/typescript/lib/{_tsc,tsc,_tsserver,tsserver,tsserverlibrary,_typingsInstaller,typingsInstaller,watchGuard}.js"
+  - "!**/json-schema-traverse/spec/**"
+  - "!**/node-pty/bin/**"
+
+onNodeModuleFile: build/include-typescript-libs.cjs
 
 # Ship the editable prompt templates to <resources>/prompts so both the main
 # process and the agent worker can read (and users can override) them.
@@ -46,7 +53,13 @@ asarUnpack:
 # aborts before the JS entrypoint can append switches). deb/tar/dev are untouched.
 afterPack: build/afterPack.cjs
 
+# Platform patterns require a positive include. An exclusion-only matcher
+# makes electron-builder 26 include the entire workspace by default.
 linux:
+  files:
+    - "package.json"
+    - "!**/node-pty/prebuilds/**"
+    - "!**/node-pty/third_party/conpty/**"
   executableName: one-click-research-agent
   target:
     - target: AppImage
@@ -74,10 +87,14 @@ deb:
   afterInstall: build/deb-after-install.sh
 
 mac:
+  files:
+    - "package.json"
+    - "!**/node-pty/third_party/conpty/**"
+    - "!**/node-pty/prebuilds/!(darwin-${arch})/**"
   minimumSystemVersion: '13.0'
   target:
     - target: dmg
-      arch: [x64, arm64]
+      arch: [arm64]
   icon: build/icons/icon.icns
   category: public.app-category.developer-tools
   darkModeSupport: true
@@ -85,6 +102,10 @@ mac:
   gatekeeperAssess: false
 
 win:
+  files:
+    - "package.json"
+    - "!**/node-pty/prebuilds/!(win32-${arch})/**"
+    - "!**/node-pty/third_party/conpty/*/!(win10-${arch})/**"
   target:
     - target: nsis
       arch: [x64, arm64]

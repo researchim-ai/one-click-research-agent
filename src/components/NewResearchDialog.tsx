@@ -1,3 +1,4 @@
+import { reviewTarget, explicitLiteratureReview } from '../../research-limits'
 import { useMemo, useState } from 'react'
 import { RESEARCH_PROFILES, type ResearchProfileId } from '../../research-profiles'
 import { SEARCH_SOURCES, SEARCH_SOURCE_IDS } from '../../search-sources'
@@ -14,7 +15,7 @@ import {
 export type ResearchRunMode = 'quick' | 'deep' | 'systematic' | 'reproduction' | 'idea-scout'
 export type ResearchDateRange = 'any' | 'last-year' | 'last-2-years' | 'since-2024' | 'custom'
 export type ResearchCheckpoint = 'plan' | 'corpus' | 'evidence' | 'report'
-export type ResearchOutput = 'brief' | 'report' | 'evidence-matrix' | 'export'
+export type ResearchOutput = 'brief' | 'report' | 'evidence-matrix' | 'ideas' | 'export'
 export type ResearchReportLanguage = 'ru' | 'en'
 export type ResearchKind = 'general' | 'academic'
 
@@ -26,11 +27,13 @@ export interface NewResearchRequest {
   dateRange: ResearchDateRange
   customDateRange: string
   maxSources: number
+  automaticSourceBudget?: boolean
   needFullText: boolean
   minSelectedSources: number
   minFullTextReads: number
   evidencePerSection: number
   strictDateRange: boolean
+  requireReviewSources?: boolean
   requireQualityPass: boolean
   reportLanguage: ResearchReportLanguage
   outputs: ResearchOutput[]
@@ -68,6 +71,7 @@ const OUTPUTS: Array<{ id: ResearchOutput; ru: string; en: string }> = [
   { id: 'brief', ru: 'brief', en: 'brief' },
   { id: 'report', ru: 'report.md', en: 'report.md' },
   { id: 'evidence-matrix', ru: 'evidence matrix', en: 'evidence matrix' },
+  { id: 'ideas', ru: 'Идеи экспериментов', en: 'Experiment ideas' },
   { id: 'export', ru: 'экспорт PDF/DOCX/BibTeX', en: 'PDF/DOCX/BibTeX export' },
 ]
 
@@ -86,6 +90,7 @@ export function NewResearchDialog({ open, busy, appLanguage = 'ru', onClose, onS
   const [minFullTextReads, setMinFullTextReads] = useState(8)
   const [evidencePerSection, setEvidencePerSection] = useState(2)
   const [strictDateRange, setStrictDateRange] = useState(true)
+  const [requireReviewSources, setRequireReviewSources] = useState(false)
   const [requireQualityPass, setRequireQualityPass] = useState(true)
   const [reportLanguage, setReportLanguage] = useState<ResearchReportLanguage>(appLanguage === 'ru' ? 'ru' : 'en')
   const [outputs, setOutputs] = useState<ResearchOutput[]>(['brief', 'report', 'evidence-matrix'])
@@ -183,6 +188,7 @@ export function NewResearchDialog({ open, busy, appLanguage = 'ru', onClose, onS
       minFullTextReads,
       evidencePerSection,
       strictDateRange,
+      requireReviewSources,
       requireQualityPass,
       reportLanguage,
       outputs,
@@ -205,6 +211,7 @@ export function NewResearchDialog({ open, busy, appLanguage = 'ru', onClose, onS
     minFullTextReads,
     evidencePerSection,
     strictDateRange,
+    requireReviewSources,
     requireQualityPass,
     reportLanguage,
     outputs,
@@ -226,6 +233,7 @@ export function NewResearchDialog({ open, busy, appLanguage = 'ru', onClose, onS
     setMinFullTextReads(next.minFullTextReads)
     setEvidencePerSection(next.evidencePerSection)
     setStrictDateRange(next.strictDateRange)
+    setRequireReviewSources(!!next.requireReviewSources)
     setRequireQualityPass(next.requireQualityPass)
     setReportLanguage(next.reportLanguage)
     setOutputs(next.outputs)
@@ -567,8 +575,13 @@ export function NewResearchDialog({ open, busy, appLanguage = 'ru', onClose, onS
             </label>
             <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 cursor-pointer mt-6">
               <input type="checkbox" checked={requireQualityPass} onChange={(e) => setRequireQualityPass(e.target.checked)} />
-              <span className="text-xs text-zinc-300">{L ? 'gate pass' : 'gate pass'}</span>
+              <span className="text-xs text-zinc-300">{L ? 'Строгая проверка качества' : 'Strict quality checks'}</span>
             </label>
+            {researchKind === 'academic' && <label className="col-span-full flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+              <input type="checkbox" checked={requireReviewSources || explicitLiteratureReview(topic, extraDirections)} disabled={explicitLiteratureReview(topic, extraDirections)} onChange={e=>setRequireReviewSources(e.target.checked)} />
+              {L ? `Обзор литературы — обязательно включить обзорные работы (минимум ${reviewTarget(minSelectedSources)})`
+                 : `Literature review — require at least ${reviewTarget(minSelectedSources)} review paper(s)`}
+            </label>}
           </section>
 
           <section className="grid md:grid-cols-3 gap-3">
@@ -601,7 +614,7 @@ export function NewResearchDialog({ open, busy, appLanguage = 'ru', onClose, onS
                 onChange={(e) => setMaxSources(Number(e.target.value))}
                 className="w-full px-3 py-2 bg-zinc-900 border border-zinc-700 rounded-xl text-sm text-zinc-200 focus:border-blue-500 outline-none"
               >
-                {[10, 25, 40, 50, 75, 100, 150, 200].map((n) => <option key={n} value={n}>{n}</option>)}
+                {Array.from(new Set([10, 25, 40, 50, 75, 100, 150, 200, maxSources])).sort((a,b) => a-b).map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
             </div>
             <label className="flex items-center gap-3 px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 cursor-pointer mt-6">

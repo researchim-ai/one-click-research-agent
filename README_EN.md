@@ -43,7 +43,7 @@ The **Agent / Editor** switch changes how you view the current task while preser
 
 ![Editor view: project files, code, and conversation](docs/images/workspace-editor.png)
 
-Tool actions appear as compact entries. Expand one to inspect its arguments, output, or errors, or open the execution panel. While the agent runs, you can **steer the current task** or **queue the next task**. Steering is applied at a safe execution boundary; it does not instantly interrupt every command.
+Tool actions appear as compact entries. Expand one to inspect its arguments, output, or errors, or open the execution panel. While the agent runs, **Enter** sends a message for the next step. **Shift + Enter** inserts a new line. To queue a separate task, use **Ctrl + Enter** or the menu beside the send button.
 
 ![Compact tool actions and execution details](docs/images/tool-activity.png)
 
@@ -82,7 +82,7 @@ Download the appropriate file from [Releases](https://github.com/researchim-ai/o
 
 - **Windows:** installer for x64 and ARM64. The x64 single-file portable EXE extracts the app on the first launch of each build and reuses those files on later launches.
 - **Linux:** AppImage, deb, or tar.gz; x64 and ARM64.
-- **macOS:** dmg or zip; Intel and Apple Silicon. Requires macOS 13 or later.
+- **macOS:** DMG or ZIP for Apple Silicon. Requires macOS 13 or later.
 
 If needed, make the Linux AppImage executable:
 
@@ -103,9 +103,11 @@ chmod +x one-click-research-agent-0.1.15-x86_64.AppImage
 
 ### Models and memory
 
-The catalog includes **Qwen4-35B-A3B** and **Qwen3.8-27B** in several GGUF quantizations. Automatic selection targets a **128K context** and picks a smaller window when available memory is limited. You can also choose the model and context manually. After startup, the app checks that the model responds.
+First setup defaults to **Qwen4-35B-A3B UD-Q3_K_XL**. The catalog includes **Qwen4-35B-A3B** and **Qwen3.8-27B** in several GGUF quantizations. Automatic selection targets a **128K context** and picks a smaller window when available memory is limited. You can also choose the model and context manually. After startup, the app checks that the model responds.
 
 The planner accounts for free VRAM and RAM, including partial weight placement in RAM. It counts shared memory on Apple Silicon only once and treats unknown Vulkan memory types as a single pool. Actual speed and usable context depend on hardware and workload.
+
+On laptops with 14–16 GiB of RAM and one dedicated 8–12 GiB NVIDIA GPU using CUDA, the app offers Qwen4-35B-A3B UD-Q3_K_XL with automatic SSD paging. It checks free memory at launch. For example, with 6 GiB free on an 8 GiB card and 5 GiB of available RAM, automatic fitting targets about 768 MiB of headroom for the desktop and runtime overhead for windows up to 128K. This assumes automatic microbatch sizing and speculative decoding off. If document processing is slow, close unused apps and try a 16K window for short tasks.
 
 For **Qwen4-35B-A3B on CUDA**, enable **Save GPU memory · SSD / NVMe** during setup or in model settings, even if the weights fit on the GPU. The server targets approximately 6.25 GiB of VRAM across the selected GPUs. Actual usage can exceed this target depending on context and tensor placement. Store the GGUF on an SSD for faster access. The files stay on their original drive, and the OS may cache pages in RAM. Responses may be slower. With this option off, automatic placement can still use disk-backed loading when memory is limited.
 
@@ -133,7 +135,7 @@ Inference runs locally. Chats, working files, evidence, and reports are stored o
 
 **Web search and source retrieval use the internet:** queries reach the selected search services, and pages are fetched from external sites. Downloading models, the runtime, and the search environment also requires network access. Commands and browser actions may contact external services as part of the task.
 
-Authorized commands run with the application's process permissions. Project rules and approvals help control actions; they are not an OS-level sandbox.
+Standard mode is for trusted projects. The agent can automatically edit files and run project scripts, tests and training with your user permissions. For unfamiliar code, select Strict mode in agent settings to approve each shell command and changes through file tools.
 
 ## For developers
 
@@ -189,3 +191,9 @@ Add `--live-query "SearXNG official documentation"` for a real external query, o
 The project is evolving. Bug reports should include the OS, application and runtime versions, model, quantization, and reproduction steps. Remove personal data and secrets before sharing logs.
 
 Screenshots show version 0.1.13 components in Russian; the app also supports English. Research views use saved results from a real local run. Code and command views use a demonstration project. [Screenshot details](docs/images/README.md).
+
+### Live research validation
+
+Start llama-server locally. Run `npm run eval:research -- http://127.0.0.1:7863 131072` with its address and actual context size. Append any subset of `cache weather posttraining hyper jepa` to select cases. Each run uses a separate workspace and real arXiv and OpenAlex requests. The harness approves only the initial test plan, checks the report, citations and file-open event, then confirms that a discussion turn leaves the research files unchanged. A preliminary report fails the completion check. Review the conclusions separately.
+
+Set `OCA_TEST_RESOURCES` to the unpacked application's resources directory to exercise the packaged Electron worker and reload the saved session between turns. This does not open a window. Use `npm run eval:research -- --check RUN_DIRECTORY posttraining` to audit saved results without inference.

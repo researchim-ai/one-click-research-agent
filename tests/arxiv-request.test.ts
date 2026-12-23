@@ -40,3 +40,21 @@ it('respects Retry-After across workers, retries once, and rejects invalid feeds
     expect(fs.existsSync(path.join(root,'arxiv-api.lock'))).toBe(false)
   } finally { fs.rmSync(root,{recursive:true,force:true}) }
 },20000)
+
+it('managed batches yield immediately to another provider and share timeout cooldowns',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'oca-arxiv-'))
+  const invoke=(now:number,body:string)=>spawnSync(process.execPath,['-e',`
+    const url='https://example.invalid/'
+    Date.now=()=>${now}
+    global.fetch=async()=>{ console.error('network'); ${body} }
+  `+arxivRequest,'a','b','c','d','e',root,'managed'],{encoding:'utf8',timeout:4000})
+  try {
+    const first=invoke(100000,"return new Response('',{status:429,headers:{'Retry-After':'75'}})")
+    expect(first.stderr.match(/network/g)).toHaveLength(1)
+    expect(first.stderr).toContain('retry in 75s')
+    expect(invoke(130000,"throw Error('unexpected')").stderr).not.toContain('network')
+    expect(invoke(175000,"throw new DOMException('timeout','TimeoutError')").stderr).toContain('request timed out')
+    expect(invoke(180000,"throw Error('unexpected')").stderr).not.toContain('network')
+    expect(invoke(206000,"return new Response('<feed></feed>')").stdout).toBe('<feed></feed>')
+  } finally { fs.rmSync(root,{recursive:true,force:true}) }
+},25000)

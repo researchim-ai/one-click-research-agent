@@ -52,7 +52,21 @@ export function decodeTaskChecks(checks: Array<{ criterion_id: string; kind: imp
   }))
 }
 
-export function taskToolDefinitions(language: 'ru' | 'en'): ToolDefinition[] {
+export function taskToolDefinitions(language: 'ru' | 'en', managedReport = false): ToolDefinition[] {
+  if (managedReport) {
+    // The managed planner and gates own the checklist. Keep pause / steering
+    // available without asking the model to invent a parallel acceptance plan.
+    return TASK_TOOLS.map(tool => {
+      if (tool.function.name !== 'update_task') return tool
+      const { status, reason } = tool.function.parameters.properties
+      return { ...tool, function: { ...tool.function,
+        description: 'Report a real blocker or question in ' + (language === 'ru' ? 'Russian' : 'English') +
+          '. The saved research plan and quality gates already track all research progress. Do not duplicate them.',
+        parameters: { ...tool.function.parameters, required: ['status','reason'],
+          properties: { status: { ...status, enum:['blocked','awaiting_input'] }, reason: { ...reason, minLength: 1 } } },
+      } }
+    })
+  }
   return TASK_TOOLS.map(tool => ['update_task','record_experiment'].includes(tool.function.name) ? {
     ...tool, function: { ...tool.function, description: (language === 'ru'
       ? 'Пользовательские описания, гипотезы, методы, выводы, title, названия steps/criteria и reason пишите по-русски. '

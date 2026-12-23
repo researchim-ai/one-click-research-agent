@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AgentEvent, AppStatus, DownloadProgress, SystemResources } from './types'
 
 contextBridge.exposeInMainWorld('api', {
@@ -31,7 +31,7 @@ contextBridge.exposeInMainWorld('api', {
   downloadModel: (): Promise<string> => ipcRenderer.invoke('download-model'),
   ensureLlama: (): Promise<void> => ipcRenderer.invoke('ensure-llama'),
   getLlamaInfo: (checkLatest?: boolean): Promise<{ variant: string | null; tag: string | null; installed: boolean; latestTag: string | null; updateAvailable: boolean }> => ipcRenderer.invoke('get-llama-info', checkLatest),
-  updateLlama: (): Promise<{ previousTag: string | null; tag: string | null; updated: boolean; restarted: boolean; wasRunning: boolean }> => ipcRenderer.invoke('update-llama'),
+  updateLlama: (target?: 'cuda'): Promise<{ previousTag: string | null; tag: string | null; variant?: string | null; updated: boolean; restarted: boolean; wasRunning: boolean }> => ipcRenderer.invoke('update-llama', target),
   startServer: (): Promise<void> => ipcRenderer.invoke('start-server'),
   stopServer: (): Promise<void> => ipcRenderer.invoke('stop-server'),
   sendMessage: (msg: string, workspace: string, sessionId?: string, requestId?: string): Promise<string> =>
@@ -54,6 +54,8 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('git-file-at-head', workspace, relativePath),
   readFileContent: (filePath: string): Promise<{ content: string; size: number; lines: number }> =>
     ipcRenderer.invoke('read-file-content', filePath),
+  importChatFiles: (workspace: string, files: File[]): Promise<import('./chat-attachments').ImportedFile[]> =>
+    ipcRenderer.invoke('import-chat-files', workspace, files.map(file => webUtils.getPathForFile(file))),
   prepareChatAttachments: (workspace: string, paths: string[]): Promise<import('./chat-attachments').ChatAttachmentResult[]> =>
     ipcRenderer.invoke('prepare-chat-attachments', workspace, paths),
   readFileDataUrl: (filePath: string): Promise<{ dataUrl: string | null; size: number; mime: string; tooLarge: boolean }> =>

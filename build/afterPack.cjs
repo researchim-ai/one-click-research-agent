@@ -18,6 +18,7 @@ module.exports = async function afterPack(context) {
   if (!workerStat?.isFile() || workerStat.size === 0) {
     throw new Error(`Packaged agent worker is missing or empty: ${worker}`)
   }
+  verifyContents(require('@electron/asar').listPackage(path.join(resources, 'app.asar')))
   if (context.electronPlatformName !== 'linux') return
 
   const appOutDir = context.appOutDir
@@ -71,3 +72,19 @@ function repairMacPtyHelpers(ptyRoot) {
 }
 
 module.exports.repairMacPtyHelpers = repairMacPtyHelpers
+
+// A negative-only file matcher can silently package the whole workspace.
+function verifyContents(entries) {
+  const paths = new Set(entries.map(entry => entry.replaceAll('\\', '/').replace(/^\/+/, '')))
+  for (const file of paths) {
+    if (!/^(?:package\.json$|(?:dist|dist-electron|node_modules)(?:\/|$))/.test(file)
+        || file === 'dist-electron/agent-worker.js' || file === 'node_modules/monaco-editor'
+        || file.endsWith('.map')) throw new Error('Unexpected packaged file: ' + file)
+  }
+  for (const file of ['package.json', 'dist/index.html', 'dist-electron/main.js', 'dist-electron/preload.js',
+    'node_modules/typescript/lib/typescript.js', 'node_modules/typescript/lib/lib.esnext.full.d.ts',
+    'node_modules/typescript/lib/lib.es5.d.ts', 'node_modules/typescript/lib/lib.dom.d.ts']) {
+    if (!paths.has(file)) throw new Error('Missing packaged file: ' + file)
+  }
+}
+module.exports.verifyContents = verifyContents

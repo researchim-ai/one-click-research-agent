@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -145,6 +146,18 @@ export class DurableRunJournal {
     switch (type) {
       case 'start': this.state.session = data.session; this.state.active = { id: data.id, recovering: data.recovering, actions: data.actions }; break
       case 'checkpoint': this.state.session = data; break
+      case 'session-tail': {
+        const previous = this.state.session
+        if (!Array.isArray(previous?.messages) || !Number.isSafeInteger(data.keep) ||
+            data.keep < 0 || data.keep > previous.messages.length || !Array.isArray(data.tail)) {
+          throw new DurabilityError('Invalid session prefix')
+        }
+        const next = { ...previous, ...data.fields }
+        for (const key of data.removed) delete next[key]
+        next.messages = previous.messages.slice(0, data.keep).concat(data.tail)
+        this.state.session = next
+        break
+      }
       case 'action': this.state.active!.actions.push(data); break
       case 'result': Object.assign(this.state.active!.actions.find(a => a.id === data.id)!, data); break
       case 'settled': this.state.session = data; this.state.active = null; break
@@ -200,7 +213,24 @@ export class DurableRunJournal {
     this.append('start', { id, session: restored, recovering, actions })
     return { session: restored, recovered: recovering }
   }
-  checkpoint(session: any): void { this.append('checkpoint', session) }
+  checkpoint(session: any): void {
+    this.assertHealthy()
+    const previous = this.state.session
+    if (!Array.isArray(previous?.messages) || !Array.isArray(session?.messages) || previous.id !== session.id) {
+      return this.append('checkpoint', session)
+    }
+    // Previous state is an independent clone. Compare values, since tools and
+    // compaction can edit earlier messages in place or shorten the history.
+    let keep = 0
+    const limit = Math.min(previous.messages.length, session.messages.length)
+    while (keep < limit && isDeepStrictEqual(previous.messages[keep], session.messages[keep])) keep++
+    const fields = Object.fromEntries(Object.entries(session).filter(([key, value]) =>
+      key !== 'messages' && value !== undefined && !isDeepStrictEqual(previous[key], value)))
+    const removed = Object.keys(previous).filter(key => !Object.hasOwn(session, key) || session[key] === undefined)
+    if (keep === previous.messages.length && keep === session.messages.length &&
+        !removed.length && !Object.keys(fields).length) return
+    this.append('session-tail', { keep, tail: session.messages.slice(keep), fields, removed })
+  }
   settle(session: any): void {
     const pending = this.state.active?.actions.filter(a => a.status === 'running' && !a.retrySafe) ?? []
     if (pending.length) throw new RecoveryRequiredError(pending)

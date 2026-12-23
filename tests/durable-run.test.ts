@@ -219,3 +219,39 @@ it('keeps inbox and recovery views bounded even when completed actions contain l
   expect(journal.inspect().active!.actions[0].args.content.length).toBe(1024 * 1024)
   journal.settle(session()); journal.close()
 })
+
+it('appends only changed history, then recovers edits, truncation, metadata and queued guidance', () => {
+  const { journal, file } = fixture()
+  const current = { ...session(), title: 'История', sources: [{ id: 's0' }], obsolete: true as boolean | undefined }
+  current.messages.push({role: 'assistant', content: 'Д'.repeat(256 * 1024)})
+  journal.checkpoint(current)
+  const size = () => fs.statSync(file + '.wal').size
+  const base = size()
+  journal.checkpoint(current)
+  expect(size()).toBe(base)
+  for (let i=0; i<40; i++) {
+    current.messages.push({ role: 'user', content: 'уточнение ' + i })
+    journal.checkpoint(current)
+  }
+  expect(size() - base).toBeLessThan(16000)
+  current.messages[7].content = 'edited in place'
+  current.messages.length = 12
+  current.sources[0].id = 's1'
+  current.obsolete = undefined
+  journal.checkpoint(current)
+  const input = { id: 'pending', text: 'добавь сравнение', at: 5, mode: 'steer' as const }
+  journal.enqueue(input)
+  journal.close()
+  fs.appendFileSync(file + '.wal', '{"seq":')
+  const resumed = new DurableRunJournal(file)
+  resumed.claim()
+  try {
+    const restored = resumed.start('next', session()).session
+    expect(restored.messages.slice(0,-1)).toEqual(current.messages)
+    expect(restored.sources).toEqual(current.sources)
+    expect(restored.title).toBe(current.title)
+    expect(restored).not.toHaveProperty('obsolete')
+    expect(resumed.pendingInputs()).toEqual([input])
+    resumed.settle(restored)
+  } finally { resumed.close() }
+})

@@ -46,7 +46,7 @@ export function extractJsonObject(text: string): any | null {
 
 const PATCH_STRING_KEYS = ['topic', 'profileId', 'mode', 'dateRange', 'customDateRange', 'reportLanguage', 'extraDirections']
 const PATCH_NUMBER_KEYS = ['maxSources', 'minSelectedSources', 'minFullTextReads', 'evidencePerSection']
-const PATCH_BOOLEAN_KEYS = ['needFullText', 'strictDateRange', 'requireQualityPass']
+const PATCH_BOOLEAN_KEYS = ['automaticSourceBudget', 'needFullText', 'strictDateRange', 'requireQualityPass', 'requireReviewSources']
 
 export function sanitizeResearchPatch(raw: Record<string, any> | null | undefined): Record<string, any> {
   const out: Record<string, any> = {}

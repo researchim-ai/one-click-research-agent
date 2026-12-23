@@ -388,3 +388,11 @@ body [class*="peekview"] .preview.inline .overflow-guard {
 @media (max-width: 760px) {
   .task-navigation { width: 200px; }
 }
+
+.agent-prose table { width: 100%; border-collapse: collapse; font-size: 0.94em; line-height: 1.55; }
+.agent-prose :is(th, td) { padding: 0.65em 0.9em; vertical-align: top; overflow-wrap: break-word; }
+.agent-prose th { background: #20242e; color: #e4e4e7; font-weight: 600; }
+.agent-prose th:not([style*="text-align"]) { text-align: left; }
+.agent-prose td { border-top: 1px solid #303038; }
+.agent-prose tbody tr:nth-child(even) { background: #88889909; }
+.agent-prose tbody tr:hover { background: #609aff10; }

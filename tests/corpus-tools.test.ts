@@ -325,3 +325,56 @@ it('uses arXiv HTML from OpenAlex before the DOI, preserving the publisher citat
     expect(loadCorpus(ws,OUT)[0]).toMatchObject({url,readStatus:'read'})
   } finally { fetch.mockRestore(); get.mockRestore(); set.mockRestore() }
 })
+
+it('keeps strict year presets for engine-generated screening without any model date arguments',async()=>{
+ const {managedKickoffScreenParams}=await import('../electron/research-resume')
+ const kickoff=`# Start managed research run\nDate range: last-2-years (years 2024–2026)\nStrict date range: yes\nResearch artifact directory: ${OUT}\nMinimum selected sources: 1`
+ const policy=managedKickoffScreenParams(kickoff,OUT)!
+ expect(policy).toMatchObject({fromDate:'2024-01-01',toDate:'2026-12-31',strictDateRange:true})
+ ensureResearchRunSpec(ws,OUT,{requestedScreenParams:policy})
+ writeCorpus([2023,2025,undefined].map((year,i)=>corpusEntry({id:'s'+i,title:'Reinforcement learning policy optimization survey',url:'https://example.invalid/'+i,date:undefined,year})))
+ await executeToolAsync('screen_corpus',{question:'reinforcement learning policy optimization',output_dir:OUT},ws)
+ expect(loadCorpus(ws,OUT).filter(e=>e.screeningStatus==='selected').map(e=>e.id)).toEqual(['s1'])
+})
+
+it('does not count a bibliography excerpt in web search as proof that the paper is a survey',async()=>{
+ const {sourceToCorpusEntry,isReviewLike}=await import('../electron/corpus')
+ const entry=sourceToCorpusEntry({title:'Malware-JEPA: A Joint-Embedding Predictive Architecture',snippet:'[14] Malware Detection with Artificial Intelligence: A Systematic Literature Review. ACM Computing Surveys 2024',sourceTool:'search_web',url:'https://example.org/study'})
+ expect(isReviewLike({...entry,publicationType:'review'})).toBe(false)
+ expect(isReviewLike({...entry,title:'A Survey of JEPA Methods'})).toBe(true)
+})
+
+it('separates observational surveys from literature reviews even with cached labels',async()=>{
+ const {sourceToCorpusEntry,isReviewLike}=await import('../electron/corpus')
+ const entry=sourceToCorpusEntry({title:'JEPA for astronomy: multi-survey spectral alignment',snippet:'Aligning spectra from survey data.',sourceTool:'search_arxiv',url:'https://example.org/stars'})
+ expect(entry.publicationType).not.toBe('survey')
+ expect(isReviewLike({...entry,publicationType:'survey'})).toBe(false)
+ expect(isReviewLike({...entry,title:'A systematic review of multi-survey alignment methods'})).toBe(true)
+})
+
+it('reclassifies an expanded-abstract repository card on resume without rejecting the thesis',async()=>{
+  const {nonArticlePage,isFullTextRead}=await import('../electron/corpus')
+  const header='Title: Robotics thesis\nURL: https://ora.ox.ac.uk/objects/uuid:example\nLength: 1282 chars\n\n---\n\n'
+  const card='Abstract:\n\n'+('Multitask robotics '.repeat(60))+'...\n\n[Expand abstract](#)\n\n### Authors\n\nAwarding institution:\n\nOxford\n\nDeposit date:\n'
+  expect(nonArticlePage(header+card)).toBe('metadata')
+  expect(nonArticlePage(header+'Abstract:\n\nSummary\n### Authors\n\n## Methods\n'+card)).toBe(null)
+  const localPath=OUT+'/record.md'
+  writeCorpus([corpusEntry({localPath,readStatus:'read',status:'read',textKind:'fulltext'})])
+  fs.writeFileSync(path.join(ws,localPath),'[cached]\n'+header+card)
+  expect(loadCorpus(ws,OUT).filter(isFullTextRead)).toHaveLength(0)
+})
+
+it('generates the automatic heading from the approved plan and dates it by the local calendar',async()=>{
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  const dir='.research/2026-12-23_01-00-00_ppimehehie-gipepcetey-b-llm-i-rl-pocttpehihg'
+  ensureResearchRunSpec(ws,dir,{state:'GATES_PASSED'})
+  const title='Гиперсети в LLM'
+  fs.writeFileSync(path.join(ws,dir,'plan.md'),'# Research Plan: '+title+'\n- [ ] Q1. Test')
+  writeQualityGateSnapshot(ws,dir,[{gate:'claim_support',passed:true,blockers:[],warnings:[]}])
+  vi.useFakeTimers({toFake:['Date']})
+  try {
+    vi.setSystemTime(new Date(2026,11,23,0,10))
+    executeTool('generate_evidence_report',{output_dir:dir,report_language:'ru'},ws)
+    expect(fs.readFileSync(path.join(ws,dir,'report.md'),'utf8')).toMatch(/^# Гиперсети в LLM\n\n\*Сгенерировано: 2026-12-23\*/)
+  } finally {vi.useRealTimers()}
+})

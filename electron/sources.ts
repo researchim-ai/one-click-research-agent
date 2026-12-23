@@ -8,6 +8,8 @@ export interface Source {
   url: string
   /** Direct open-access full-text/PDF location when the index provides one. */
   openAccessUrl?: string
+  /** Index metadata, never a finding extracted from a paper. */
+  citations?: { count: number; index: 'OpenAlex' | 'Semantic Scholar' }
   authors?: string
   date?: string
   sourceTool: string
@@ -33,7 +35,13 @@ export class SourceTracker {
     const url = src.url.trim()
     if (!url) return -1
     if (this.urlSet.has(url)) {
-      return this.sources.find((s) => s.url === url)!.idx
+      const previous = this.sources.find((s) => s.url === url)!
+      if (src.citations && (!previous.citations || previous.citations.index === src.citations.index))
+        previous.citations = src.citations
+      if (src.sourceTool === previous.sourceTool && src.snippet && src.snippet.startsWith(previous.snippet ?? '')) {
+        previous.snippet = src.snippet
+      }
+      return previous.idx
     }
     const idx = this.sources.reduce((max, source) => Math.max(max, source.idx), 0) + 1
     this.sources.push({ ...src, idx, url })
@@ -151,12 +159,18 @@ export function parseArxivResults(text: string): Omit<Source, 'idx'>[] {
     const url = block.match(/Abstract:\s+(https:\/\/\S+)/)?.[1]?.trim()
     const authors = block.match(/Authors:\s+(.+)/)?.[1]?.trim()
     const date = block.match(/Published:\s+(.+)/)?.[1]?.trim()
-    const summary = block.match(/Summary:\s+(.+)/s)?.[1]?.trim()?.slice(0, 200)
+    const summary = block.match(/Summary:\s+(.+)/s)?.[1]?.trim()?.slice(0, 1800)
     if (title && url) {
       items.push({ title, url, authors, date, sourceTool: 'search_arxiv', snippet: summary })
     }
   }
   return items
+}
+
+function citationMetadata(block:string, index:NonNullable<Source['citations']>['index']): Pick<Source,'citations'> {
+  const header = block.split(/^\s*Abstract:/m, 1)[0]
+  const value = header.match(/^ +Citations:[ \t]*(\d+)[ \t]*$/m)?.[1]
+  return value !== undefined && Number.isSafeInteger(Number(value)) ? {citations:{index,count:Number(value)}} : {}
 }
 
 export function parseOpenAlexResults(text: string): Omit<Source, 'idx'>[] {
@@ -169,9 +183,9 @@ export function parseOpenAlexResults(text: string): Omit<Source, 'idx'>[] {
     const url = doi || landing || block.match(/OpenAlex:\s+(https:\/\/\S+)/)?.[1]?.trim()
     const authors = block.match(/Authors:\s+(.+)/)?.[1]?.trim()
     const date = block.match(/Published:\s+(.+)/)?.[1]?.trim()
-    const abstract = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 200)
+    const abstract = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 1800)
     if (title && url) {
-      items.push({ title, url, openAccessUrl, authors, date, sourceTool: 'search_openalex', snippet: abstract })
+      items.push({ title, url, openAccessUrl, authors, date, sourceTool: 'search_openalex', snippet: abstract, ...citationMetadata(block,'OpenAlex') })
     }
   }
   return items
@@ -186,7 +200,7 @@ export function parseHuggingFaceResults(text: string): Omit<Source, 'idx'>[] {
     const url = hfUrl || arxivUrl
     const authors = block.match(/Authors:\s+(.+)/)?.[1]?.trim()
     const date = block.match(/Published:\s+(.+)/)?.[1]?.trim()
-    const summary = block.match(/Summary:\s+(.+)/s)?.[1]?.trim()?.slice(0, 200)
+    const summary = block.match(/Summary:\s+(.+)/s)?.[1]?.trim()?.slice(0, 1800)
     if (title && url) {
       items.push({ title, url, authors, date, sourceTool: 'search_huggingface_papers', snippet: summary })
     }
@@ -229,8 +243,8 @@ export function parseSemanticScholarResults(text: string): Omit<Source, 'idx'>[]
     const url = block.match(/URL:\s+(https?:\/\/\S+)/)?.[1]?.trim()
     const authors = block.match(/Authors:\s+(.+)/)?.[1]?.trim()
     const date = block.match(/Year:\s+(\d+)/)?.[1]?.trim() || block.match(/Published:\s+(.+)/)?.[1]?.trim()
-    const snippet = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 200)
-    if (title && url) items.push({ title, url, authors, date, sourceTool: 'search_semantic_scholar', snippet })
+    const snippet = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 1800)
+    if (title && url) items.push({ title, url, authors, date, sourceTool: 'search_semantic_scholar', snippet, ...citationMetadata(block,'Semantic Scholar') })
   }
   return items
 }
@@ -243,7 +257,7 @@ export function parsePubMedResults(text: string): Omit<Source, 'idx'>[] {
       || block.match(/DOI:\s+(https?:\/\/\S+)/)?.[1]?.trim()
     const authors = block.match(/Authors:\s+(.+)/)?.[1]?.trim()
     const date = block.match(/Published:\s+(.+)/)?.[1]?.trim()
-    const snippet = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 200)
+    const snippet = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 1800)
     if (title && url) items.push({ title, url, authors, date, sourceTool: 'search_pubmed', snippet })
   }
   return items
@@ -257,7 +271,7 @@ export function parseBiorxivResults(text: string): Omit<Source, 'idx'>[] {
       || block.match(/DOI:\s+(https?:\/\/\S+)/)?.[1]?.trim()
     const authors = block.match(/Authors:\s+(.+)/)?.[1]?.trim()
     const date = block.match(/Published:\s+(.+)/)?.[1]?.trim()
-    const snippet = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 200)
+    const snippet = block.match(/Abstract:\s+(.+)/s)?.[1]?.trim()?.slice(0, 1800)
     if (title && url) items.push({ title, url, authors, date, sourceTool: 'search_biorxiv', snippet })
   }
   return items

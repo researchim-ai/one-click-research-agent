@@ -6,3 +6,9 @@ it('caps prefix RAM snapshots to a small fraction of actual available host memor
  expect(hostPromptCacheMb(50000)).toBe(1024)
  for(const ram of [0,-1,NaN,Infinity])expect(hostPromptCacheMb(ram)).toBe(0)
 })
+it('fits long hybrid snapshots on roomy hosts without raising the laptop RAM budget',()=>{
+ expect(hostPromptCacheMb(50000,131072)).toBe(2432)
+ expect(hostPromptCacheMb(100000,262144)).toBe(4096)
+ expect(hostPromptCacheMb(10240,131072)).toBe(512)
+ expect(hostPromptCacheMb(0,262144)).toBe(0)
+})

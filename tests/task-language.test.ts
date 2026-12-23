@@ -130,3 +130,16 @@ it('flags explicit unambiguous numeric sort errors only',async()=>{
   expect(jsonOrderIssue('JSON only, sorted by size descending','{"a":'+rows+',"b":[]}')).toBeUndefined()
   expect(jsonOrderIssue('по убыванию size',rows)).toBeUndefined()
 })
+
+it('keeps verified bibliography entries without exempting ordinary English sentences in discussion',async()=>{
+  const {citedTitleLiterals,taskAnswerLanguageIssue,preservesAnswerPayload}=await import('../electron/task-language')
+  const titles=['A brief review of hypernetworks in deep learning','Scalable and Efficient Continual Learning From Demonstration via a Hypernetwork']
+  const text='В отчёт вошли работы\n1. **'+titles[0]+'**\n2. Scalable and Efficient Continual Learning From Demonstration'
+  const literals=citedTitleLiterals(text,titles)
+  expect(literals).toEqual([titles[0],titles[1].split(' via ')[0]])
+  expect(taskAnswerLanguageIssue(text,'ru',literals)).toBe(false)
+  expect(preservesAnswerPayload(text,'В отчёт вошли работы',literals)).toBe(false)
+  const other=text+'\n3. This paper is missing from the list.'
+  expect(taskAnswerLanguageIssue(other,'ru',citedTitleLiterals(other,titles))).toBe(true)
+  expect(citedTitleLiterals('1. '+titles[0]+' is in the report.',titles)).toEqual([])
+})

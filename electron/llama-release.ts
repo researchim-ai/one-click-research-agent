@@ -2,6 +2,7 @@ export interface ReleaseAsset {
   name: string;
   browser_download_url: string;
   size: number;
+  digest?: string;
 }
 
 export function hasBinaryAssets(release: any): boolean {

@@ -152,9 +152,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
-            arch: x64
-            resources: release/mac/one-click-research-agent.app/Contents/Resources
           - runner: macos-15
             arch: arm64
             resources: release/mac-arm64/one-click-research-agent.app/Contents/Resources

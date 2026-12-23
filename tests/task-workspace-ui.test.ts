@@ -15,6 +15,7 @@ vi.mock('../src/components/CodeEditor', () => ({ CodeEditor: () => createElement
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 Element.prototype.scrollIntoView = vi.fn()
+vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} })
 const flush = async (fn: () => unknown = () => {}) => { await act(async () => { fn(); await new Promise(resolve => setTimeout(resolve,0)) }) }
 let counter = 0
 function draft(workspace: string, input: string, files = [{path:workspace+'/data.csv',name:'data.csv'}]) {
@@ -107,7 +108,7 @@ it('keeps composition available during inference and routes a steering message e
   try {
     await flush(()=>ui.root.render(createElement(Chat,{key:workspace,workspace,sessionId:'session',messages:[],busy:true,onSend})))
     expect(ui.container.querySelector('textarea')?.disabled).toBe(false)
-    await flush(()=>(ui.container.querySelector('[aria-label="Добавить сообщение в очередь"]') as HTMLButtonElement).click())
+    await flush(()=>(ui.container.querySelector('[aria-label="Отправить агенту"]') as HTMLButtonElement).click())
     expect(onSend).toHaveBeenCalledWith('Учитывай сроки','steer')
     expect(ui.container.querySelector('textarea')?.disabled).toBe(false)
   } finally {await ui.close()}
@@ -135,5 +136,100 @@ it('navigates to the pending approval when requested and blocks composition whil
     await flush(()=>ui.root.render(createElement(Chat,{key:workspace+'-loading',workspace,sessionId:null,messages:[],busy:false,onSend})))
     expect(ui.container.querySelector('textarea')?.disabled).toBe(true)
     expect(ui.container.querySelector('textarea')?.placeholder).toBe('Открываю историю задачи…')
+  } finally {await ui.close()}
+})
+
+it('offers review only for the current plan and preserves unsent edits', async () => {
+  const ui = mount()
+  const onSend = vi.fn(async () => true)
+  const workspace = 'review-plan'
+  draft(workspace, 'Уточни Q2', [])
+  const item = { id: 'Q1', text: 'JEPA | MAE', done: false, level: 0 }
+  const plan = { id: '1', role: 'assistant' as const, content: '', done: true, planCheckpoint: { intro: '', items: [item] } }
+  const props = { workspace, sessionId: 'session', onSend, busy: false, planReviewPending: true }
+  try {
+    await flush(() => ui.root.render(createElement(Chat, { ...props, messages: [plan] })))
+    expect(ui.container.querySelector('ol')?.textContent).toContain(item.text)
+    const buttons = ui.container.querySelectorAll<HTMLButtonElement>('footer button')
+    await flush(() => buttons[1].click())
+    expect(document.activeElement).toBe(ui.container.querySelector('textarea'))
+    expect(ui.container.querySelector('textarea')?.value).toBe('Уточни Q2')
+    expect(onSend).not.toHaveBeenCalled()
+    await flush(() => buttons[0].click())
+    expect(onSend).toHaveBeenCalledWith('Утверждаю план')
+    await flush(() => ui.root.render(createElement(Chat, { ...props, messages: [plan, { id: '2', role: 'user', content: 'Дальше' }] })))
+    expect(ui.container.querySelector('footer button')).toBeNull()
+  } finally { await ui.close() }
+})
+
+it('opens project search from the plus button and attaches a file without changing the draft',async()=>{
+  const workspace='picker-'+(++counter),ui=mount()
+  draft(workspace,'Сравни данные',[])
+  const listFiles=vi.fn().mockResolvedValue([{name:'data',isDir:true,children:[{path:'/data/paper.csv',name:'paper.csv'}]}])
+  ;(window as any).api={listFiles}
+  try {
+    await flush(()=>ui.root.render(createElement(Chat,{workspace,sessionId:'session',messages:[],busy:false,onSend:vi.fn()})))
+    const plus=ui.container.querySelector<HTMLButtonElement>('[aria-label="Добавить файлы"]')!
+    expect(plus.textContent).toBe('')
+    await flush(()=>plus.click())
+    const search=ui.container.querySelector<HTMLInputElement>('[aria-label="Поиск файлов проекта"]')!
+    expect(document.activeElement).toBe(search)
+    await flush(()=>search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})))
+    expect(ui.container.querySelector('[aria-label="Убрать файл data/paper.csv"]')).toBeTruthy()
+    expect(plus.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(ui.container.querySelector('textarea'))
+    expect(ui.container.querySelector('textarea')?.value).toBe('Сравни данные')
+    expect(listFiles).toHaveBeenCalledOnce()
+  } finally {await ui.close()}
+})
+
+it('ignores legacy queue preferences and queues only an explicit one-off send',async()=>{
+  const workspace='mode-'+(++counter),ui=mount(),onSend=vi.fn(async()=>false)
+  draft(workspace,'Учитывай сроки',[])
+  try {
+    await flush(()=>ui.root.render(createElement(Chat,{workspace,sessionId:'session',messages:[],busy:true,onSend})))
+    expect(ui.container.querySelector('[aria-label="Как применить сообщение"]')).toBeNull()
+    const area=ui.container.querySelector('textarea')!
+    const enter=(init:KeyboardEventInit={})=>flush(()=>area.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,...init})))
+    await enter({shiftKey:true})
+    await enter({isComposing:true})
+    expect(onSend).not.toHaveBeenCalled()
+    await enter()
+    await enter({ctrlKey:true})
+    await enter({metaKey:true})
+    const options=ui.container.querySelector<HTMLButtonElement>('[aria-label="Варианты отправки"]')!
+    await flush(()=>options.click())
+    await flush(()=>options.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})))
+    expect(options.getAttribute('aria-expanded')).toBe('false')
+    await flush(()=>options.click())
+    await flush(()=>ui.container.querySelector<HTMLButtonElement>('[data-send-options] button:last-child')!.click())
+    await enter()
+    expect(onSend.mock.calls).toEqual(['steer','followup','followup','followup','steer'].map(mode=>['Учитывай сроки',mode]))
+  } finally {await ui.close()}
+})
+
+it('offers computer files and accepts drops without sending or losing the draft',async()=>{
+  const workspace='drop-'+(++counter),ui=mount(),onSend=vi.fn()
+  draft(workspace,'Сравни данные',[])
+  const importChatFiles=vi.fn().mockResolvedValue([{name:'attachments/paper.md',path:workspace+'/attachments/paper.md'}])
+  ;(window as any).api={importChatFiles,listFiles:vi.fn(async()=>[])}
+  try {
+    await flush(()=>ui.root.render(createElement(Chat,{workspace,sessionId:'session',messages:[],busy:false,onSend})))
+    await flush(()=>ui.container.querySelector<HTMLButtonElement>('[aria-label="Добавить файлы"]')!.click())
+    const fileInput=ui.container.querySelector<HTMLInputElement>('input[type=file]')!
+    const click=vi.spyOn(fileInput,'click').mockImplementation(()=>{})
+    const upload=ui.container.querySelector<HTMLButtonElement>('[data-picker] button')!
+    expect(upload.textContent).toContain('С компьютера')
+    await flush(()=>upload.click())
+    expect(click).toHaveBeenCalledOnce()
+    const area=ui.container.querySelector('textarea')!
+    const files=[new File(['test'],'paper.md')]
+    const event=Object.assign(new Event('drop',{bubbles:true,cancelable:true}),{dataTransfer:{types:['Files'],files}})
+    await flush(()=>area.dispatchEvent(event))
+    expect(event.defaultPrevented).toBe(true)
+    expect(importChatFiles).toHaveBeenCalledWith(workspace,files)
+    expect(ui.container.querySelector('[aria-label="Убрать файл attachments/paper.md"]')).toBeTruthy()
+    expect(area.value).toBe('Сравни данные')
+    expect(onSend).not.toHaveBeenCalled()
   } finally {await ui.close()}
 })

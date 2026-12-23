@@ -21,6 +21,7 @@ export type ResearchWorkflowState =
 export interface ResearchRunSpec {
   id: string
   workflowId: 'managed-deep-v1'
+  maxSources?: number
   outputDir: string
   state: ResearchWorkflowState
   topic?: string
@@ -77,6 +78,7 @@ export interface ResearchRunSpec {
    * Persisted because one run spans multiple runAgent invocations; an in-memory Set
    * resets at every checkpoint/auto-continue and otherwise lets the same batch run again.
    */
+  searchHints?: import('./research-focus').SearchHint[]
   searchSignatures?: string[]
   /** Consecutive duplicate searches since the last genuinely new query. */
   duplicateSearchHits?: number
@@ -182,7 +184,7 @@ export const GATE_DOWNGRADE_AFTER_ATTEMPTS = 3
 export const GATE_HARD_STOP_AFTER_ATTEMPTS = 6
 
 export function researchSearchSignature(name: string, args: Record<string, any> = {}): string {
-  const q = String(args.query ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+  const q = String(args.query ?? '').normalize('NFC').replace(/[‐‑]/g,'-').toLowerCase().replace(/\s+/g, ' ').trim()
   return [
     name,
     q,
@@ -191,6 +193,9 @@ export function researchSearchSignature(name: string, args: Record<string, any> 
     args.from_date ?? '',
     args.to_date ?? '',
     args.sort_by ?? '',
+    ...(args.start ? ['start='+args.start] : []),
+    ...(args.sort_order === 'ascending' ? ['ascending'] : []),
+    ...(args.open_pdf === true ? ['open_pdf'] : []),
   ].join('|')
 }
 
@@ -235,7 +240,7 @@ const ALLOWED_ACTIONS: Record<ResearchWorkflowState, string[]> = {
   READING: ['fetch_url', 'read_full_text_batch', 'read_corpus_item', 'full_text_status', 'assign_corpus_to_plan', 'extract_evidence_batch', 'extract_evidence_from_corpus_item', 'record_evidence', 'run_quality_gates'],
   // A new survey can be screened after evidence was recorded. Building the
   // corpus invalidates the old gate snapshot and returns us to EVIDENCE.
-  EVIDENCE: ['read_corpus_item', 'record_evidence', 'extract_evidence_from_corpus_item', 'repair_evidence_quotes', 'verify_claims', 'audit_research_run', 'run_quality_gates'],
+  EVIDENCE: ['read_corpus_item', 'read_full_text_batch', 'record_evidence', 'extract_evidence_from_corpus_item', 'repair_evidence_quotes', 'verify_claims', 'audit_research_run', 'run_quality_gates'],
   GATES_PENDING: ['run_quality_gates', 'audit_research_run'],
   GATES_FAILED: ['fetch_url', 'search_openalex', 'search_arxiv', 'repair_evidence_quotes', 'read_full_text_batch', 'read_corpus_item', 'screen_corpus', 'build_corpus', 'assign_corpus_to_plan', 'record_evidence', 'verify_claims', 'update_plan_status', 'run_quality_gates'],
   GATES_PASSED: ['generate_evidence_report'],
@@ -286,7 +291,9 @@ export function repairToolsForGate(gate: string): string[] {
       return ['read_corpus_item', 'read_full_text_batch', 'full_text_status', 'run_quality_gates']
     case 'plan_section_coverage':
     case 'plan_progress':
-      return ['list_selected_corpus', 'assign_corpus_to_plan', 'extract_evidence_from_corpus_item', 'extract_evidence_batch', 'record_evidence', 'verify_claims', 'run_quality_gates']
+      return ['list_selected_corpus', 'list_evidence', 'assign_corpus_to_plan', 'read_corpus_item', 'read_full_text_batch',
+        'extract_evidence_from_corpus_item', 'extract_evidence_batch', 'record_evidence', 'verify_claims',
+        'search_arxiv', 'search_openalex', 'search_semantic_scholar', 'search_crossref', 'search_web', 'build_corpus', 'screen_corpus', 'run_quality_gates']
     case 'final_report_structure':
       return ['generate_evidence_report']
     default:
@@ -322,7 +329,13 @@ export function repairActionsForGateResults(results: GateResult[]): Array<{ gate
     }))
 }
 
-export function allowedActionsForState(state: ResearchWorkflowState, failures: Array<{ repairTools: string[] }> = []): string[] {
+export function pendingCorpusMerge(run?:Pick<ResearchRunSpec,'searchCallsTotal'|'searchCallsAtLastBuild'> | null) {
+  return (run?.searchCallsTotal ?? 0) > (run?.searchCallsAtLastBuild ?? 0)
+}
+export function allowedActionsForState(state: ResearchWorkflowState, failures: Array<{ repairTools: string[] }> = [], pending=false): string[] {
+  // A successful search makes a failed gate snapshot stale. Keep the merge
+  // tool until the new candidates have actually been screened.
+  if (pending && (state==='READING' || state==='EVIDENCE')) return [...ALLOWED_ACTIONS[state],'build_corpus']
   if (state !== 'GATES_FAILED' || failures.length === 0) return ALLOWED_ACTIONS[state] ?? []
   return [...new Set(failures.flatMap((failure) => failure.repairTools))]
 }
@@ -372,7 +385,7 @@ export function refreshResearchRunSpec(workspace: string, outputDir: string): Re
   const failures = ['GATES_FAILED', 'GATES_PASSED', 'REPORT_READY'].includes(state)
     ? repairActionsForGateResults(readQualityGateSnapshot(workspace, outputDir)?.failed ?? []) : []
   if (previous?.state === state && JSON.stringify(previous.lastGateFailures ?? []) === JSON.stringify(failures)
-    && JSON.stringify(previous.allowedActions) === JSON.stringify(allowedActionsForState(state, failures))) return previous
+    && JSON.stringify(previous.allowedActions) === JSON.stringify(allowedActionsForState(state, failures,pendingCorpusMerge(previous)))) return previous
   return ensureResearchRunSpec(workspace, outputDir, { state, lastGateFailures: failures,
     transitions: previous && previous.state !== state ? [...(previous.transitions ?? []).slice(-49),
       { at: Date.now(), from: previous.state, to: state, event: 'artifacts_refreshed' }] : previous?.transitions })
@@ -399,6 +412,7 @@ export function ensureResearchRunSpec(workspace: string, outputDir: string, patc
   const next: ResearchRunSpec = {
     id: patch.id ?? prev?.id ?? runIdFromDir(outputDir),
     workflowId: WORKFLOW_ID,
+    maxSources: patch.maxSources ?? prev?.maxSources,
     outputDir: patch.outputDir ?? prev?.outputDir ?? outputDir,
     state: inferredState,
     topic: patch.topic ?? prev?.topic,
@@ -412,13 +426,17 @@ export function ensureResearchRunSpec(workspace: string, outputDir: string, patc
     allowedSearchTools: patch.allowedSearchTools ?? prev?.allowedSearchTools,
     lastTool: patch.lastTool ?? prev?.lastTool,
     lastGateFailures,
-    allowedActions: allowedActionsForState(inferredState, lastGateFailures),
+    allowedActions: allowedActionsForState(inferredState,lastGateFailures,pendingCorpusMerge({
+      searchCallsTotal:patch.searchCallsTotal ?? prev?.searchCallsTotal,
+      searchCallsAtLastBuild:patch.searchCallsAtLastBuild ?? prev?.searchCallsAtLastBuild,
+    })),
     gateAttempts: patch.gateAttempts ?? prev?.gateAttempts,
     gateScores: patch.gateScores ?? prev?.gateScores,
     gateSearchBaseline: patch.gateSearchBaseline ?? prev?.gateSearchBaseline,
     downgradedGates: patch.downgradedGates ?? prev?.downgradedGates,
     searchCallsTotal: patch.searchCallsTotal ?? prev?.searchCallsTotal,
     searchNudgeMilestone: patch.searchNudgeMilestone ?? prev?.searchNudgeMilestone,
+    searchHints: patch.searchHints ?? prev?.searchHints,
     searchSignatures: patch.searchSignatures ?? prev?.searchSignatures,
     duplicateSearchHits: patch.duplicateSearchHits ?? prev?.duplicateSearchHits,
     searchCallsAtLastBuild: patch.searchCallsAtLastBuild ?? prev?.searchCallsAtLastBuild,
@@ -494,7 +512,7 @@ export function computeGateEscapeValve(
   rawResults: GateResult[],
   priorAttempts: Record<string, number> = {},
   priorScores: Record<string, number> = {},
-  opts: { searchCalls?: number; priorSearchBaseline?: Record<string, number>; allowDowngrade?: boolean } = {},
+  opts: { searchCalls?: number; priorSearchBaseline?: Record<string, number>; allowDowngrade?: boolean; protectReviews?: boolean } = {},
 ): {
   results: GateResult[]
   attempts: Record<string, number>
@@ -526,7 +544,9 @@ export function computeGateEscapeValve(
       attempts[r.gate] = (attempts[r.gate] ?? 0) + 1
       // Remember how much searching had been done when this gate first started stalling,
       // so we can require genuine additional discovery before giving up on it.
-      if (SEARCH_RECOVERABLE_GATES.has(r.gate) && searchBaseline[r.gate] === undefined) {
+      // Coverage recovery also needs a search baseline, without changing
+      // whether a quality gate can be downgraded.
+      if ((SEARCH_RECOVERABLE_GATES.has(r.gate) || r.gate === 'plan_section_coverage') && searchBaseline[r.gate] === undefined) {
         searchBaseline[r.gate] = searchCalls
       }
     }
@@ -534,7 +554,7 @@ export function computeGateEscapeValve(
 
   const downgraded = rawResults
     .filter((r) => {
-      if (opts.allowDowngrade === false || r.passed || INTEGRITY_GATES.has(r.gate)) return false
+      if (opts.allowDowngrade === false || (opts.protectReviews && r.gate === 'review_source_coverage') || r.passed || INTEGRITY_GATES.has(r.gate)) return false
       const stalls = attempts[r.gate] ?? 0
       // Universal termination net: unconditional once a gate has stalled long enough.
       if (stalls >= GATE_HARD_STOP_AFTER_ATTEMPTS) return true
@@ -575,7 +595,7 @@ export function applyGateEscapeValve(
     rawResults,
     prev.gateAttempts ?? {},
     prev.gateScores ?? {},
-    { searchCalls: Number(prev.searchCallsTotal) || 0, priorSearchBaseline: prev.gateSearchBaseline ?? {}, allowDowngrade: prev.thresholds?.requireQualityPass !== true },
+    { searchCalls: Number(prev.searchCallsTotal) || 0, priorSearchBaseline: prev.gateSearchBaseline ?? {}, protectReviews: !!prev.requestedThresholds?.reviewPolicy, allowDowngrade: prev.thresholds?.requireQualityPass !== true },
   )
   ensureResearchRunSpec(workspace, outputDir, {
     gateAttempts: attempts,

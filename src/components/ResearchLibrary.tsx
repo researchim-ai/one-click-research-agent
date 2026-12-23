@@ -7,6 +7,7 @@ interface ResearchRun {
   createdAt: number
   mtime: number
   hasReport: boolean
+  partialReport?: boolean
   reportPath: string
   reportSize: number
   reportMtime: number
@@ -168,7 +169,11 @@ export function ResearchLibrary({ open, workspace, appLanguage = 'ru', onClose, 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-sm font-semibold text-zinc-100 truncate">{r.topic}</h3>
-                        {r.hasReport ? (
+                        {r.partialReport ? (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] border border-amber-500/30 bg-amber-500/10 text-amber-300 shrink-0">
+                            {L ? 'предварительный отчёт' : 'preliminary report'}
+                          </span>
+                        ) : r.hasReport ? (
                           <span className="px-2 py-0.5 rounded-md text-[10px] border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 shrink-0">
                             {L ? 'отчёт готов' : 'report ready'}
                           </span>

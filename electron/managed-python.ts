@@ -4,7 +4,8 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import JSZip from 'jszip'
 import { UV_VERSION, UV_ASSETS, PYTHON_VERSION } from './runtime-pins'
-import { writeFileAtomic } from './atomic-file'
+import { setTimeout as delay } from 'node:timers/promises'
+import { replaceFileSync, writeFileAtomic } from './atomic-file'
 import { terminateCommandTree } from './command-runner'
 export type RuntimeProgress = (phase: string, detail?: string) => void
 type DownloadFetch = (url:string, init:RequestInit) => Promise<Response>
@@ -32,7 +33,7 @@ export function uvTarget(platform:NodeJS.Platform=process.platform,arch:string=p
 }
 export function privatePythonEnv(root:string,extra:NodeJS.ProcessEnv={}):NodeJS.ProcessEnv{
  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(?:PYTHON|PIP_|UV_|SEARXNG_|GRANIAN_|VIRTUAL_ENV$|CONDA_|ELECTRON_RUN_AS_NODE$)/i.test(key)))
- return {...env,UV_CACHE_DIR:path.join(root,'cache'),UV_PYTHON_INSTALL_DIR:path.join(root,'python'),UV_PYTHON_BIN_DIR:path.join(root,'python-bin'),UV_NO_CONFIG:'1',UV_NO_PROGRESS:'1',UV_NO_MODIFY_PATH:'1',UV_SYSTEM_CERTS:'true',XDG_CACHE_HOME:path.join(root,'cache'),PYTHONNOUSERSITE:'1',PYTHONUTF8:'1',FORCE_COLOR:'0',...extra}
+ return {...env,UV_CACHE_DIR:path.join(root,'cache'),UV_PYTHON_INSTALL_DIR:path.join(root,'python'),UV_PYTHON_BIN_DIR:path.join(root,'python-bin'),UV_NO_CONFIG:'1',UV_NO_PROGRESS:'1',UV_NO_MODIFY_PATH:'1',UV_SYSTEM_CERTS:'true',UV_HTTP_TIMEOUT:'180',UV_HTTP_CONNECT_TIMEOUT:'45',UV_HTTP_RETRIES:'4',XDG_CACHE_HOME:path.join(root,'cache'),PYTHONNOUSERSITE:'1',PYTHONUTF8:'1',FORCE_COLOR:'0',...extra}
 }
 export async function stopOwnedChild(child:ChildProcess):Promise<void>{
  if(!child.pid||child.exitCode!==null||child.signalCode!==null)return
@@ -59,24 +60,105 @@ export async function runRuntimeProgram(executable:string,args:string[],options:
   if(stopping)await stopping
   if(observerError)throw observerError
   if(canceled)throw new Error('Runtime operation canceled')
-  if(timedOut)throw new Error('Runtime operation timed out')
+  if(timedOut)throw new Error(`Runtime operation timed out after ${(options.timeoutMs??300000)/1000}s (${path.basename(executable)} ${args[0]}). ${stderr.slice(-500)}`)
   if(code!==0)throw new Error(`Runtime command failed (${code}): ${stderr.slice(-5000)||stdout.slice(-1000)}`)
   return stdout
  }finally{clearTimeout(timer);clearInterval(pulse);options.signal?.removeEventListener('abort',onAbort)}
 }
+const DOWNLOAD_IDLE_MS = 180_000
+const MAX_ATTEMPTS = 3
+
+// These archives have pinned hashes. Only a verified file may be installed.
+// The caller holds the installer lock while using the private download cache.
 export async function verifiedDownload(url:string,file:string,sha256:string,signal?:AbortSignal,progress?:RuntimeProgress,maxBytes=128*1024*1024):Promise<void>{
- if(fs.existsSync(file)){const bytes=fs.readFileSync(file);if(createHash('sha256').update(bytes).digest('hex')===sha256)return;fs.unlinkSync(file)}
- fs.mkdirSync(path.dirname(file),{recursive:true});const temporary=file+'.'+randomUUID()+'.part'
- let handle:fs.promises.FileHandle|undefined
- try{
-  const response=await (downloadFetch??fetch)(url,{signal:signal?AbortSignal.any([signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)})
-  if(!response.ok||!response.body){await response.body?.cancel();throw new Error(`HTTP ${response.status}`)}
-  handle=await fs.promises.open(temporary,'wx',0o600)
-  const hash=createHash('sha256');let bytes=0,last=0
-  for await(const chunk of response.body as any){if(signal?.aborted)throw new Error('Download canceled');bytes+=chunk.length;if(bytes>maxBytes)throw new Error('Download size limit exceeded');hash.update(chunk);await handle.writeFile(chunk);if(Date.now()-last>1000){last=Date.now();progress?.('downloading',String(bytes))}}
-  if(hash.digest('hex')!==sha256)throw new Error('Downloaded archive SHA256 mismatch')
-  await handle.sync();await handle.close();fs.renameSync(temporary,file)
- }catch(error){await handle?.close().catch(()=>{});fs.rmSync(temporary,{force:true});throw new Error(`Download ${new URL(url).origin}${new URL(url).pathname}: ${runtimeErrorDetail(error)}`,{cause:error})}
+ const temporary=file+'.part'
+ const digest=async(target:string)=>{
+  const hash=createHash('sha256')
+  for await(const chunk of fs.createReadStream(target,{signal}))hash.update(chunk)
+  return hash.digest('hex')
+ }
+ if(fs.existsSync(file)){
+  if(fs.statSync(file).size<=maxBytes && await digest(file)===sha256)return
+  fs.unlinkSync(file)
+ }
+ fs.mkdirSync(path.dirname(file),{recursive:true})
+ for(let attempt=1;attempt<=MAX_ATTEMPTS;attempt++){
+  signal?.throwIfAborted()
+  let offset=0
+  if(fs.existsSync(temporary)){
+   const stat=fs.lstatSync(temporary)
+   if(!stat.isFile()||stat.nlink!==1)throw new Error('Invalid runtime download cache entry')
+   if(stat.size>maxBytes)fs.unlinkSync(temporary)
+   else offset=stat.size
+  }
+  if(offset && await digest(temporary)===sha256){replaceFileSync(temporary,file);return}
+  const idle=new AbortController()
+  const requestSignal=signal?AbortSignal.any([signal,idle.signal]):idle.signal
+  const watchdog=setTimeout(()=>idle.abort(),DOWNLOAD_IDLE_MS)
+  let handle:fs.promises.FileHandle|undefined
+  let retry=false
+  try{
+   const headers:Record<string,string>={}
+   if(offset)headers.Range='bytes='+offset+'-'
+   retry=true
+   const response=await (downloadFetch??fetch)(url,{signal:requestSignal,headers})
+   retry=false
+   if(!response.ok||!response.body){
+    await response.body?.cancel()
+    if(offset && response.status===416)fs.unlinkSync(temporary)
+    retry=response.status===408||response.status===429||response.status>=500||(offset>0&&response.status===416)
+    throw new Error('HTTP '+response.status)
+   }
+   if(response.status===206){
+    const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range')??'')
+    if(!range||Number(range[1])!==offset||Number(range[2])+1!==Number(range[3])||Number(range[3])>maxBytes){
+     await response.body.cancel()
+     fs.rmSync(temporary,{force:true})
+     retry=true
+     throw new Error('Invalid download range')
+    }
+   }else{
+    // GitHub or a proxy may ignore Range. Never append a full response.
+    if(offset)fs.unlinkSync(temporary)
+    offset=0
+   }
+   handle=await fs.promises.open(temporary,offset?'a':'wx',0o600)
+   let bytes=offset,last=0
+   watchdog.refresh()
+   retry=true
+   for await(const chunk of response.body as any){
+    requestSignal.throwIfAborted()
+    if(!chunk.length)continue
+    watchdog.refresh()
+    retry=false
+    bytes+=chunk.length
+    if(bytes>maxBytes){await handle.close();fs.unlinkSync(temporary);throw new Error('Download size limit exceeded')}
+    await handle.writeFile(chunk)
+    if(Date.now()-last>1000){last=Date.now();progress?.('downloading',String(bytes))}
+    retry=true
+   }
+   clearTimeout(watchdog)
+   requestSignal.throwIfAborted()
+   retry=false
+   await handle.sync();await handle.close()
+   if(await digest(temporary)!==sha256){
+    fs.unlinkSync(temporary)
+    retry=offset>0
+    throw new Error('Downloaded archive SHA256 mismatch')
+   }
+   replaceFileSync(temporary,file)
+   return
+  }catch(error:any){
+   clearTimeout(watchdog)
+   await handle?.close().catch(()=>{})
+   if(signal?.aborted)throw new Error('Download canceled')
+   const detail=idle.signal.aborted?'No download data for 180 seconds':runtimeErrorDetail(error)
+   if(fs.existsSync(temporary)&&!fs.statSync(temporary).size)fs.unlinkSync(temporary)
+   if(attempt===MAX_ATTEMPTS||!retry)throw new Error(`Download ${new URL(url).origin}${new URL(url).pathname}: ${detail}`,{cause:error})
+   progress?.('retry',String(attempt+1))
+   await delay(1000*2**(attempt-1),undefined,{signal})
+  }finally{clearTimeout(watchdog)}
+ }
 }
 /** Cross-process installer lock. Only stale locks from exited owners are removed;
  * no external process is ever killed to acquire it. */
@@ -124,14 +206,14 @@ export async function ensureManagedPython(root:string,signal?:AbortSignal,progre
     fs.mkdirSync(folder,{recursive:true});const staged=uv+'.'+randomUUID()+'.tmp';fs.copyFileSync(source,staged);if(process.platform!=='win32')fs.chmodSync(staged,0o700);fs.renameSync(staged,uv);writeFileAtomic(stamp,JSON.stringify({archiveSha256:asset.sha256,binarySha256:createHash('sha256').update(fs.readFileSync(uv)).digest('hex')}))
    }finally{fs.rmSync(stage,{recursive:true,force:true})}
   }
-  const uvVersion=(await runRuntimeProgram(uv,['--version'],{cwd:root,env,signal,timeoutMs:10000})).trim()
+  const uvVersion=(await runRuntimeProgram(uv,['--version'],{cwd:root,env,signal,timeoutMs:60_000})).trim()
   if(!uvVersion.startsWith('uv '+UV_VERSION+' ')&&uvVersion!=='uv '+UV_VERSION)throw new Error('Unexpected private uv version')
   progress?.('installing-python')
-  await runRuntimeProgram(uv,['python','install',PYTHON_VERSION,'--no-bin'],{cwd:root,env,signal,timeoutMs:1200000,progress})
-  const python=(await runRuntimeProgram(uv,['python','find','--managed-python',PYTHON_VERSION],{cwd:root,env,signal,timeoutMs:10000})).trim()
+  await runRuntimeProgram(uv,['python','install',PYTHON_VERSION,'--no-bin'],{cwd:root,env,signal,timeoutMs:60*60_000,progress})
+  const python=(await runRuntimeProgram(uv,['python','find','--managed-python',PYTHON_VERSION],{cwd:root,env,signal,timeoutMs:60_000})).trim()
   const relative=path.relative(path.join(root,'python'),python)
   if(!relative||path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep))throw new Error('uv returned a Python outside the private runtime')
-  const version=(await runRuntimeProgram(python,['-I','-c','import sys;print(".".join(map(str,sys.version_info[:3])))'],{cwd:root,env,signal,timeoutMs:10000})).trim()
+  const version=(await runRuntimeProgram(python,['-I','-c','import sys;print(".".join(map(str,sys.version_info[:3])))'],{cwd:root,env,signal,timeoutMs:60_000})).trim()
   if(version!==PYTHON_VERSION)throw new Error('Unexpected private Python version')
   writeFileAtomic(path.join(root,'python-runtime.json'),JSON.stringify({python,version,uv:UV_VERSION},null,2))
   return{uv,python,version,env}

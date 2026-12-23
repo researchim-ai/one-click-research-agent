@@ -1,10 +1,13 @@
+import { distinctSupportingPassages, planCoverage, uniqueClaims } from './research-progress'
+import { reviewTarget } from '../research-limits'
+export { reviewTarget } from '../research-limits'
 import * as fs from 'fs'
 import * as path from 'path'
 import { createHash } from 'node:crypto'
-import { isReviewLike, loadCorpus, corpusStats, uniqueCorpusWorks, isFullTextRead, MIN_SELECTABLE_TOPICAL_PRECISION, violatesStrictCorpusDateWindow } from './corpus'
-import { evidenceStats, loadEvidence, loadActiveEvidence, verifyClaims, reconcileSelectedFromEvidence, evidenceProvenanceFindings, type EvidenceClaim, type ProvenanceCode, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact, normalizeClaimKey } from './evidence'
+import { runScreenParams, isReviewLike, loadCorpus, corpusStats, uniqueCorpusWorks, isFullTextRead, MIN_SELECTABLE_TOPICAL_PRECISION, violatesStrictCorpusDateWindow } from './corpus'
+import { pendingReviewCandidate, loadEvidence, loadActiveEvidence, verifyClaims, reconcileSelectedFromEvidence, evidenceProvenanceFindings, type EvidenceClaim, type ProvenanceCode, hasReadableCorpusArtifact, hasTruncatedCorpusArtifact } from './evidence'
 import { getSourceTracker } from './sources'
-import { parsePlan, planProgress, updatePlanItem, type PlanItem } from './planner'
+import { parsePlan, planProgress, updatePlanItem } from './planner'
 import { resolveResearchDir } from '../research-paths'
 import { normalizeAllowedSearchTools, isAllowedDiscoverySource } from '../search-sources'
 
@@ -25,13 +28,13 @@ interface QualityGateFile {
   inputFingerprint?: string
 }
 
-function qualityInputsFingerprint(workspace: string, outputDir?: string): string {
+export function qualityInputsFingerprint(workspace: string, outputDir?: string): string {
   const dir = researchDir(workspace, outputDir), hash = createHash('sha256')
   // Preserve the status of already delivered reports. Pending runs must
   // recheck coverage before they can use an older passing snapshot.
   hash.update(fs.existsSync(path.join(dir,'report.md'))
     ? 'quality-policy-v3:complete-text-unique-sources-active-evidence\0'
-    : 'quality-policy-v4:full-text-reviews-unique-sources-active-evidence\0')
+    : 'quality-policy-v6:distinct-reviewed-passages\0')
   for (const file of ['corpus.jsonl', 'evidence.jsonl', 'plan.md', 'report.md', 'synthesis-attempts.json']) {
     hash.update(file + '\0')
     try { hash.update(fs.readFileSync(path.join(dir, file))) } catch { hash.update('<missing>') }
@@ -46,6 +49,7 @@ function qualityInputsFingerprint(workspace: string, outputDir?: string): string
   }
   try {
     const run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'))
+    if (run.requestedThresholds?.reviewPolicy === 'supplementary') hash.update(String(reviewedSearch(run)))
     hash.update(JSON.stringify({ thresholds: run.thresholds ?? {}, requestedThresholds: run.requestedThresholds ?? {}, screenParams: run.screenParams ?? {}, allowedSearchTools: run.allowedSearchTools ?? null }))
   } catch { hash.update(JSON.stringify({ thresholds: {}, requestedThresholds: {}, screenParams: {}, allowedSearchTools: null })) }
   return hash.digest('hex')
@@ -71,32 +75,7 @@ function numericThreshold(value: unknown, fallback: number, minimum: number): nu
   return value == null || !Number.isFinite(Number(value)) ? fallback : Math.max(minimum, Math.floor(Number(value)))
 }
 
-function claimKey(claim: { claim: string; planItemId?: string; topic?: string }): string {
-  return `${claim.planItemId || claim.topic || ''}:${normalizeClaimKey(claim.claim)}`
-}
-
-function uniqueClaims<T extends { claim: string; planItemId?: string; topic?: string; quote?: string; notes?: string; sourceIdxs: number[]; corpusIds?: string[]; sourceUrls?: string[]; status: string; support?: string; confidence?: string }>(rows: T[]): T[] {
-  const byKey = new Map<string, T>()
-  for (const row of rows) {
-    const key = claimKey(row)
-    const prev = byKey.get(key)
-    if (!prev) {
-      byKey.set(key, row)
-      continue
-    }
-    byKey.set(key, {
-      ...prev,
-      ...row,
-      quote: prev.quote || row.quote,
-      notes: [prev.notes, row.notes].filter(Boolean).join(' '),
-      sourceIdxs: [...new Set([...(prev.sourceIdxs ?? []), ...(row.sourceIdxs ?? [])])],
-      corpusIds: [...new Set([...(prev.corpusIds ?? []), ...(row.corpusIds ?? [])])],
-      sourceUrls: [...new Set([...(prev.sourceUrls ?? []), ...(row.sourceUrls ?? [])])],
-      status: prev.status === 'supported' || row.status === 'supported' ? 'supported' : row.status,
-    } as T)
-  }
-  return [...byKey.values()]
-}
+export { uniqueClaims } from './research-progress'
 
 /**
  * Mark plan.md checkboxes done for items that actually have enough supported evidence from an
@@ -108,23 +87,25 @@ function reconcilePlanFromEvidence(workspace: string, outputDir: string | undefi
   try {
     const plan = parsePlan(workspace, outputDir)
     if (plan.length === 0) return
-    const flat: PlanItem[] = []
-    const walk = (list: PlanItem[]) => { for (const it of list) { flat.push(it); if (it.children.length) walk(it.children) } }
-    walk(plan)
-    if (flat.every((i) => i.done)) return
-    const corpus = loadCorpus(workspace, outputDir)
-    const claims = uniqueClaims(loadActiveEvidence(workspace, outputDir))
-    for (const item of flat) {
-      if (item.done) continue
-      const assignedRead = corpus.some((e) => e.screeningStatus === 'selected' && isFullTextRead(e) && e.subQuestions?.includes(item.id))
-      const evCount = claims.filter((c) => (c.planItemId === item.id || c.topic === item.id) && c.status === 'supported').length
-      if (assignedRead && evCount >= evidencePerSection) updatePlanItem(workspace, item.id, true, outputDir)
+    const selected = loadCorpus(workspace, outputDir).filter(e => e.screeningStatus === 'selected')
+    const rows = loadActiveEvidence(workspace, outputDir)
+    for (const {item,short} of planCoverage(plan,selected,rows,evidencePerSection)) {
+      if (!item.done && !short) updatePlanItem(workspace,item.id,true,outputDir)
     }
   } catch {}
 }
 
-export function reviewTarget(minSelected:number, override?:unknown) {
-  return Math.max(1, Math.min(3, Number(override) || Math.ceil(minSelected * 0.12)))
+// Only a committed search in the current run qualifies. All pending results
+// must be incorporated before the supplementary-review policy can take effect.
+export function reviewedSearch(run: {requestedThresholds?:Record<string,unknown>, searchSignatures?:string[], searchCallsTotal?:number, searchCallsAtLastBuild?:number, allowedSearchTools?:string[]}) {
+  if (run.requestedThresholds?.reviewPolicy !== 'supplementary' || !run.searchCallsTotal ||
+      run.searchCallsAtLastBuild !== run.searchCallsTotal) return false
+  const allowed = normalizeAllowedSearchTools(run.allowedSearchTools)
+  return Array.isArray(run.searchSignatures) && run.searchSignatures.some(signature=>{
+    const [tool,query] = signature.split('|')
+    return !!query && (!allowed || isAllowedDiscoverySource(tool,allowed)) &&
+      /\b(surveys?|reviews?|overview|meta[- ]analysis|taxonomy)\b|обзор/iu.test(query)
+  })
 }
 
 export function runQualityGates(workspace: string, sessionId?: string, opts?: { minSources?: number; minEvidence?: number; requirePlanCompletion?: boolean; outputDir?: string; researchKind?: string }): { results: GateResult[]; summary: string } {
@@ -164,12 +145,15 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
     ? pass('source_coverage', Math.min(100, Math.round(totalSources / minSources * 100)))
     : fail('source_coverage', [`Only ${totalSources} source(s); target is at least ${minSources}.`], Math.round(totalSources / minSources * 100)))
 
-  const eStats = evidenceStats(workspace, opts?.outputDir)
+  const claims = uniqueClaims(loadActiveEvidence(workspace, opts?.outputDir))
+  // Count nested passages once, but check provenance for every claim below.
+  const distinct=distinctSupportingPassages(claims)
+  const eStats = {total:distinct.length,supported:distinct.filter(e=>e.status==='supported').length,
+    needsReview:claims.filter(e=>e.status==='needs_review').length}
   results.push(eStats.total >= minEvidence
     ? pass('evidence_coverage', Math.min(100, Math.round(eStats.supported / Math.max(1, eStats.total) * 100)), eStats.needsReview ? [`${eStats.needsReview} claim(s) still need review.`] : [])
     : fail('evidence_coverage', [`Only ${eStats.total} evidence claim(s); target is at least ${minEvidence}.`], Math.round(eStats.total / Math.max(1, minEvidence) * 100)))
 
-  const claims = uniqueClaims(loadActiveEvidence(workspace, opts?.outputDir))
   const provenanceCorpus = loadCorpus(workspace, opts?.outputDir)
   const provenance = new Map(claims.map(c => [c.id, evidenceProvenanceFindings(workspace, c, provenanceCorpus)]))
   const groundedCount = claims.filter(c => c.status === 'supported' && !provenance.get(c.id)?.length).length
@@ -183,7 +167,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
     ? pass('claim_support', 100)
     : {
         ...fail('claim_support', unresolved.slice(0, 5).map(c =>
-          `${c.id}: ${c.status}; ${(provenance.get(c.id) ?? []).map(issue => issue.message).join(' ')}`),
+          `${c.id}: ${c.status}; ${(provenance.get(c.id) ?? []).map(issue => issue.message).join(' ') || 'Inspect the source and update this claim_id with a supported finding and a verbatim quote, or explicitly defer it with a reason.'}`),
           Math.max(0, 100 - unresolved.length * 20)),
         claimFailures: unresolved.map(c => ({
           id: c.id, status: c.status, codes: (provenance.get(c.id) ?? []).map(issue => issue.code),
@@ -211,8 +195,10 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
 
   const selected = uniqueCorpusWorks(entries.filter((e) => e.screeningStatus === 'selected')
     .sort((a,b) => Number(isFullTextRead(b)) - Number(isFullTextRead(a))))
+  let supplementarySearch = false
   try {
     const run = JSON.parse(fs.readFileSync(path.join(researchDir(workspace, opts?.outputDir), 'run.json'), 'utf8'))
+    supplementarySearch = reviewedSearch(run)
     const allowed = normalizeAllowedSearchTools(run.allowedSearchTools)
     if (allowed) {
       const outside = selected.filter(e => !isAllowedDiscoverySource(e.sourceTool, allowed))
@@ -229,6 +215,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
       : `${e.id}: marked read but no accessible nonempty local text; fetch the source again or correct its read status.`)))
   const highPriority = selected.filter((e) => e.readPriority === 'high')
   const highPriorityRead = highPriority.filter(isFullTextRead)
+  const screenParams = runScreenParams(workspace, opts?.outputDir)
   const reviewCandidates = selected.filter(isReviewLike)
   const selectedReviewLike = minFullTextReads > 0 ? reviewCandidates.filter(isFullTextRead) : reviewCandidates
   const unreadReviews = reviewCandidates.filter(e => !isFullTextRead(e) && e.readStatus !== 'failed' && e.readStatus !== 'read')
@@ -248,13 +235,15 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
         : `Only ${selected.length} selected corpus item(s); target is at least ${minSelected}. The corpus is fully screened — re-screening will NOT add more. Gather genuinely new sources with specific queries for thin plan subtopics, synonyms, method/author names and permitted indexes. Preserve the user's date range and source restrictions; widening them requires the user's instruction. Then build_corpus. Do not repeat identical searches or fabricate sources to meet a count. Document a genuine availability shortfall.`,
     ], Math.round(selected.length / minSelected * 100)))
 
-  results.push(general || selected.length === 0 || selectedReviewLike.length >= minReviewLike
+  const reviewLimitation = supplementarySearch && !general && !unreadReviews.length && !rawUnscreened &&
+    selectedReviewLike.length < minReviewLike && (opts as any)?.minReviewLike == null
+  results.push(general || selected.length === 0 || selectedReviewLike.length >= minReviewLike || reviewLimitation
     ? pass('review_source_coverage', selected.length ? Math.min(100, Math.round(selectedReviewLike.length / minReviewLike * 100)) : 100, general && selected.length
       ? ['Survey/review coverage is not required for general (web) research.']
-      : [])
+      : reviewLimitation ? [`Targeted search found ${selectedReviewLike.length}/${minReviewLike} qualifying reviews. Disclose the shortfall in the report.`] : [])
     : fail('review_source_coverage', [
       `Only ${selectedReviewLike.length} selected review/survey source(s)${minFullTextReads ? ' with full text read' : ''}; target is at least ${minReviewLike}. ${unreadReviews.length ? 'Read selected reviews first via read_corpus_item: '+unreadReviews.slice(0,3).map(e=>e.id).join(', ') : 'Add accessible survey/review papers before synthesis.'}`,
-      ...entries.filter(e => isReviewLike(e) && e.screeningStatus === 'needs_review' && e.pinnedStatus !== 'rejected' && e.semanticOnTopic === true)
+      ...entries.filter(e => pendingReviewCandidate(workspace, e, screenParams))
         .slice(0, 3).map(e => `Review candidate already in corpus: ${e.id}: ${e.title}. Relevance=${e.topicalPrecisionScore ?? 'unassessed'}, read=${e.readStatus ?? 'unread'}. Inspect with read_corpus_item and reassess relevance/date eligibility before another search. This is a candidate, not an accepted source; never select it just to meet the quota.`),
     ], Math.round(selectedReviewLike.length / minReviewLike * 100)))
 
@@ -265,7 +254,7 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
       ...weakTopicSelected.slice(0, 8).map((e) => `${e.id}: precision=${e.topicalPrecisionScore ?? e.relevanceScore ?? 0}; ${e.title}`),
     ], Math.max(0, 100 - weakTopicSelected.length * 10)))
 
-  const readTarget = Math.min(selected.length || minFullTextReads, minFullTextReads)
+  const readTarget = minFullTextReads
   results.push(readTarget === 0 || selectedRead.length >= readTarget
     ? pass('full_text_coverage', selected.length ? Math.round(selectedRead.length / selected.length * 100) : 100, highPriority.length ? [`High-priority read coverage: ${highPriorityRead.length}/${highPriority.length}.`] : [])
     : fail('full_text_coverage', [`Only ${selectedRead.length}/${selected.length} selected item(s) read; target is at least ${readTarget}.`], selected.length ? Math.round(selectedRead.length / selected.length * 100) : 0))
@@ -288,23 +277,28 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
     : fail('evidence_to_corpus_linkage', [`Only ${corpusLinked}/${claims.length} evidence claim(s) link to stable corpus IDs.`], Math.round(corpusLinked / Math.max(1, claims.length) * 100)))
 
   if (plan.length > 0) {
-    const missingPlan = plan.map((item) => {
-      const assigned = selected.filter((e) => e.subQuestions?.includes(item.id))
-      const readForPlan = assigned.filter(isFullTextRead)
-      const evidenceForPlan = claims.filter((c) => c.planItemId === item.id || c.topic === item.id)
-      const short = assigned.length === 0 || readForPlan.length === 0 || evidenceForPlan.length < evidencePerSection
-      return { item, assigned, readForPlan, have: evidenceForPlan.length, short }
-    }).filter((d) => d.short)
+    const held=loadEvidence(workspace,opts?.outputDir).filter(e=>e.review && e.deferredReason)
+    const coverage = planCoverage(plan,entries.filter(e=>e.screeningStatus==='selected'),claims,evidencePerSection)
+    const missingPlan=coverage.filter(d=>d.short)
+    // Count each useful addition, even while the same question remains open.
+    const coverageScore=Math.floor(100*coverage.reduce((sum,c)=>sum+(c.read.length ? Math.min(evidencePerSection,c.have) : 0),0)/(coverage.length*evidencePerSection))
     // Precise, actionable blockers: the recurring failure mode is NOT missing sources but
     // under-extraction — the model reads N sources for a subtopic then never mines evidence from
     // them. So when read sources exist for a short section, name their IDs and say exactly how many
     // more claims to extract, instead of the misleading "needs selected+read sources".
     results.push(missingPlan.length === 0
       ? pass('plan_section_coverage', 100)
-      : fail('plan_section_coverage', missingPlan.slice(0, 8).map(({ item, assigned, readForPlan, have }) => {
+      : fail('plan_section_coverage', missingPlan.slice(0, 8).map(({ item, assigned, read:readForPlan, unused, have }) => {
+          const reviewed=held.filter(e=>(e.planItemId||e.topic)===item.id)
+          if (reviewed.length) {
+            const ids=reviewed.slice(0,5).map(e=>e.id+'='+e.review!.verdict).join(', ')
+            return `${item.id}: only ${have}/${evidencePerSection} direct findings. Passage review excluded ${ids}. Check the exact relationship. For inference, narrow the claim to the observation with claim_id only if it answers this question. For context, find a different passage or an independent source. Unknown means the review could not run. Never restate a rejected conclusion to fill a quota.`
+          }
           if (readForPlan.length > 0) {
-            const ids = readForPlan.slice(0, 5).map((e) => e.id).join(', ')
-            return `${item.id}: only ${have}/${evidencePerSection} evidence — extract ${Math.max(1, evidencePerSection - have)} more via extract_evidence_from_corpus_item from ALREADY-READ source(s): ${ids}.`
+            const preferUnused = have > 0 && unused.length > 0
+            const ids = (preferUnused ? unused : readForPlan).slice(0, 5).map((e) => e.id).join(', ')
+            const hint = preferUnused ? ' Prefer these unused sources for an independent finding. Do not translate or restate a finding already recorded in this section.' : ''
+            return `${item.id}: only ${have}/${evidencePerSection} evidence — extract ${Math.max(1, evidencePerSection - have)} more via extract_evidence_from_corpus_item from ALREADY-READ source(s): ${ids}.${hint}`
           }
           const reachable = assigned.filter(e => e.readStatus !== 'failed' && !(e.readStatus === 'read' && !isFullTextRead(e)))
           if (reachable.length > 0) {
@@ -312,16 +306,14 @@ export function runQualityGates(workspace: string, sessionId?: string, opts?: { 
             return `${item.id}: ${reachable.length} assigned source(s) not read yet — read_full_text_batch (${ids}), then extract evidence.`
           }
           return `${item.id}: no accessible selected source assigned${assigned.length ? ' (assigned items already failed; do not retry an empty read batch)' : ''} — assign_corpus_to_plan a genuinely relevant read source and extract evidence, or discover an accessible source within the original constraints. Do not invent coverage; disclose a genuine availability shortfall under the configured quality policy.`
-        }), Math.max(0, 100 - missingPlan.length * 15)))
+        }), coverageScore))
   }
 
-  let screenParams = {}
-  try { screenParams = JSON.parse(fs.readFileSync(path.join(researchDir(workspace, opts?.outputDir), 'run.json'), 'utf8')).screenParams ?? {} } catch {}
-  const dateViolations = selected.filter((e) => violatesStrictCorpusDateWindow(e, screenParams)
-    || e.screeningReason?.toLowerCase().includes('outside strict date range')).length
-  results.push(dateViolations === 0
+  const dateViolations = entries.filter(e => e.screeningStatus === 'selected').filter((e) => violatesStrictCorpusDateWindow(e, screenParams)
+    || e.screeningReason?.toLowerCase().includes('outside strict date range'))
+  results.push(dateViolations.length === 0
     ? pass('date_range_compliance', 100)
-    : fail('date_range_compliance', [`${dateViolations} selected corpus item(s) are outside the strict date range.`], 0))
+    : fail('date_range_compliance', [`${dateViolations.length} selected source(s) outside the strict window or missing a confirmed date: ${dateViolations.map(e => e.id).join(', ')}. Run screen_corpus with the original bounds. Do not waive the date requirement.`], 0))
 
   // Rejected discovery hits are a successful screening outcome, not report noise.
   // Counting them forced endless re-screening of correctly rejected/out-of-date hits.
@@ -434,6 +426,29 @@ export function isResearchReportReady(workspace: string, outputDir?: string): bo
     && readQualityGateSnapshot(workspace, outputDir)?.allPassed === true
 }
 
+/** update_task can mirror plan questions and lag behind evidence reconciliation.
+ * Only close matching questions on a current, fully covered report. Other
+ * deliverables, verification criteria and project gates remain independent. */
+export function reconcileVerifiedPlanSteps(workspace: string, outputDir: string, task: import('./task-state').AgentTask): void {
+  if (task.protocol !== 'research' || !task.steps.some(step => step.status !== 'done') ||
+      !isResearchReportReady(workspace, outputDir)) return
+  const coverage = readQualityGateFile(workspace, outputDir)?.results?.find(r => r.gate === 'plan_section_coverage')
+  if (!coverage?.passed || coverage.score !== 100) return
+  const plan = parsePlan(workspace, outputDir)
+  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  for (const step of task.steps) {
+    if (step.status === 'done') continue
+    const matches = plan.filter(item => item.id.toLowerCase() === step.id.toLowerCase())
+    if (matches.length !== 1 || !matches[0].done) continue
+    const item = matches[0]
+    const question = words(item.text.slice(item.id.length))
+    const title = words(step.title)
+    // Accept a shortened question, never extra instructions sharing the ID.
+    if (!title.length || (title.length !== question.length && title.length < 5)) continue
+    if (title.every((word, i) => question[i] === word)) step.status = 'done'
+  }
+}
+
 export function latestQualityGateFailure(workspace: string, outputDir?: string, opts?: { ignoreGates?: string[] }): string | null {
   // Stale gate results (older than the current corpus/evidence) describe a run state
   // that no longer exists — surfacing them just confuses the agent. Ignore until re-run.
@@ -463,7 +478,7 @@ export function rejectedQuotationIds(failure?: GateResult): Set<string> {
   if (!failure || failure.passed || failure.gate !== 'claim_support') return ids
   if (failure.claimFailures !== undefined) {
     if (Array.isArray(failure.claimFailures)) for (const row of failure.claimFailures) {
-      if (row?.status === 'needs_review' && row.codes?.length === 1 && row.codes[0] === 'quote_not_found') ids.add(row.id)
+      if (row?.status === 'needs_review' && row.codes?.length === 1 && ['quote_not_found','title_only'].includes(row.codes[0])) ids.add(row.id)
     }
     return ids
   }
@@ -546,8 +561,8 @@ export function formatQualityGateUserStatus(
   }
   const joined = phrases.join(ru ? ', ' : ', ')
   return ru
-    ? `🔧 Продолжаю исследование: ${joined}. Итоговый отчёт будет доступен после прохождения проверок.`
-    : `🔧 Continuing research: ${joined}. The final report becomes available after the required checks pass.`
+    ? `🔧 Проверки пока не пройдены — ${joined}.`
+    : `🔧 Quality checks pending — ${joined}.`
 }
 
 export function formatGateResults(workspace: string, sessionId: string | undefined, outputDir: string | undefined, results: GateResult[], summary: string): string {

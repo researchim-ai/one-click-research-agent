@@ -1,25 +1,31 @@
 import { inferenceCalibration, type TuningPlan } from './inference-calibration'
 import { serviceFetch } from './service-http'
-import { execSync, execFileSync, spawn, ChildProcess } from 'child_process'
+import { execFile, execSync, execFileSync, spawn, ChildProcess } from 'child_process'
 import { BrowserWindow } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import https from 'https'
+import { replaceFileSync } from './atomic-file'
+import { createHash } from 'node:crypto'
+import JSZip from 'jszip'
+import { pipeline } from 'node:stream/promises'
 import { dataDir } from './model-manager'
 import * as config from './config'
 import { detect, detectAsync, computeOptimalArgs, pickBinaryVariant, applyGpuPreferences, MODEL_VARIANTS } from './resources'
-import { inferenceFlags, physicalBatchSize, validateDflashMetadata, hostPromptCacheMb } from './inference-options'
+import { usesCompactCudaProfile } from '../model-selection'
+import { diskMicrobatch, inferenceFlags, physicalBatchSize, validateDflashMetadata, hostPromptCacheMb } from './inference-options'
 import { readGGUFMetadata } from './gguf'
 import { isKnownUnsupportedQwen4Backend } from '../backend-compatibility'
 import { activateInstall, findExtractedServer, findInstalledServer, readActiveInstall } from './llama-install'
 import { resolveAsset, hasBinaryAssets, type ReleaseAsset } from './llama-release'
-import type { ServerLaunchArgs } from './types'
+import type { PagingStatus, ServerLaunchArgs, SystemResources } from './types'
 import { appendGpuTelemetry, assertStableGpuLaunch, classifyGpuFault, FailedLaunches, launchFingerprint, readGpuSamples, watchGpuSafety, type ServerFault, type GpuSample } from './gpu-safety'
 import { MEMORY_PRESSURE_BLOCKED, MEMORY_RECOVERY_NOT_READY } from '../gpu-launch-errors'
 import { checkServingResponse } from './serving-check'
 import { runtimeErrorDetail } from './managed-python'
 
 let lastServerLog: string[] = []
+let startupFailure = ''
 let activeCtxSize = 0
 let activeDiskBacked = false
 export function isDiskBacked(): boolean { return activeDiskBacked }
@@ -83,6 +89,32 @@ function backendOf(variant: string | null): 'cuda' | 'vulkan' | 'metal' | 'cpu' 
   return 'cpu'
 }
 
+function hasQwen4Fit(help: string): boolean {
+  return ['--fit-target', '--fit-ctx', '--n-gpu-layers', '--load-mode', '--lazy-mode'].every(flag => help.includes(flag))
+}
+
+// Probe the installed binary once, asynchronously. A new staged install has
+// a different path. Failed probes are retried on the next catalog refresh.
+let fitProbe: {bin: string; result: Promise<boolean>} | undefined
+export async function qwen4PagingStatus(resources: SystemResources): Promise<PagingStatus> {
+  const bin = findServerBin()
+  if (!bin) return 'pending'
+  const backend = backendOf(getInstalledVariant())
+  if (backend !== 'cuda') return backend
+  if (!resources.cudaAvailable || !resources.gpus.length || resources.gpus.some(g => g.backend === 'vulkan')) return 'no-device'
+  if (fitProbe?.bin !== bin) {
+    const result = new Promise<boolean>(resolve => {
+      execFile(bin, ['--help'], {encoding:'utf8', windowsHide:true, timeout:15000, maxBuffer:4*1024*1024},
+        (error, help) => resolve(!error && hasQwen4Fit(help)))
+    })
+    fitProbe = {bin, result}
+  }
+  const probe = fitProbe
+  if (await probe.result) return 'ready'
+  if (probe === fitProbe) fitProbe = undefined
+  return 'unsupported'
+}
+
 /** A CPU-only llama.cpp build (win-cpu-*, ubuntu-x64 without vulkan, etc). */
 function isCpuVariant(variant: string | null): boolean {
   return backendOf(variant) === 'cpu'
@@ -109,7 +141,7 @@ export async function getInstalledInfo(): Promise<{
   let gpuPresent = false
   try {
     const res = backend === 'cpu' ? await detectAsync() : null
-    gpuPresent = Boolean(res && (res.gpus.length > 0 || res.hasAmdGpu))
+    gpuPresent = Boolean(res && (res.gpus.length > 0 || res.hasAmdGpu || !!res.hasNvidiaGpu))
   } catch {}
   return {
     variant,
@@ -169,9 +201,10 @@ function fetchJson(url: string): Promise<any> {
   return new Promise((resolve, reject) => {
     const doGet = (u: string) => {
       const mod = u.startsWith('https') ? https : require('http')
-      mod.get(u, { headers: { 'User-Agent': 'one-click-agent/0.1', Accept: 'application/json' } }, (res: any) => {
+      const req = mod.get(u, { headers: { 'User-Agent': 'one-click-agent/0.1', Accept: 'application/json' } }, (res: any) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          doGet(res.headers.location)
+          res.resume()
+          doGet(new URL(res.headers.location, u).href)
           return
         }
         let data = ''
@@ -179,6 +212,7 @@ function fetchJson(url: string): Promise<any> {
         res.on('end', () => { try { resolve(JSON.parse(data)) } catch (e) { reject(e) } })
         res.on('error', reject)
       }).on('error', reject)
+      req.setTimeout(60000, () => req.destroy(new Error('GitHub timeout: 60s')))
     }
     doGet(url)
   })
@@ -198,6 +232,7 @@ async function getLatestRelease(): Promise<{ tag: string; assets: ReleaseAsset[]
       name: a.name,
       browser_download_url: a.browser_download_url,
       size: a.size,
+      digest: a.digest,
     })),
   }
 }
@@ -211,14 +246,15 @@ function matchCudartAsset(assets: ReleaseAsset[], variant: string): ReleaseAsset
 // ---------------------------------------------------------------------------
 
 function downloadFile(
-  url: string, dest: string, win: BrowserWindow, label: string,
+  asset: ReleaseAsset, dest: string, win: BrowserWindow, label: string,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const tmp = dest + '.part'
     const doGet = (u: string) => {
-      https.get(u, { headers: { 'User-Agent': 'one-click-agent/0.1' } }, (res) => {
+      const req = https.get(u, { headers: { 'User-Agent': 'one-click-agent/0.1' } }, (res) => {
         if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          doGet(res.headers.location)
+          res.resume()
+          doGet(new URL(res.headers.location, u).href)
           return
         }
         if (res.statusCode !== 200) {
@@ -230,9 +266,9 @@ function downloadFile(
         let downloaded = 0
         let lastEmit = 0
 
-        const file = fs.createWriteStream(tmp)
-        res.pipe(file)
+        const hash = createHash('sha256')
         res.on('data', (chunk: Buffer) => {
+          hash.update(chunk)
           downloaded += chunk.length
           const now = Date.now()
           if (now - lastEmit > 400) {
@@ -242,16 +278,18 @@ function downloadFile(
             lastEmit = now
           }
         })
-        file.on('finish', () => {
-          file.close()
-          fs.renameSync(tmp, dest)
+        pipeline(res, fs.createWriteStream(tmp)).then(() => {
+          if (!res.complete || downloaded !== asset.size) throw new Error('Неполный архив ' + asset.name)
+          if (asset.digest?.startsWith('sha256:') && asset.digest !== 'sha256:' + hash.digest('hex')) {
+            throw new Error('SHA-256 не совпадает: ' + asset.name)
+          }
+          replaceFileSync(tmp, dest)
           resolve()
-        })
-        res.on('error', (e) => { try { fs.unlinkSync(tmp) } catch {} reject(e) })
-        file.on('error', (e) => { try { fs.unlinkSync(tmp) } catch {} reject(e) })
+        }).catch(reject)
       }).on('error', reject)
+      req.setTimeout(60000, () => req.destroy(new Error('GitHub timeout: 60s')))
     }
-    doGet(url)
+    doGet(asset.browser_download_url)
   })
 }
 
@@ -259,37 +297,47 @@ function downloadFile(
 // Extract archive
 // ---------------------------------------------------------------------------
 
-function extractArchive(archivePath: string, destDir: string): void {
+export async function extractArchive(archivePath: string, destDir: string): Promise<void> {
   fs.mkdirSync(destDir, { recursive: true })
   if (archivePath.endsWith('.tar.gz') || archivePath.endsWith('.tgz')) {
-    execSync(`tar xzf "${archivePath}" -C "${destDir}"`, { timeout: 120000 })
+    execFileSync('tar', ['xzf', archivePath, '-C', destDir], { timeout: 120000 })
   } else if (archivePath.endsWith('.zip')) {
-    if (process.platform === 'win32') {
-      execSync(
-        `powershell -NoProfile -Command "Expand-Archive -Force -Path '${archivePath}' -DestinationPath '${destDir}'"`,
-        { timeout: 120000 },
-      )
-    } else {
-      execSync(`unzip -o "${archivePath}" -d "${destDir}"`, { timeout: 120000 })
+    if (process.platform !== 'win32') {
+      execFileSync('unzip', ['-o', archivePath, '-d', destDir], { timeout: 120000 })
+      return
     }
-  }
+    // No PowerShell dependency or shell interpolation of the Windows profile path.
+    const zip = await JSZip.loadAsync(await fs.promises.readFile(archivePath))
+    for (const entry of Object.values(zip.files)) {
+      if (entry.dir) continue
+      const name = entry.unsafeOriginalName ?? entry.name
+      if (name !== entry.name || /[:\\]/.test(name) || name.split('/').some(s => !s || s === '.' || s === '..')) {
+        throw new Error('Invalid llama.cpp archive path')
+      }
+      const target = path.join(destDir, name)
+      await fs.promises.mkdir(path.dirname(target), {recursive:true})
+      await pipeline(entry.nodeStream(), fs.createWriteStream(target))
+    }
+  } else throw new Error('Unknown llama.cpp archive format')
 }
 
 // ---------------------------------------------------------------------------
 // Verify binary works
 // ---------------------------------------------------------------------------
 
-export function verifyBinary(binPath: string, variant = ''): boolean {
+export function verifyBinary(binPath: string, variant = '', onFailure?: (detail: string) => void): boolean {
   try {
-    execFileSync(binPath, ['--version'], { timeout: 10000, encoding: 'utf-8' })
+    execFileSync(binPath, ['--version'], { timeout: 30000, windowsHide:true, encoding: 'utf-8' })
     const deviceKind = variant.includes('cuda') ? 'CUDA' : variant.includes('vulkan') ? 'Vulkan' : null
     if (deviceKind) {
-      const devices = execFileSync(binPath, ['--list-devices'], { timeout: 15000, encoding: 'utf-8', maxBuffer: 1024 * 1024 })
+      const devices = execFileSync(binPath, ['--list-devices'], { timeout: 30000, windowsHide:true, encoding: 'utf-8', maxBuffer: 1024 * 1024 })
       if (!new RegExp(`^\\s*${deviceKind}\\d+\\s*:`, 'im').test(devices)) throw new Error(`${deviceKind} devices not found in --list-devices`)
     }
     return true
   } catch (error) {
-    appendServerDebug(`[install-check] ${variant}: ${String(error).slice(0, 1000)}`)
+    const detail = runtimeErrorDetail(error).slice(0, 500)
+    onFailure?.(detail)
+    appendServerDebug(`[install-check] ${variant}: ${detail}`)
     return false
   }
 }
@@ -323,9 +371,10 @@ export async function ensureBinary(win: BrowserWindow): Promise<string> {
  * Download/extract/verify in staging, then atomically select the new installation.
  * Failed downloads and verification leave the previous binary and metadata intact.
  */
-async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
+async function downloadAndInstallLatest(win: BrowserWindow, cudaOnly = false): Promise<string> {
+  if (cudaOnly && process.platform !== 'win32') throw new Error('Windows CUDA installation requires Windows')
   const res = await detectAsync()
-  const selection = pickBinaryVariant(res)
+  const selection = pickBinaryVariant(res,cudaOnly)
 
   emitBuild(win, `Система: ${res.platform}/${res.arch}` +
     (res.cudaVersion ? `, CUDA ${res.cudaVersion}` : '') +
@@ -337,11 +386,13 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
   emitBuild(win, `Релиз: ${release.tag}`)
 
   const variants = [selection.primary, ...selection.fallbacks]
+  const errors: string[] = []
 
   for (const variantToken of variants) {
     const resolved = resolveAsset(release.assets, variantToken)
     if (!resolved) {
-      emitBuild(win, `Бинарник '${variantToken}' не найден, пробуем следующий…`)
+      errors.push(`Бинарник '${variantToken}' не найден`)
+      emitBuild(win, errors[errors.length - 1])
       continue
     }
     const { asset, variant } = resolved
@@ -356,18 +407,20 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
     const archivePath = path.join(dir, asset.name)
 
     try {
-      await downloadFile(asset.browser_download_url, archivePath, win, variant)
+      await downloadFile(asset, archivePath, win, variant)
     } catch (e: any) {
-      emitBuild(win, `Ошибка скачивания ${variant}: ${e.message}`)
+      errors.push(`Ошибка скачивания ${variant}: ${e.message}`)
+      emitBuild(win, errors[errors.length - 1])
       fs.rmSync(dir, { recursive: true, force: true })
       continue
     }
 
     emitBuild(win, 'Распаковка…')
     try {
-      extractArchive(archivePath, dir)
+      await extractArchive(archivePath, dir)
     } catch (e: any) {
-      emitBuild(win, `Ошибка распаковки: ${e.message}`)
+      errors.push(`Ошибка распаковки: ${e.message}`)
+      emitBuild(win, errors[errors.length - 1])
       fs.rmSync(dir, { recursive: true, force: true })
       continue
     }
@@ -381,11 +434,12 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
         emitBuild(win, 'Скачивание CUDA runtime…')
         const cudartPath = path.join(dir, cudart.name)
         try {
-          await downloadFile(cudart.browser_download_url, cudartPath, win, 'cudart')
-          extractArchive(cudartPath, dir)
+          await downloadFile(cudart, cudartPath, win, 'cudart')
+          await extractArchive(cudartPath, dir)
           try { fs.unlinkSync(cudartPath) } catch {}
         } catch (e: any) {
-          emitBuild(win, `Предупреждение: не удалось скачать cudart: ${e.message}`)
+          errors.push(`${variant} CUDA runtime: ${e.message}`)
+          emitBuild(win, errors[errors.length - 1])
         }
       }
     }
@@ -394,7 +448,8 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
 
     const bin = findExtractedServer(dir, serverBinName())
     if (!bin) {
-      emitBuild(win, `llama-server не найден после распаковки ${variant}`)
+      errors.push(`llama-server не найден после распаковки ${variant}`)
+      emitBuild(win, errors[errors.length - 1])
       fs.rmSync(dir, { recursive: true, force: true })
       continue
     }
@@ -403,18 +458,20 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
       try { fs.chmodSync(bin, 0o755) } catch {}
     }
 
-    if (verifyBinary(bin, variant)) {
+    let failure = ''
+    if (verifyBinary(bin, variant, detail => { failure = detail })) {
       const relativeBin = path.relative(dir, bin)
       const installed = path.join(root, `install-${release.tag}-${variant}-${path.basename(dir)}`)
       fs.renameSync(dir, installed)
       const installedBin = path.join(installed, relativeBin)
+      if(errors.length)appendServerDebug('[install-fallback] ' + errors.join(' | '))
       activateInstall(root, { binary: path.relative(root, installedBin), tag: release.tag, variant })
       emitBuild(win, `llama-server (${variant} ${release.tag}) готов!`)
       // If we landed on the CPU build even though a GPU is present, the CUDA/Vulkan builds all
       // failed to verify (missing runtime, incompatible driver, etc). Generation will run on the
       // CPU and be slow — make that explicit instead of failing silently (which is exactly what
       // the user hit: GPU detected, but win-cpu-x64 installed with no warning).
-      const gpuPresent = res.gpus.length > 0 || res.hasAmdGpu
+      const gpuPresent = res.gpus.length > 0 || res.hasAmdGpu || !!res.hasNvidiaGpu
       if (isCpuVariant(variant) && gpuPresent) {
         const gpuNames = res.gpus.map((g) => g.name).join(', ') || (res.hasAmdGpu ? 'AMD GPU' : 'GPU')
         emitBuild(win, `⚠️ Установлена CPU-сборка llama-server, хотя обнаружен ${gpuNames}. ` +
@@ -424,11 +481,12 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
       return installedBin
     }
 
-    emitBuild(win, `Бинарник ${variant} не запускается, пробуем следующий…`)
+    errors.push(`${variant}: ${failure}`)
+    emitBuild(win, errors[errors.length - 1])
     try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
   }
 
-  throw new Error('Не удалось установить llama-server. Проверьте интернет-соединение.')
+  throw new Error('Не удалось установить llama-server.\n' + errors.join('\n'))
 }
 
 /**
@@ -436,14 +494,14 @@ async function downloadAndInstallLatest(win: BrowserWindow): Promise<string> {
  * Returns the previous/new release tags and whether the tag actually changed. The caller
  * (main.ts) is responsible for restarting the server afterwards.
  */
-export async function updateBinary(win: BrowserWindow): Promise<{ previousTag: string | null; tag: string | null; updated: boolean }> {
+export async function updateBinary(win: BrowserWindow, cudaOnly = false): Promise<{ previousTag: string | null; tag: string | null; variant?: string | null; updated: boolean }> {
   const previousTag = getInstalledTag()
   emitBuild(win, previousTag ? `Текущая версия llama.cpp: ${previousTag}. Проверяю обновления…` : 'Проверяю последнюю версию llama.cpp…')
-  await downloadAndInstallLatest(win)
+  await downloadAndInstallLatest(win, cudaOnly)
   const tag = getInstalledTag()
   const updated = Boolean(tag && tag !== previousTag)
   emitBuild(win, updated ? `Обновлено: ${previousTag ?? '—'} → ${tag}` : `Уже последняя версия (${tag ?? '—'}) — переустановлено.`)
-  return { previousTag, tag, updated }
+  return { previousTag, tag, updated, variant: getInstalledVariant() }
 }
 
 // ---------------------------------------------------------------------------
@@ -518,7 +576,7 @@ export function validateInferenceSettings(cfg: config.AppConfig, quant?: string)
     if (help.includes('--load-mode') && help.includes('--lazy-mode')) {
       extraFlags.push('--load-mode', 'mmap', '--lazy-mode', 'on')
     }
-    nativeFit = ['--fit-target', '--fit-ctx', '--n-gpu-layers', '--load-mode', '--lazy-mode'].every(flag => help.includes(flag))
+    nativeFit = hasQwen4Fit(help)
     // Modern qwen4exp places lazy PLE tables on the host itself. A manual
     // tensor override makes common_params_fit refuse to fit MoE overflow.
     if (!nativeFit) extraFlags.push('--override-tensor', 'per_layer_token_embd=CPU')
@@ -563,15 +621,42 @@ export function start(
   }
   const la = { ...(args ?? computeOptimalArgs(budgetResources, quant, userCtxSize, true)) }
   const nativeGpuFit=nativeFit && !args && effectiveResources.gpus.length>0
-  const saveVram = !args && cfg.qwen4SaveVram === true &&
+  // SSD paging on 16 GB laptops needs to relieve host pressure. The optional
+  // 6.25 GiB cap is only for users deliberately sharing a larger machine.
+  const variant = getInstalledVariant()
+  const backend = backendOf(variant)
+  const canPage = nativeGpuFit && backend === 'cuda' && !effectiveResources.gpus.some(g => g.backend === 'vulkan')
+  const compact = canPage && quant === '4-UD-Q3_K_XL' && usesCompactCudaProfile(effectiveResources)
+  // The saved preference can outlive an engine switch, hardware change or
+  // interrupted setup. Resolve it here too: auto-start and update bypass the UI.
+  const requestedSaving = !args && cfg.qwen4SaveVram === true &&
     MODEL_VARIANTS.some(v => v.quant === quant && v.family === 'qwen4-35b-a3b')
-  const canPage = nativeGpuFit && backendOf(getInstalledVariant()) === 'cuda'
-  if (saveVram && !canPage) {
-    throw new Error(cfg.appLanguage === 'en'
-      ? 'SSD memory saving requires a CUDA GPU and llama-server with lazy loading and automatic fitting. Disable memory saving or change the backend.'
-      : 'Для экономии видеопамяти нужны CUDA и llama-server с отложенной загрузкой и автоподбором памяти. Отключите экономию или смените движок.')
+  const knownFree = budgetResources.gpus.every(g => {
+    const free = Math.min(g.vramFreeMb, g.vramTotalMb)
+    return Number.isFinite(free) && free > 0
+  })
+  const saveVram = requestedSaving && !compact && canPage && knownFree
+  if (requestedSaving && !saveVram) {
+    if (!compact) {
+      const warning = cfg.appLanguage === 'en'
+        ? 'SSD memory saving is unavailable. Using automatic placement without the VRAM cap.'
+        : 'Экономия видеопамяти через SSD недоступна. Запускаем с автоматическим размещением без лимита видеопамяти.'
+      appendServerDebug(`[SSD] ${warning} backend=${backend}, devices=${effectiveResources.gpus.length}, lazyFit=${nativeFit}, freeKnown=${knownFree}`)
+      if (win) emitBuild(win, warning)
+    }
+    try { config.save({qwen4SaveVram:false}) }
+    catch (error) { appendServerDebug(`[SSD] Could not reset stale preference: ${error}`) }
   }
-  const diskBacked = (saveVram || la.diskBacked) && canPage
+  const diskBacked = (compact || saveVram || la.diskBacked) && canPage
+  const freeMb = selectedGpu ? Math.min(...budgetResources.gpus.map(g=>Math.min(g.vramFreeMb,g.vramTotalMb))) : 0
+  const compactTarget = compact && cfg.speculativeDecoding === 'off'
+  // On 8 GiB cards a 1.5 GiB margin pushes too many experts out of VRAM
+  // when desktop apps already use 1–2 GiB. Fit against the live free value.
+  const smallLaptop = compactTarget && selectedGpu && selectedGpu.vramTotalMb <= 8192 &&
+    freeMb >= 6144 && budgetResources.ramAvailableMb >= 4096 && la.ctxSize <= 131072 &&
+    cfg.inferenceUbatch == null
+  const displayMargin = smallLaptop ? 768 : 1536
+  const diskBatch = smallLaptop ? 512 : diskMicrobatch(compactTarget, freeMb, budgetResources.ramAvailableMb, la.ctxSize)
   // Restore hybrid state before changing tool suffixes, even on short
   // turns. Keep explicit launch profiles and unsupported builds untouched.
   if (!args && promptCheckpoints) extraFlags.push('--checkpoint-min-step', '1024', '--ctx-checkpoints', '8')
@@ -581,10 +666,8 @@ export function start(
     const perDevice = Math.floor(6400 / budgetResources.gpus.length)
     const margins = saveVram ? budgetResources.gpus.map(g => {
       const free = Math.min(g.vramFreeMb,g.vramTotalMb)
-      if (!Number.isFinite(free) || free <= 0) throw new Error(cfg.appLanguage === 'en'
-        ? 'Cannot estimate free GPU memory for SSD mode.' : 'Не удалось определить свободную видеопамять для режима SSD.')
       return Math.max(1536, Math.ceil(free - perDevice))
-    }) : [1536]
+    }) : [displayMargin]
     extraFlags[extraFlags.indexOf('--fit-target') + 1] = margins.join(',')
     // Keep active slot KV reuse, leave host RAM for the mapped GGUF pages.
     if (ramCacheFlag) extraFlags.push('--cache-ram', '0')
@@ -637,11 +720,6 @@ export function start(
   const profileArgs = () => saveVram
     ? cmdArgs.map((arg,i) => cmdArgs[i-1] === '--fit-target' ? 'save-vram-6400' : arg)
     : cmdArgs
-  const variant = getInstalledVariant()
-  const backend = backendOf(variant)
-  const freeMb = selectedGpu ? Math.min(...budgetResources.gpus.map(g=>Math.min(g.vramFreeMb,g.vramTotalMb))) : 0
-  // Larger batches reuse mapped expert pages across more prompt tokens.
-  const diskBatch = freeMb >= 7936 && budgetResources.ramAvailableMb >= 12288 && la.ctxSize <= 131072 ? 512 : 256
   const batch = physicalBatchSize(backend, cfg.inferenceUbatch ?? (diskBacked ? diskBatch : null), freeMb)
   const tuneGpu = usingGpu && selectedGpu && backend !== 'cpu'
   const plan: TuningPlan = tuneGpu
@@ -672,13 +750,15 @@ export function start(
   if (la.flashAttn) cmdArgs.push('--flash-attn', 'on')
 
   lastServerLog = []
+  startupFailure = ''
   appendServerDebug('--- llama-server start ---')
   if (calibration) appendServerDebug('Auto '+plan.parameter+': '+calibration.value+' ('+calibration.reason+')')
   appendServerDebug(`bin=${bin}`)
   appendServerDebug(`args=${cmdArgs.map((a) => JSON.stringify(a)).join(' ')}`)
   appendServerDebug(`gpuMode=${cfg.gpuMode}, gpuIndex=${cfg.gpuIndex}, detectedGpus=${detected.gpus.map((gpu) => `${gpu.index}:${gpu.name}:${gpu.vramFreeMb}/${gpu.vramTotalMb}MB`).join('; ')}`)
   appendServerDebug(`launch: nGpuLayers=${la.nGpuLayers}, ctx=${la.ctxSize}, threads=${la.threads}, cache=${la.cacheTypeK}/${la.cacheTypeV}, tensorSplit=${la.tensorSplit ?? '-'}, flashAttn=${la.flashAttn}`)
-  if (diskBacked) appendServerDebug('placement: SSD-backed Qwen4, lazy mmap, '+(saveVram?'user target 6400 MiB total':'automatic'))
+  if (diskBacked) appendServerDebug(`available before launch: RAM ${budgetResources.ramAvailableMb} MiB, GPU ${freeMb} MiB, ubatch ${calibration?.value ?? batch}`)
+  if (diskBacked) appendServerDebug('placement: SSD-backed Qwen4, lazy mmap, '+(saveVram?'user target 6400 MiB total':compact?`automatic laptop, ${displayMargin} MiB display margin`:'automatic'))
   if (nativeGpuFit && !diskBacked) appendServerDebug('placement: native tensor-aware GPU fit, fixed requested context, 2048 MiB device margin')
   // CUDA graphs give a meaningful (~5–15%) decode speedup on a single GPU, but can be
   // unstable across multiple GPUs (P2P). Only disable them when we're actually spanning
@@ -703,7 +783,7 @@ export function start(
 
   const spawnEnv: NodeJS.ProcessEnv = { ...process.env }
   // Bound CPU prefix snapshots explicitly; keep normal in-slot prompt/KV reuse.
-  spawnEnv.LLAMA_ARG_CACHE_RAM = diskBacked ? '0' : String(hostPromptCacheMb(effectiveResources.ramAvailableMb))
+  spawnEnv.LLAMA_ARG_CACHE_RAM = diskBacked ? '0' : String(hostPromptCacheMb(budgetResources.ramAvailableMb, la.ctxSize))
   appendServerDebug(`host prompt cache: ${spawnEnv.LLAMA_ARG_CACHE_RAM} MiB`)
   if (disableGraphs) spawnEnv.GGML_CUDA_DISABLE_GRAPHS = '1'
   else delete spawnEnv.GGML_CUDA_DISABLE_GRAPHS
@@ -732,6 +812,7 @@ export function start(
   const fail = (kind: ServerFault, reason: string) => {
     if (faulted || intentionalStops.has(child)) return
     faulted = true
+    if (serverProcess === child) startupFailure = reason
     appendServerDebug(`[safety-stop] ${kind}: ${reason}; automatic restart disabled`)
     try { failures().record(fingerprint, kind, reason) }
     catch (err) { appendServerDebug(`[safety-stop] Cannot persist failure: ${err}`) }
@@ -776,13 +857,18 @@ export function start(
     })
     stopMonitors.set(child, stopMonitor)
   }
-  child.on('error', err => fail('process_exit', err.message))
+  child.once('error', err => {
+    fail('process_exit', err.message)
+    // Failed spawn emits error and close, without exit.
+    if (!child.pid && serverProcess === child) serverProcess = null
+  })
   child.on('exit', (code, signal) => {
     stopMonitors.get(child)?.()
     appendServerDebug(`[exit] code=${code ?? 'null'} signal=${signal ?? 'null'}`)
     if (!intentionalStops.has(child) && (signal !== null || code !== 0)) {
       // SIGKILL can come from OOM killer or an external action; it is not proof of GPU loss.
-      fail('process_exit', `exit code=${code ?? 'null'} signal=${signal ?? 'null'}`)
+      const status = code == null ? signal : String(code) + ' (0x' + (code >>> 0).toString(16) + ')'
+      fail('process_exit', 'exit ' + status)
     }
     if (!faulted && (code === 0 || intentionalStops.has(child))) calibration?.finish()
     if (serverProcess === child) { serverProcess = null;servingValidated=false }
@@ -837,10 +923,10 @@ export async function waitReady(timeoutSecs = 300, win?: BrowserWindow): Promise
   let lastProbe = 'Проверка ещё не выполнена'
   while (Date.now() < deadline) {
     if (!serverProcess || serverProcess.exitCode !== null) {
-      const code = serverProcess?.exitCode ?? 'unknown'
+      const code = startupFailure || String(serverProcess?.exitCode ?? 'unknown')
       const tail = lastServerLog.slice(-10).join('\n')
       throw new Error(
-        `llama-server упал (код ${code}).\nПоследний вывод:\n${tail}`
+        `llama-server остановился при загрузке модели (${code}).\nПоследний вывод:\n${tail}`
       )
     }
 
@@ -880,7 +966,16 @@ export async function health(): Promise<{ status: string }> {
 }
 
 export async function validateLoadedModel(): Promise<void> {
-  const result=await checkServingResponse(llamaApiUrl())
-  fs.writeFileSync(path.join(dataDir(),'model-startup-check.json'),JSON.stringify({...result,quant:config.load().lastQuant,context:activeCtxSize},null,2))
+  const child = serverProcess
+  const result = await checkServingResponse(llamaApiUrl()).catch(error => {
+    const stage = config.load().appLanguage === 'en' ? 'First model response' : 'Проверка первого ответа модели'
+    const detail = [startupFailure, runtimeErrorDetail(error), ...lastServerLog.slice(-4)].filter(Boolean).join('\n')
+    appendServerDebug('[startup-check] ' + detail)
+    throw new Error(stage + ': ' + detail)
+  })
+  if (!child || serverProcess !== child || child.exitCode !== null) throw new Error(startupFailure || 'llama-server stopped during startup')
+  try {
+    fs.writeFileSync(path.join(dataDir(),'model-startup-check.json'),JSON.stringify({...result,quant:config.load().lastQuant,context:activeCtxSize},null,2))
+  } catch (error) { appendServerDebug(`[startup-check] ${error}`) }
   servingValidated=true
 }

@@ -3,9 +3,11 @@ import { serviceFetch } from './service-http'
  * throughput benchmark, quality evaluation, or permission to enlarge context. */
 export async function checkServingResponse(baseUrl:string,signal?:AbortSignal) {
   const started=Date.now()
+  // The first decode can page cold MoE weights from disk after /health succeeds.
+  const timeout = AbortSignal.timeout(120_000)
   const response=await serviceFetch(baseUrl.replace(/\/$/,'')+'/v1/chat/completions',{
     method:'POST',headers:{'Content-Type':'application/json'},
-    signal:signal?AbortSignal.any([signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000),
+    signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
     body:JSON.stringify({messages:[{role:'user',content:'Reply briefly: OK.'}],max_tokens:8,temperature:0,stream:false,chat_template_kwargs:{enable_thinking:false}}),
   })
   if(!response.ok)throw new Error(`Model startup check failed: HTTP ${response.status}: ${(await response.text()).slice(0,400)}`)

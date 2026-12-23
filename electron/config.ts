@@ -1,3 +1,4 @@
+import { DEFAULT_QUANT } from '../model-selection'
 import { appDataRoot } from './data-dir'
 import fs from 'fs'
 import path from 'path'
@@ -103,7 +104,7 @@ export interface AppConfig {
 
 const DEFAULT_CONFIG: AppConfig = {
   phaseToolLoadouts: true,
-  lastQuant: '27-UD-Q4_K_XL',
+  lastQuant: DEFAULT_QUANT,
   ctxSize: null,
   modelSelectionMode: 'auto',
   contextSelectionMode: 'auto',
@@ -132,8 +133,8 @@ const DEFAULT_CONFIG: AppConfig = {
   speculativeDraftModelPath: null,
   idleTimeoutSec: 60,
   maxEmptyRetries: 3,
-  approvalForFileOps: true,
-  approvalForCommands: true,
+  approvalForFileOps: false,
+  approvalForCommands: false,
   approvalForPlans: false,
   autoVerifyBeforeReport: false,
   supervisorAutoReflectEvery: 0,
@@ -183,17 +184,16 @@ export function load(): AppConfig {
     if (parsed.webSearchProvider === undefined && parsed.searxngBaseUrl) {
       loaded.webSearchProvider = 'custom-searxng'
     }
-    // Migrate old single approvalRequired to the two new flags
-    if (parsed.approvalRequired !== undefined && (parsed.approvalForFileOps === undefined || parsed.approvalForCommands === undefined)) {
-      loaded.approvalForFileOps = Boolean(parsed.approvalRequired)
-      loaded.approvalForCommands = Boolean(parsed.approvalRequired)
-    }
+    // Existing profiles need explicit opt-out. Missing or malformed values fail closed.
+    loaded.approvalForFileOps = (parsed.approvalForFileOps ?? parsed.approvalRequired) !== false
+    loaded.approvalForCommands = (parsed.approvalForCommands ?? parsed.approvalRequired) !== false
     if (parsed.lastQuant === 'UD-Q4_K_XL') loaded.lastQuant = 'UD-Q3_K_XL'
     if (parsed.lastQuant === '36-UD-Q4_K_XL') loaded.lastQuant = '36-UD-Q3_K_XL'
     cached = loaded
     return loaded
-  } catch {
-    cached = { ...DEFAULT_CONFIG }
+  } catch (error: any) {
+    cached = error?.code === 'ENOENT' ? { ...DEFAULT_CONFIG }
+      : { ...DEFAULT_CONFIG, approvalForCommands:true, approvalForFileOps:true }
     return cached!
   }
 }

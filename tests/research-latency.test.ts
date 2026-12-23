@@ -135,3 +135,18 @@ it('bounds task snapshot bytes and never attaches old observations to a reused I
   snapshots.remember(call,snapshot,bytes-1)
   expect(snapshots.project(history)).toEqual(history)
 })
+
+it('does not count a narrower reread of the same article as progress',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'research-overlap-')), guard=new ResearchStagnationGuard(1)
+  const run='.research/run'
+  fs.mkdirSync(path.join(root,run),{recursive:true})
+  const header='['+run+'/fulltext/paper.md] (100 lines)\n'
+  try {
+    guard.noteInspection(root,run,header+'1|Intro\n2|Observation\n3|Result')
+    expect(guard.observe(root,run,'gap')).toBe(false)
+    guard.noteInspection(root,run,header+'2|Observation\n3|Result')
+    expect(guard.observe(root,run,'gap')).toBe(true)
+    guard.noteInspection(root,run,header+'3|Result\n4|Limitations')
+    expect(guard.observe(root,run,'gap')).toBe(false)
+  } finally { fs.rmSync(root,{recursive:true,force:true}) }
+})

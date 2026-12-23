@@ -7,9 +7,9 @@ import { PassThrough } from 'node:stream'
 
 const state = vi.hoisted(() => ({ dir: '', saveVram:false, split:false, ctx: 262144, vram:24000, ram:50000, disk:false, graphs: 'auto', ubatch: null as number | null, children: [] as any[], spawn: vi.fn(), stopMonitor: vi.fn(), readSamples: vi.fn(), monitor: null as any }))
 vi.mock('electron', () => ({ BrowserWindow: class {} }))
-vi.mock('child_process', () => ({ spawn: (...args: any[]) => state.spawn(...args), execSync: vi.fn(), execFileSync: vi.fn() }))
+vi.mock('child_process', () => ({ spawn: (...args: any[]) => state.spawn(...args), execFile: vi.fn(), execSync: vi.fn(), execFileSync: vi.fn() }))
 vi.mock('../electron/model-manager', () => ({ dataDir: () => state.dir }))
-vi.mock('../electron/config', () => ({ load: () => ({ gpuMode: state.split?'split':'single', qwen4SaveVram:state.saveVram, gpuIndex: 1, speculativeDecoding: 'off', reasoningEffort: 'default', generationMode: 'instruct', cudaGraphs: state.graphs, inferenceUbatch: state.ubatch }) }))
+vi.mock('../electron/config', () => ({ save: (patch:any) => {state.saveVram=patch.qwen4SaveVram}, load: () => ({ gpuMode: state.split?'split':'single', qwen4SaveVram:state.saveVram, gpuIndex: 1, speculativeDecoding: 'off', reasoningEffort: 'default', generationMode: 'instruct', cudaGraphs: state.graphs, inferenceUbatch: state.ubatch }) }))
 vi.mock('../electron/resources', () => ({
   MODEL_VARIANTS: [{ quant: '4-UD-Q3_K_XL', family: 'qwen4-35b-a3b' },{quant:'27-UD-IQ2_XXS',family:'qwen3.8-27b'}], pickBinaryVariant: vi.fn(),
   detect: () => ({ gpus: [{ index: 1, name: 'NVIDIA GeForce RTX 3090', vramFreeMb: state.vram, vramTotalMb: 24576 }], ramAvailableMb: state.ram }),
@@ -213,7 +213,7 @@ it('bounds server host prompt snapshots instead of inheriting an unbounded envir
  try{
   const server=await import('../electron/server-manager')
   server.start('/model.gguf')
-  expect(state.spawn.mock.calls[0][2].env.LLAMA_ARG_CACHE_RAM).toBe('1024')
+  expect(state.spawn.mock.calls[0][2].env.LLAMA_ARG_CACHE_RAM).toBe('2432')
   state.children[0].finish(0,null)
  }finally{vi.unstubAllEnvs()}
 })
@@ -314,14 +314,29 @@ it.each([false,true])('reserves VRAM on otherwise resident A3B with split=%s',as
  expect(opts.env.LLAMA_ARG_CACHE_RAM).toBe('0')
  expect(args[args.indexOf('--ctx-size')+1]).toBe('131072')
 })
-it('avoids a silent full-memory launch on an unsupported engine, and leaves 27B alone',async()=>{
+it.each(['win-cpu-x64','win-vulkan-x64','win-cuda-12.4-x64','ubuntu-vulkan-x64','macos-arm64'])('recovers stale savings on %s and keeps the model across restarts',async variant=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),variant)
+ state.saveVram=true
+ vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor')
+ const send=vi.fn(),win={isDestroyed:()=>false,webContents:{isDestroyed:()=>false,send}} as any
+ await server.startFromUser('model.gguf',win,'4-UD-Q3_K_XL')
+ expect(send.mock.calls.some(([,msg])=>msg.includes('без лимита видеопамяти'))).toBe(true)
+ expect(state.saveVram).toBe(false)
+ expect(server.isDiskBacked()).toBe(false)
+ state.children[0].finish(0,null)
+ await server.startAsync('model.gguf',win,'4-UD-Q3_K_XL')
+ expect(state.spawn).toHaveBeenCalledTimes(2)
+ expect(state.spawn.mock.calls[1][1]).toContain('model.gguf')
+})
+
+it('preserves the preference for unrelated 27B launches',async()=>{
  const server=await import('../electron/server-manager'),cp=await import('child_process')
  state.saveVram=true
  vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor')
- expect(()=>server.start('model.gguf',undefined,undefined,'4-UD-Q3_K_XL')).toThrow('CUDA')
- expect(state.spawn).not.toHaveBeenCalled()
  server.start('model.gguf',undefined,undefined,'27-UD-IQ2_XXS')
  expect(server.isDiskBacked()).toBe(false)
+ expect(state.saveVram).toBe(true)
 })
 
 it.each(['27-UD-IQ2_XXS','4-UD-Q3_K_XL'])('enables supported checkpoint options without requiring SSD for %s',async quant=>{
@@ -334,4 +349,77 @@ it.each(['27-UD-IQ2_XXS','4-UD-Q3_K_XL'])('enables supported checkpoint options 
   expect(args).toContain('--checkpoint-min-step')
   expect(args[args.indexOf('--checkpoint-min-step')+1]).toBe('1024')
   expect(args[args.indexOf('--ctx-checkpoints')+1]).toBe('8')
+})
+
+it.each([[11264,9000,512],[8000,9000,256],[11264,7000,1024],[11264,4096,1024],[11264,8192,512],[11264,3072,256],[10240,4096,256]])('fits SSD experts without a 6400 MiB cap at %i GPU and %i RAM free',async (free,ram,batch)=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ state.saveVram=true
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),'win-cuda-12.8-x64')
+ vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx --cache-ram')
+ const gpus=[{index:1,name:'RTX 5070 Ti Laptop',vramTotalMb:12288,vramFreeMb:free,backend:'cuda'}]
+ server.start('model.gguf',undefined,undefined,'4-UD-Q3_K_XL',undefined,undefined,{gpus,ramTotalMb:16100,ramAvailableMb:ram,cudaAvailable:true} as any)
+ const [,args,opts]=state.spawn.mock.calls[0]
+ expect(server.isDiskBacked()).toBe(true)
+ expect(args[args.indexOf('--fit-target')+1]).toBe('1536')
+ expect(args[args.indexOf('--ubatch-size')+1]).toBe(String(batch))
+ expect(opts.env.LLAMA_ARG_CACHE_RAM).toBe('0')
+})
+
+it.each([
+  { free: 6144, ram: 5120, ctx: 131072, margin: 768, batch: 512 },
+  { free: 7168, ram: 5120, ctx: 131072, margin: 768, batch: 512 },
+  { free: 6144, ram: 5120, ctx: 16384, margin: 768, batch: 512 },
+  { free: 6143, ram: 5120, ctx: 131072, margin: 1536, batch: 256 },
+  { free: 6144, ram: 4095, ctx: 131072, margin: 1536, batch: 256 },
+  { free: 6144, ram: 5120, ctx: 262144, margin: 1536, batch: 256 },
+  { free: 6144, ram: 5120, ctx: 131072, margin: 1536, batch: 128, override: 128 },
+])('fits 8 GiB laptop with $free MiB free, $ram MiB RAM, $ctx context and batch $batch', async row => {
+  const server = await import('../electron/server-manager')
+  const cp = await import('child_process')
+  state.ctx = row.ctx
+  state.ubatch = row.override ?? null
+  fs.writeFileSync(path.join(state.dir, 'llama-bin', '.variant'), 'win-cuda-12.8-x64')
+  vi.mocked(cp.execFileSync).mockReturnValue('--override-tensor --load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx --cache-ram')
+  const gpus = [{ index: 1, name: 'RTX 4060 Laptop GPU', vramTotalMb: 8192, vramFreeMb: row.free, backend: 'cuda' }]
+  server.start('model.gguf', undefined, undefined, '4-UD-Q3_K_XL', row.ctx, undefined,
+    { gpus, ramTotalMb: 16100, ramAvailableMb: row.ram, cudaAvailable: true } as any)
+  const [, args] = state.spawn.mock.calls[0]
+  expect(server.isDiskBacked()).toBe(true)
+  for (const [flag, expected] of Object.entries({
+    '--fit-target': row.margin, '--ubatch-size': row.batch, '--ctx-size': row.ctx,
+    '--cache-type-k': 'q8_0', '--cache-type-v': 'q8_0', '--cache-ram': 0,
+  })) {
+    expect(args).toContain(flag)
+    expect(args[args.indexOf(flag) + 1]).toBe(String(expected))
+  }
+})
+
+it('reports failed spawn immediately without waiting for an exit event',async()=>{
+ const server=await import('../electron/server-manager')
+ server.start('model.gguf')
+ state.children[0].emit('error',new Error('spawn llama-server.exe ENOENT'))
+ await expect(server.waitReady()).rejects.toThrow('ENOENT')
+ expect(server.isRunning()).toBe(false)
+})
+
+it('keeps the Windows exit status when the server vanishes before the health probe',async()=>{
+ const server=await import('../electron/server-manager')
+ server.start('model.gguf')
+ state.children[0].finish(-1073741515,null)
+ await expect(server.waitReady()).rejects.toThrow('0xc0000135')
+})
+
+it('checks the actual installed backend, selected GPU and lazy fitting flags before offering SSD',async()=>{
+ const server=await import('../electron/server-manager'),cp=await import('child_process')
+ const resources={cudaAvailable:true,gpus:[{backend:'cuda'}]} as any
+ expect(await server.qwen4PagingStatus(resources)).toBe('vulkan')
+ fs.writeFileSync(path.join(state.dir,'llama-bin','.variant'),'win-cuda-13.5-x64')
+ expect(await server.qwen4PagingStatus({...resources,gpus:[]})).toBe('no-device')
+ const probe=vi.mocked(cp.execFile)
+ probe.mockImplementationOnce(((_bin:any,_args:any,_opts:any,done:any)=>done(null,'--override-tensor')) as any)
+ expect(await server.qwen4PagingStatus(resources)).toBe('unsupported')
+ probe.mockImplementationOnce(((_bin:any,_args:any,_opts:any,done:any)=>done(null,'--load-mode --lazy-mode --n-gpu-layers --fit-target --fit-ctx')) as any)
+ expect(await server.qwen4PagingStatus(resources)).toBe('ready')
+ expect(await server.qwen4PagingStatus(resources)).toBe('ready')
+ expect(probe).toHaveBeenCalledTimes(2)
 })

@@ -42,7 +42,14 @@ export const PROMPT_DEFS: PromptDef[] = [
     id: 'system.compact',
     group: 'system',
     title: 'Agent system prompt (compact)',
-    description: 'Shorter system prompt used automatically on small-context (<16k token) runs.',
+    description: 'Shorter system prompt used automatically on small-context (up to 32K tokens) runs.',
+    placeholders: [],
+  },
+  {
+    id: 'system.research',
+    group: 'system',
+    title: 'Managed research',
+    description: 'Research decisions, citation quality and completion for a saved investigation.',
     placeholders: [],
   },
   {
@@ -64,6 +71,20 @@ export const PROMPT_DEFS: PromptDef[] = [
     group: 'screening',
     title: 'Semantic relevance screener',
     description: 'Language-agnostic system prompt that scores each corpus source (0–100) for relevance to the research question.',
+    placeholders: [],
+  },
+  {
+    id: 'evidence.entailment',
+    group: 'screening',
+    title: 'Claim support',
+    description: 'Checks every part of a finding against its passage before it can count towards coverage.',
+    placeholders: [],
+  },
+  {
+    id: 'evidence.relevance',
+    group: 'screening',
+    title: 'Passage relevance',
+    description: 'Checks the link between the passage and the question without the proposed interpretation.',
     placeholders: [],
   },
   {

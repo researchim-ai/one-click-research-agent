@@ -40,3 +40,15 @@ it('limits full-text discovery to open PDFs without losing dates and uses the re
  expect(new URLSearchParams(args[2]).get('filter')).toBe('is_oa:true,has_pdf_url:true,from_publication_date:2025-01-01')
  expect(result).toContain('Open PDF: https://example.org/open.pdf')
 })
+
+it('respects long OpenAlex pauses and never counts a temporary service error as an empty result',()=>{
+ const effect:import('../electron/context-projection').ResearchEffect={}
+ vi.mocked(execFileSync).mockImplementationOnce(()=>{throw Object.assign(new Error('HTTP'),{stderr:'HTTP 429; retry in 240s'})})
+ const start=Date.now()
+ const result=executeTool('search_openalex',{query:'JEPA survey',output_dir:'.research/run',open_pdf:true},ws,undefined,effect)
+ expect(result).toContain('HTTP 429')
+ expect(effect.searchPause?.retryAt).toBeGreaterThanOrEqual(start+240000)
+ const args=vi.mocked(execFileSync).mock.calls.at(-1)![1] as string[]
+ expect(new URLSearchParams(args[2]).get('filter')).toContain('has_pdf_url:true')
+ expect(()=>new Function(args[1])).not.toThrow()
+})

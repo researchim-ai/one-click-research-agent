@@ -30,7 +30,7 @@ interface ElectronAPI {
   downloadModel(): Promise<string>
   ensureLlama(): Promise<void>
   getLlamaInfo(checkLatest?: boolean): Promise<{ variant: string | null; tag: string | null; installed: boolean; backend: 'cuda' | 'vulkan' | 'metal' | 'cpu'; cpuFallbackDespiteGpu: boolean; latestTag: string | null; updateAvailable: boolean }>
-  updateLlama(): Promise<{ previousTag: string | null; tag: string | null; updated: boolean; restarted: boolean; wasRunning: boolean }>
+  updateLlama(target?: 'cuda'): Promise<{ previousTag: string | null; tag: string | null; variant?: string | null; updated: boolean; restarted: boolean; wasRunning: boolean }>
   startServer(): Promise<void>
   stopServer(): Promise<void>
   sendMessage(msg: string, workspace: string, sessionId?: string, requestId?: string): Promise<string>
@@ -47,6 +47,7 @@ interface ElectronAPI {
   getGitNumstat(workspace: string): Promise<import('../electron/git').GitNumstatEntry[]>
   getGitFileAtHead(workspace: string, relativePath: string): Promise<string | null>
   readFileContent(filePath: string): Promise<{ content: string; size: number; lines: number }>
+  importChatFiles(workspace: string, files: File[]): Promise<import('../electron/chat-attachments').ImportedFile[]>
   prepareChatAttachments(workspace: string, paths: string[]): Promise<import('../electron/chat-attachments').ChatAttachmentResult[]>
   readFileDataUrl(filePath: string): Promise<{ dataUrl: string | null; size: number; mime: string; tooLarge: boolean }>
   openPath(targetPath: string): Promise<string>
@@ -104,6 +105,7 @@ interface ElectronAPI {
     profile: import('../research-profiles').ResearchProfile
     run: {
       outputDir: string
+      partialReport?: boolean
       reportPath: string
       reportReady: boolean
       topic: string | null
@@ -134,7 +136,7 @@ interface ElectronAPI {
   listResearchArtifacts(workspace: string, outputDir?: string): Promise<Array<{ relPath: string; size: number; mtime: number; kind: string }>>
   listResearchRuns(workspace: string): Promise<Array<{
     outputDir: string; dirName: string; topic: string; createdAt: number; mtime: number;
-    hasReport: boolean; reportPath: string; reportSize: number; reportMtime: number;
+    hasReport: boolean; partialReport?: boolean; reportPath: string; reportSize: number; reportMtime: number;
     corpusTotal: number; corpusSelected: number; evidenceTotal: number; planTotal: number; planDone: number; blockers: number;
   }>>
   deleteResearchRun(workspace: string, outputDir: string): Promise<{ ok: boolean; error?: string }>

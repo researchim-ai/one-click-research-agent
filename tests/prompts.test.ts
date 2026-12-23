@@ -69,3 +69,36 @@ describe('prompt resolution', () => {
     expect(raw.text).toBe(defaultPromptText('system.default'))
   })
 })
+
+it('keeps intake constraints readable by the production parser without competing workflows', async () => {
+  const { buildResearchPrompt } = await import('../src/utils/research-prompt')
+  const { defaultResearchRequest } = await import('../src/utils/research-intake')
+  const { managedKickoffThresholds, managedKickoffScreenParams, managedSourceLimit } = await import('../electron/research-resume')
+  const { hasPlanCheckpointRequest } = await import('../electron/research-checkpoints')
+  const dir = '.research/2026-12-16_12-00-00_jepa'
+  const kickoff = buildResearchPrompt({
+    ...defaultResearchRequest('ru'), topic:'JEPA', researchKind:'academic', allowedSearchTools:['search_arxiv'],
+    maxSources:30, minSelectedSources:12, minFullTextReads:10, evidencePerSection:2, requireQualityPass:true,
+    strictDateRange:true, checkpoints:['plan'], dateRange:'custom',customDateRange:'2026-04-03..2026-04-25',
+    extraDirections:'Сравни метрики при одинаковых условиях.'
+  }, dir)
+  expect(managedKickoffThresholds(kickoff, dir)).toEqual({researchKind:'academic',reviewPolicy:'supplementary',minSelected:12,minFullTextReads:10,evidencePerSection:2,requireQualityPass:true})
+  expect(managedKickoffScreenParams(kickoff, dir)).toEqual({fromDate:'2026-04-03',toDate:'2026-04-25',strictDateRange:true,maxSelected:17})
+  expect(managedSourceLimit(kickoff, dir)).toBe(30)
+  expect(hasPlanCheckpointRequest([{role:'user', content:kickoff}])).toBe(true)
+  expect(kickoff).toContain('Allowed search sources: search_arxiv.')
+  expect(kickoff).toContain('Сравни метрики при одинаковых условиях.')
+  expect(kickoff).not.toContain('shift the date window')
+  expect(kickoff.length).toBeLessThan(2000)
+})
+
+it('preserves explicit literature review intent across the dialog and engine',async()=>{
+ const {buildResearchPrompt}=await import('../src/utils/research-prompt')
+ const {defaultResearchRequest}=await import('../src/utils/research-intake')
+ const {managedKickoffThresholds}=await import('../electron/research-resume')
+ const dir='.research/2026-12-18_12-00-00_jepa'
+ for(const req of [{topic:'Обзор литературы о JEPA'},{topic:'JEPA',requireReviewSources:true},{topic:'JEPA',extraDirections:'Conduct a systematic review'}]){
+  const msg=buildResearchPrompt({...defaultResearchRequest(),researchKind:'academic',...req},dir)
+  expect(managedKickoffThresholds(msg,dir)?.reviewPolicy).toBe('required')
+ }
+})

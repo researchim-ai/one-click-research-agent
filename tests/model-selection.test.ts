@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {evaluateVariants,computeOptimalArgs,memoryBudgets,parseBackendDevices,creditOwnedGpuMemory,applyGpuPreferences,pickBinaryVariant,loadModelArch} from '../electron/resources'
-import {resolveModelSelection,resolveModelLaunchSelection} from '../model-selection'
+import {desktopCatalog,resolveModelSelection,resolveModelLaunchSelection} from '../model-selection'
 import {checkServingResponse} from '../electron/serving-check'
 import type {SystemResources} from '../electron/types'
 const laptop: SystemResources={gpus:[{index:0,name:'RTX Laptop GPU',vramTotalMb:8192,vramFreeMb:8192}],cpuModel:'fixture',cpuCores:8,cpuThreads:16,ramTotalMb:16384,ramAvailableMb:14336,cudaAvailable:true,cudaVersion:'12.8',hasAmdGpu:false,totalVramMb:8192,platform:'win32',arch:'x64'}
@@ -19,12 +19,13 @@ it.each(['27-UD-IQ2_XXS','27-UD-IQ2_S','27-UD-Q2_K_XL'])('offers a bounded %s pr
  expect(args.ctxSize).toBeGreaterThanOrEqual(4096)
  expect(args.ctxSize).toBeLessThanOrEqual(131072)
 })
-it.each(['win32','linux'] as const)('chooses only a supported model with a bounded hybrid profile on %s',platform=>{
+it.each(['win32','linux'] as const)('prefers Qwen4 Q3 with a bounded SSD profile on %s',platform=>{
  const resources={...laptop,platform},variants=evaluateVariants(resources)
  const selection=resolveModelSelection(variants,{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'})
- expect(selection.variant?.family).toBe('qwen3.8-27b');expect(selection.variant?.mode).toBe('hybrid')
- expect(selection.context).toBe(Math.min(131072,selection.variant!.maxCtx));expect(selection.context).toBeGreaterThan(32768);expect(selection.canLaunch).toBe(true)
- const args=computeOptimalArgs(resources,selection.quant)
+ expect(selection.quant).toBe('4-UD-Q3_K_XL');expect(variants[0]).toBe(selection.variant)
+ expect(selection.context).toBe(selection.variant!.diskContext);expect(selection.context).toBeGreaterThan(32768);expect(selection.canLaunch).toBe(true)
+ const args=computeOptimalArgs(resources,selection.quant,null,true)
+ expect(args.diskBacked).toBe(true)
  expect(args.ctxSize).toBe(selection.context);expect(args.nGpuLayers).toBeGreaterThan(0);expect(args.nGpuLayers).toBeLessThan(999)
 })
 it('does not silently replace a manual model or shrink an explicit context after memory changes',()=>{
@@ -43,7 +44,7 @@ it('allows a user launch attempt without an affirmative RAM estimate, preserving
  expect(computeOptimalArgs(resources,selection.quant,24576,true)).toMatchObject({ctxSize:24576,nGpuLayers:0})
  expect(()=>computeOptimalArgs(resources,selection.quant,1048576,true)).toThrow('Invalid context')
  const automatic=resolveModelSelection(variants,{lastQuant:'27-UD-Q4_K_XL',ctxSize:null,modelSelectionMode:'auto',contextSelectionMode:'auto'})
- expect(automatic.quant).toBe('27-UD-IQ2_XXS');expect(automatic.context).toBe(16384);expect(automatic.canAttemptLaunch).toBe(true)
+ expect(automatic.quant).toBe('4-UD-Q3_K_XL');expect(automatic.context).toBe(16384);expect(automatic.canAttemptLaunch).toBe(true)
 })
 it('keeps the accepted quant at startup even when auto recommendations change during setup',()=>{
  const variants=evaluateVariants({...laptop,ramTotalMb:65536,ramAvailableMb:50000,gpus:[{...laptop.gpus[0],vramFreeMb:24576,vramTotalMb:24576}]})
@@ -125,7 +126,7 @@ it('starts fresh configurations in auto mode but preserves legacy manual quantiz
  vi.stubEnv('OCA_DATA_DIR',root)
  try{
   vi.resetModules();let config=await import('../electron/config')
-  expect(config.load()).toMatchObject({modelSelectionMode:'auto',contextSelectionMode:'auto'})
+  expect(config.load()).toMatchObject({lastQuant:'4-UD-Q3_K_XL',modelSelectionMode:'auto',contextSelectionMode:'auto'})
   fs.writeFileSync(path.join(root,'config.json'),JSON.stringify({lastQuant:'9B-UD-Q4_K_XL',ctxSize:131072}))
   vi.resetModules();config=await import('../electron/config')
   expect(config.load()).toMatchObject({lastQuant:'9B-UD-Q4_K_XL',ctxSize:131072,modelSelectionMode:'manual',contextSelectionMode:'manual'})
@@ -166,4 +167,47 @@ it.each([[8192,7168,12288],[8192,8192,14336],[12288,11264,8192],[12288,11264,122
  expect(args.ctxSize).toBe(131072)
  expect(args.nGpuLayers).toBeGreaterThan(0)
  if(variants.some(v=>v.fits && v.bits>=3 && v.maxCtx>=131072))expect(selected[0].bits).toBeGreaterThanOrEqual(3)
+})
+
+it.each([8192,12227,12288])('offers only the SSD Q3 profile at 16 GiB RAM and %i MiB CUDA', vramTotalMb=>{
+ const res={...laptop,gpus:[{...laptop.gpus[0],vramTotalMb}]}
+ const prefs={lastQuant:'27-UD-Q3_K_XL',modelSelectionMode:'manual' as const,ctxSize:null}
+ const catalog=desktopCatalog(res,evaluateVariants(res))
+ expect(catalog.map(v=>v.quant)).toEqual(['4-UD-Q3_K_XL'])
+ expect(resolveModelSelection(catalog,prefs)).toMatchObject({quant:'4-UD-Q3_K_XL',context:131072,canLaunch:true})
+ expect(resolveModelLaunchSelection(catalog,prefs).canAttemptLaunch).toBe(false)
+ const busy={...res,ramAvailableMb:6000}
+ expect(desktopCatalog(busy,evaluateVariants(busy)).map(v=>v.quant)).toEqual(['4-UD-Q3_K_XL'])
+})
+it('keeps the normal catalog for other backends, shared memory and larger machines',()=>{
+ const gpu=laptop.gpus[0]
+ for(const change of [{cudaAvailable:false},{ramTotalMb:32768},{gpus:[]},{gpus:[gpu,gpu]},{gpus:[{...gpu,vramTotalMb:24576}]},{gpus:[{...gpu,sharedMemory:true}]}]){
+   const res={...laptop,...change}
+   const variants=evaluateVariants(res)
+   expect(desktopCatalog(res,variants).map(v=>v.quant)).toEqual(variants.map(v=>v.quant))
+   expect(desktopCatalog(res,variants).some(v=>v.compactCuda)).toBe(false)
+ }
+})
+it('shifts host pressure onto a 12 GiB laptop card only with enough combined headroom',()=>{
+ const res={...laptop,ramAvailableMb:9000,gpus:[{...laptop.gpus[0],vramFreeMb:11264,vramTotalMb:12288}]}
+ const quant='4-UD-Q3_K_XL'
+ expect(computeOptimalArgs(res,quant,null,true)).toMatchObject({diskBacked:true,ctxSize:131072})
+ expect(computeOptimalArgs({...res,ramAvailableMb:8000},quant,null,true).ctxSize).toBeLessThan(131072)
+})
+
+it.each(['win32','darwin','linux'] as const)('presents Qwen4 Q3 first without replacing a manual pick on %s',platform=>{
+ const res={...laptop,platform,ramTotalMb:65536,ramAvailableMb:54000}
+ const variants=desktopCatalog(res,evaluateVariants(res))
+ expect(variants[0]).toMatchObject({quant:'4-UD-Q3_K_XL',recommended:true})
+ const prefs={lastQuant:'27-UD-Q4_K_XL',ctxSize:null}
+ expect(resolveModelSelection(variants,{...prefs,modelSelectionMode:'auto'}).quant).toBe('4-UD-Q3_K_XL')
+ expect(resolveModelSelection(variants,{...prefs,modelSelectionMode:'manual'}).quant).toBe(prefs.lastQuant)
+})
+
+it('tries CUDA from Windows graphics adapter names even when nvidia-smi is unavailable',()=>{
+  const unknown={...laptop,gpus:[],totalVramMb:0,cudaAvailable:false,cudaVersion:null}
+  expect(pickBinaryVariant({...unknown,hasNvidiaGpu:true,hasVulkanGpu:true}).primary).toBe('win-cuda-12-x64')
+  expect(pickBinaryVariant(unknown).primary).toBe('win-cpu-x64')
+  expect(pickBinaryVariant(unknown,true)).toEqual({primary:'win-cuda-12-x64',fallbacks:['win-cuda-13-x64'],needsCudart:true})
+  expect(pickBinaryVariant({...unknown,cudaVersion:'13.5'},true).fallbacks).toEqual(['win-cuda-12-x64'])
 })

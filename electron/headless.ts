@@ -124,8 +124,16 @@ export async function runHeadless(options: HeadlessOptions) {
   }
   const started = Date.now()
   const engine = new AgentEngine(bridge)
-  const timer = setTimeout(() => { canceled = true; engine.cancel() }, options.timeoutMs ?? 180000)
-  const onSignal = () => { canceled = true; engine.cancel() }
+  const timeoutMs = options.timeoutMs ?? 180000
+  let cancelReason: 'timeout' | 'signal' | undefined
+  const cancel = (reason: 'timeout' | 'signal') => {
+    if (canceled) return
+    cancelReason = reason
+    canceled = true
+    engine.cancel()
+  }
+  const timer = setTimeout(() => cancel('timeout'), timeoutMs)
+  const onSignal = () => cancel('signal')
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
   try {
@@ -145,6 +153,7 @@ export async function runHeadless(options: HeadlessOptions) {
       : response.includes('Reached maximum iterations. Stopping.') ? 'iteration_limit'
       : session.task?.status === 'blocked' ? 'blocked' : session.task?.status === 'awaiting_input' ? 'awaiting_input' : 'completed'
     const result = { status, response, elapsedMs: Date.now() - started, canceled,
+      ...(cancelReason && { cancelReason, timeoutMs }),
       toolCalls: events.filter((e) => e.type === 'tool_call'),
       toolResults: events.filter((e) => e.type === 'tool_result'),
       errors, ctxSize, task: session.task, recovery: recoveryRequired ? inspectAgentJournal(workspace, session.id) : undefined }

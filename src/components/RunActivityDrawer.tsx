@@ -63,6 +63,8 @@ function fmtDuration(step: RunStep, language: 'ru' | 'en'): string {
 const STATUS_DOT: Record<RunStep['status'], string> = {
   running: 'bg-blue-400 animate-pulse',
   ok: 'bg-emerald-500',
+  skipped: 'bg-zinc-500',
+  recovered: 'bg-cyan-400',
   failed: 'bg-red-500',
   degraded: 'bg-amber-500',
   info: 'bg-zinc-500',
@@ -233,6 +235,8 @@ export function RunActivityDrawer({ open, onClose, workspace, appLanguage = 'ru'
                         {s.kind === 'tool' && <span className="text-zinc-600 shrink-0">{fmtDuration(s, appLanguage)}</span>}
                       </div>
                       {s.noteKind === 'agent' && <p className="text-zinc-400 whitespace-pre-wrap break-words leading-relaxed mt-1">{s.detail}</p>}
+                      {s.status === 'recovered' && <p className="text-cyan-300">{L ? 'Поиск восстановлен через OpenAlex' : 'Recovered via OpenAlex'}</p>}
+                      {s.status === 'skipped' && <p className="text-zinc-400">{L ? 'Пропущено' : 'Skipped'}</p>}
                       {s.status === 'interrupted' && <p className="text-amber-400/70">{L ? 'Результат действия не получен' : 'No result received'}</p>}
                       {s.kind === 'tool' && <details className="mt-1 text-zinc-500">
                         <summary className="cursor-pointer text-[10px]">{L ? 'Подробности' : 'Details'}{s.status === 'failed' ? (L ? ' · ошибка' : ' · failed') : ''}</summary>

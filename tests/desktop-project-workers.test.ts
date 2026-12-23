@@ -9,6 +9,8 @@ import { ProjectRuns, type RunTarget } from '../electron/project-runs'
 import type { AgentEvent } from '../electron/types'
 import { load } from '../electron/config'
 
+const wait = async (test: () => boolean) => { const end = Date.now() + 10000; while (!test()) { if (Date.now() > end) throw new Error('Timed out: '+JSON.stringify(events.slice(-8))); await new Promise(r => setTimeout(r, 10)) } }
+
 it('runs the production worker through real loopback inference and file tools without fetch mocks', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-loopback-'))
   try {
@@ -25,7 +27,7 @@ it('runs actual desktop workers for two projects; cancellation and approvals rea
   const previous = process.env.OCA_DATA_DIR; process.env.OCA_DATA_DIR = path.join(root, 'data')
   const pool = new ProjectRuns<DesktopRun>(), events: AgentEvent[] = [], handlers = new Set<(...args: any[]) => void>()
   const saved = new Map<string, any>(), workers: DesktopRun[] = []
-  const wait = async (test: () => boolean) => { const end = Date.now() + 10000; while (!test()) { if (Date.now() > end) throw new Error('Timed out: '+JSON.stringify(events.slice(-8))); await new Promise(r => setTimeout(r, 10)) } }
+
   try {
     const bundle = path.join(root, 'worker.cjs')
     await build({ entryPoints: ['electron/agent-worker.ts'], outfile: bundle, bundle: true, platform: 'node', format: 'cjs', packages: 'external',
@@ -92,6 +94,12 @@ it.each(['execute_command','start_job'])('cleans an owned %s process tree after 
     let resolve!:(value:string)=>void;const result=new Promise<string>(r=>{resolve=r});let released=false
     run={worker:null,resolve,approvals:new Set(),cancelRequested:false}
     startDesktopAgentWorker({workspace,sessionId:'crash-command'},run,{message:'Run a long command',workspace,session:{id:'crash-command',title:'Новый чат',messages:[],uiMessages:[],projectContextAdded:false,createdAt:0,updatedAt:0},config:{...load(),appLanguage:'en',customTools:[],generationMode:'instruct',maxIterations:3,webSearchProvider:'disabled',approvalForCommands:false},apiUrl:'http://fixture.invalid',ctxSize:65536},{workerPath:fixture,emit(){},addApproval(){},removeApproval(){},saveSession(){},notifyWorkspaceChanged(){},queryCtxSize:async()=>65536,release(){released=true}})
+    // Disabling per-command prompts never authorizes arbitrary host code.
+    await wait(()=>!!run?.pendingApprovalEvents?.size)
+    const approval=[...run.pendingApprovalEvents!.values()][0]
+    expect(approval).toMatchObject({name:toolName,args:{command,hostExecution:true}})
+    expect(fs.existsSync(ready)).toBe(false)
+    for (const handler of [...run.approvals]) handler(null,approval.approvalId,true)
     const end=Date.now()+8000;while(!fs.existsSync(ready)||!run.commandPids?.size){if(Date.now()>end)throw new Error('Command did not start');await new Promise(r=>setTimeout(r,10))}
     await run.worker!.terminate();expect(await result).toContain('exited unexpectedly');expect(released).toBe(true);expect(run.commandPids!.size).toBe(0)
     await new Promise(r=>setTimeout(r,2200));expect(fs.existsSync(late)).toBe(false)

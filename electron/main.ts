@@ -1,10 +1,11 @@
+import { researchReportFile } from './research-report-file'
 import { serviceFetch } from './service-http'
 import { stopNativeSearch, nativeSearchService, nativeSearchDetail } from './native-search'
 import { configureDesktopLifecycle } from './app-lifecycle'
 import { AgentBrowser } from './agent-browser'
 import { writeFileAtomic } from './atomic-file'
 import { ManualBackendUpdater } from './manual-backend-update'
-import { prepareChatAttachments } from './chat-attachments'
+import { importChatFiles, prepareChatAttachments } from './chat-attachments'
 import { startDesktopAgentWorker, desktopRunSnapshot, pendingQueueRequests, type DesktopRun } from './desktop-agent-worker'
 import { projectSettings, saveProjectSettings } from './project-contract'
 import { ProjectRuns } from './project-runs'
@@ -80,7 +81,7 @@ if (process.env.ELECTRON_NO_SANDBOX || process.argv.includes('--no-sandbox')) {
   app.commandLine.appendSwitch('disable-gpu-sandbox')
 }
 import { detectAsync, evaluateVariants, loadModelArch, getArch, applyGpuPreferences, reclaimOwnedGpuMemory, MODEL_FAMILIES } from './resources'
-import { resolveModelLaunchSelection } from '../model-selection'
+import { desktopCatalog, resolveModelLaunchSelection } from '../model-selection'
 import * as modelManager from './model-manager'
 import * as serverManager from './server-manager'
 import * as config from './config'
@@ -170,7 +171,8 @@ async function inferResearchRequest(payload: any): Promise<{ patch?: Record<stri
   const profiles = Array.isArray(payload?.profiles) ? payload.profiles : []
   const draft = payload?.draft ?? {}
   const ctrl = new AbortController()
-  const timeout = setTimeout(() => ctrl.abort(), 30000)
+  // A cold 2.5K-token intake plus JSON generation took ~30s on CPU before disk paging.
+  const timeout = setTimeout(() => ctrl.abort(), 120_000)
   try {
     const res = await serviceFetch(`${serverManager.llamaApiUrl()}/v1/chat/completions`, {
       method: 'POST',
@@ -576,11 +578,16 @@ function registerIpcHandlers() {
     const modelPath = modelManager.getModelPath()
     if (modelPath) loadModelArch(modelPath)
     const cfg = config.load()
-    return evaluateVariants(applyGpuPreferences(
+    const selectedResources = applyGpuPreferences(
       await detectForRecommendation(),
       override?.gpuMode ?? cfg.gpuMode,
       override?.gpuIndex ?? cfg.gpuIndex,
-    ))
+    )
+    const variants = evaluateVariants(selectedResources)
+    const pagingStatus = await serverManager.qwen4PagingStatus(selectedResources)
+    const canPage = pagingStatus === 'ready' || pagingStatus === 'pending'
+    return desktopCatalog(selectedResources, variants, canPage).map(v =>
+      v.family === 'qwen4-35b-a3b' ? {...v, pagingStatus, diskContext: canPage ? v.diskContext : undefined} : v)
   })
 
   ipcMain.handle('get-model-families', () => MODEL_FAMILIES)
@@ -741,14 +748,14 @@ function registerIpcHandlers() {
   const manualBackendUpdater = new ManualBackendUpdater({
     hasActiveTasks: isAgentRunning, isRunning: serverManager.isRunning,
     stop: serverManager.stop,
-    install: async () => {
+    install: async (cudaOnly) => {
       if (!mainWindow) throw new Error('No window')
-      return serverManager.updateBinary(mainWindow)
+      return serverManager.updateBinary(mainWindow,cudaOnly)
     },
     restart: bootServer,
   })
   // Only an explicit user action calls this IPC. Preserve whether the server was on.
-  ipcMain.handle('update-llama', () => manualBackendUpdater.run())
+  ipcMain.handle('update-llama', (_e, target) => manualBackendUpdater.run(target === 'cuda'))
 
   // Window control handlers (frameless window)
   ipcMain.on('win-minimize', () => mainWindow?.minimize())
@@ -761,10 +768,11 @@ function registerIpcHandlers() {
 
   ipcMain.handle('get-status', async () => {
     const running = serverManager.isRunning()
+    const modelPath = modelManager.getModelPath()
     return {
       serverRunning: running,
-      modelDownloaded: modelManager.isDownloaded(),
-      modelPath: modelManager.getModelPath(),
+      modelDownloaded: Boolean(modelPath),
+      modelPath,
       llamaReady: serverManager.isReady(),
       serverHealth: running ? await serverManager.health() : { status: 'stopped' },
     }
@@ -993,8 +1001,7 @@ function registerIpcHandlers() {
           const gateScores = spec.gateScores ?? {}
           base.run = {
             outputDir,
-            reportPath: path.join(runDir, 'report.md'),
-            reportReady: fs.existsSync(path.join(runDir, 'report.md')),
+            ...researchReportFile(runDir),
             topic: spec.topic ?? (() => { try { return planner.planQuestion(workspace, outputDir) } catch { return null } })(),
             state: spec.state,
             lastTool: spec.lastTool ?? null,
@@ -1096,18 +1103,8 @@ function registerIpcHandlers() {
       let topic: string | null = null
       try { topic = planner.planQuestion(workspace, outputDir) } catch {}
 
-      const reportPath = path.join(dir, 'report.md')
-      let hasReport = false, reportSize = 0, reportMtime = 0
-      try { const rs = fs.statSync(reportPath); hasReport = rs.isFile() && rs.size > 0; reportSize = rs.size; reportMtime = rs.mtimeMs } catch {}
-
       let planTotal = 0, planDone = 0
       try { const pr = planner.planProgress(planner.parsePlan(workspace, outputDir)); planTotal = pr.total; planDone = pr.done } catch {}
-
-      let blockers = 0
-      try {
-        const q = JSON.parse(fs.readFileSync(path.join(dir, 'quality-gates.json'), 'utf-8'))
-        blockers = (q.results || []).filter((r: any) => !r.passed).length
-      } catch {}
 
       runs.push({
         outputDir,
@@ -1115,16 +1112,12 @@ function registerIpcHandlers() {
         topic: (topic && topic.trim()) || name.replace(RUN_RE, '').replace(/[-_]+/g, ' ').trim() || name,
         createdAt,
         mtime: stat.mtimeMs,
-        hasReport,
-        reportPath,
-        reportSize,
-        reportMtime,
+        ...researchReportFile(dir),
         corpusTotal: countLines(dir, 'corpus.jsonl'),
         corpusSelected: countLines(dir, 'corpus.jsonl', (l) => l.includes('"screeningStatus":"selected"')),
         evidenceTotal: countLines(dir, 'evidence.jsonl'),
         planTotal,
         planDone,
-        blockers,
       })
     }
     runs.sort((a, b) => b.createdAt - a.createdAt || b.mtime - a.mtime)
@@ -1301,6 +1294,14 @@ function registerIpcHandlers() {
   ipcMain.handle('git-numstat', (_e, workspace: string) => git.getNumstat(workspace))
   ipcMain.handle('git-file-at-head', (_e, workspace: string, relativePath: string) => git.getFileContentAtHead(workspace, relativePath))
 
+  ipcMain.handle('import-chat-files', async (event, workspace: string, paths: string[]) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Invalid import sender')
+    }
+    const results = await importChatFiles(workspace, paths)
+    if (results.some(file => file.path)) scheduleWorkspaceChangedNotify()
+    return results
+  })
   ipcMain.handle('prepare-chat-attachments', (_e, workspace: string, paths: string[]) => prepareChatAttachments(workspace, paths))
 
   ipcMain.handle('read-file-content', async (_e, filePath: string) => {

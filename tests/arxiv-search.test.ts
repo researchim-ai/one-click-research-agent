@@ -84,3 +84,66 @@ it.each(['post-training quantization large language models 2-bit 4-bit quality s
   expect(fallback).not.toContain('OR ti:weight')
   expect(fallback).toContain('submittedDate:[202201010000 TO 202412312359]')
 })
+
+it('retains the named subject and review title on fallback for long acronym queries',()=>{
+ for (const topic of ['JEPA','GNN']) {
+  run.mockClear()
+  executeTool('search_arxiv',{query:topic+' survey review self-supervised learning predictive architecture',from_date:'2024-01-01'},process.cwd())
+  const broad=(run.mock.calls[1][1] as string[])[2]
+  expect(broad).toContain('all:'+topic.toLowerCase()+' AND (ti:survey OR ti:review')
+  expect(broad).not.toContain('OR all:predictive')
+  expect(broad).toContain('submittedDate:[202401010000')
+ }
+})
+
+it('keeps the method beyond the opening background and enriches a cached short abstract without renumbering',async()=>{
+  const {parseArxivResults,SourceTracker}=await import('../electron/sources')
+  const summary='Long introductory background. '.repeat(18)+'A hypernetwork converts feedback into low-rank updates.'
+  const [paper]=parseArxivResults('1. Test-time adaptation\n   Abstract: https://arxiv.org/abs/2611.34440\n   Summary: '+summary)
+  expect(paper.snippet).toBe(summary)
+  const tracker=new SourceTracker()
+  const id=tracker.add({...paper,snippet:summary.slice(0,200)})
+  expect(tracker.add(paper)).toBe(id)
+  expect(tracker.find(id)?.snippet).toBe(summary)
+})
+
+it.each(['search_semantic_scholar','search_pubmed','search_biorxiv'])('keeps late method details through %s formatting and tracking', async name=>{
+  const {extractSourcesFromToolResult}=await import('../electron/sources')
+  const abstract='Introductory background. '.repeat(22)+'A hypernetwork maps feedback to LoRA weights.'
+  const item={title:'Test-time learning',url:'https://example.org/study',doi:'10.1234/abc',abstract,abstractText:abstract}
+  run.mockReturnValue(JSON.stringify({data:[item],resultList:{result:[item]}}))
+  const result=executeTool(name,{query:'test-time learning'},process.cwd())
+  const sources=extractSourcesFromToolResult(name,result)
+  expect(sources).toHaveLength(1)
+  expect(sources[0].snippet).toBe(abstract)
+})
+
+it('honors Semantic Scholar Retry-After without blocking a managed research turn for repeated retries',()=>{
+  run.mockImplementationOnce(()=>{throw Object.assign(new Error('blocked'),{stderr:'HTTP 429; retry-after: 75'})})
+  const effect:import('../electron/context-projection').ResearchEffect={}
+  const start=Date.now()
+  const message=executeTool('search_semantic_scholar',{query:'learning systems',output_dir:'.research/test'},process.cwd(),undefined,effect)
+  expect(message).toContain('Error: Semantic Scholar unavailable')
+  expect(effect.searchPause?.retryAt).toBeGreaterThanOrEqual(start+75000)
+  expect(String(run.mock.calls.at(-1)?.[1])).toContain('retries: 0')
+})
+
+it('keeps the common planned subject in arXiv relaxation until the plan changes',async()=>{
+  const fs=await import('node:fs'),path=await import('node:path'),os=await import('node:os')
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const ws=fs.mkdtempSync(path.join(os.tmpdir(),'oca-subject-')),out='.research/ab'
+  try{
+    ensureResearchRunSpec(ws,out,{searchHints:[
+      {question:'Q1. Adaptation?',query:'hypernetwork adaptation'},
+      {question:'Q2. Transfer?',query:'hypernetwork skill transfer'}]})
+    for(const edited of [false,true]){
+      run.mockClear()
+      fs.writeFileSync(path.join(ws,out,'plan.md'),'- [ ] Q1. Adaptation?\n- [ ] Q2. '+(edited?'Deployment?':'Transfer?'))
+      executeTool('search_arxiv',{query:'hypernetwork skill transfer multi-task generalization',output_dir:out,
+        from_date:'2024-01-01',to_date:'2026-12-23'},ws)
+      const fallback=(run.mock.calls[1][1] as string[])[2]
+      expect(fallback.includes('all:hypernetwork AND (all:skill OR all:transfer')).toBe(!edited)
+      expect(fallback).toContain('submittedDate:[202401010000 TO 202612232359]')
+    }
+  }finally{fs.rmSync(ws,{recursive:true,force:true})}
+})

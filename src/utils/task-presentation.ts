@@ -42,7 +42,7 @@ export function taskCheckLabel(result: TaskCheckResult, language: 'ru' | 'en'): 
   }
 }
 export function taskReasonLabel(task: AgentTask, language: 'ru' | 'en'): string {
-  if (language === 'en') return task.reason
+  if (language === 'en' || (task.partialReportSaved && task.completion==='partial')) return task.reason
   switch (task.reasonCode) {
     case 'criteria_incomplete': return 'Остались незавершённые шаги, эксперименты или неподтверждённые критерии. Подробности — в плане и проверках ниже.'
     case 'search_loop': return 'Исследование приостановлено: повторные поиски не дают новых результатов. Материалы сохранены; нужен другой запрос или источник.'

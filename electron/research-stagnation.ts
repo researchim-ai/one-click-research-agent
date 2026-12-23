@@ -14,17 +14,22 @@ export class ResearchStagnationGuard {
     const resolved = path.resolve(workspace,file)
     const fulltext = path.join(resolveResearchDir(workspace,outputDir),'fulltext')
     if (!resolved.startsWith(fulltext+path.sep)) return false
-    const body = result.split('\n').filter(line => /^\s*\d+\|.*\S/.test(line)).map(line => line.replace(/^\s*\d+\|/,'')).join('\n')
-    if (!body.trim()) return false
-    // The observation ID/header changes on every call; only new source content
-    // counts. Re-reading the same range cannot keep a broken run alive forever.
-    if(this.inspections.size<512)this.inspections.add(resolved+'\0'+createHash('sha256').update(body).digest('hex'))
-    return true
+    // Overlapping windows must not reset stagnation simply because their
+    // boundaries differ. Keep bounded line digests, never full article text.
+    let inspected=false
+    for (const line of result.split('\n')) {
+      const text=line.match(/^\s*\d+\|(.+)$/)?.[1]?.trim()
+      if (!text) continue
+      inspected=true
+      if (this.inspections.size>=32768) break
+      this.inspections.add(createHash('sha256').update(resolved).update('\0').update(text).digest('hex'))
+    }
+    return inspected
   }
   observe(workspace: string, outputDir: string, blockers: string, discovery = ''): boolean {
     if (!blockers) { this.last=''; this.unchanged=0; return false }
     const hash=createHash('sha256').update(blockers).update('\0'+discovery)
-    hash.update(JSON.stringify([...this.inspections].sort()))
+    hash.update(String(this.inspections.size))
     const dir=resolveResearchDir(workspace,outputDir)
     for (const file of ['evidence.jsonl','corpus.jsonl']) {
       try {

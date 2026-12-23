@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { prepareChatAttachments } from '../electron/chat-attachments'
+import { importChatFiles, prepareChatAttachments } from '../electron/chat-attachments'
 import { attachmentPrompt } from '../src/utils/chat-attachments'
 
 const roots: string[] = []
@@ -65,4 +65,38 @@ it('does not reject UTF-8 characters cut by the bounded binary probe', async () 
   expect((await prepareChatAttachments(root,['invalid.txt']))[0].error).toBe('unsupported')
   await fs.writeFile(path.join(root,'incomplete.txt'),Buffer.concat([Buffer.alloc(4095,97),Buffer.from([0xd0])]))
   expect((await prepareChatAttachments(root,['incomplete.txt']))[0].error).toBe('unsupported')
+})
+
+it('copies external files without overwrites and reuses project files', async () => {
+  const root = await fixture(), folder = path.join(root,'attachments')
+  await fs.mkdir(folder)
+  const original = path.join(folder,'данные.csv')
+  const sources = [path.join(await fixture(),'данные.csv'),path.join(await fixture(),'данные.csv')]
+  await Promise.all([original,...sources].map((file,i)=>fs.writeFile(file,String(i))))
+  const results = await importChatFiles(root,[original,...sources])
+  expect(results.map(r=>r.name)).toEqual(['attachments/данные.csv','attachments/данные (2).csv','attachments/данные (3).csv'])
+  expect(await Promise.all(results.map(r=>fs.readFile(r.path!,'utf8')))).toEqual(['0','1','2'])
+  const prepared = await prepareChatAttachments(root,results.map(r=>r.path!))
+  expect(prepared.map(r=>r.attachment?.path)).toEqual(results.map(r=>r.name))
+  await fs.writeFile(sources[0],'changed')
+  expect(await fs.readFile(results[1].path!,'utf8')).toBe('1')
+})
+
+it('rejects invalid imports individually before copying',async()=>{
+  const root = await fixture(), dir = await fixture()
+  const image = path.join(dir,'bad.png'), paper = path.join(dir,'paper.md')
+  await fs.writeFile(image,'bad')
+  await fs.writeFile(paper,'text')
+  const results = await importChatFiles(root,[dir,image,paper])
+  expect(results.map(r=>r.error)).toEqual(['not_file','unsupported',undefined])
+  expect(await fs.readdir(path.join(root,'attachments'))).toEqual(['paper.md'])
+  await expect(importChatFiles(root,Array(33).fill(paper))).rejects.toThrow()
+})
+
+it('refuses a redirected attachments directory',async()=>{
+  const root = await fixture(), outside = await fixture(), file = path.join(await fixture(),'note.txt')
+  await fs.writeFile(file,'text')
+  await fs.symlink(outside,path.join(root,'attachments'),process.platform==='win32'?'junction':'dir')
+  expect((await importChatFiles(root,[file]))[0].error).toBe('copy_failed')
+  expect(await fs.readdir(outside)).toEqual([])
 })

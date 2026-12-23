@@ -14,7 +14,8 @@ vi.mock('https',()=>({default:{get:(url:string,_options:any,callback:any)=>{
   const q2=state.quant==='27-UD-Q2_K_XL'
   const first=q2?'Qwen3.8-27B-UD-Q2_K_XL.gguf':'UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf'
   const second=first.replace('00001-of','00002-of')
-  const payload=url.includes('/api/models/')?JSON.stringify({sha:'a'.repeat(40),siblings:q2?[{rfilename:first,size:10}]:[{rfilename:first,size:10},{rfilename:second,size:10}]}):'GGUF_PART!'
+  const lfs={sha256:'a65f0b331000c3bb203cd8580c83db7f0c63d0176cfa0ed2985eb113933d38cf'}
+  const payload=url.includes('/api/models/')?JSON.stringify({sha:'a'.repeat(40),siblings:q2?[{rfilename:first,size:10,lfs}]:[{rfilename:first,size:10,lfs},{rfilename:second,size:10,lfs}]}):'GGUF_PART!'
   queueMicrotask(()=>{
     const response:any=Readable.from([Buffer.from(payload)])
     response.statusCode=200;response.complete=true;response.headers={'content-length':String(Buffer.byteLength(payload))}
@@ -63,4 +64,27 @@ it('downloads an explicitly selected 27B Q2 artifact without checking inference 
  expect(state.urls.filter(u=>u.includes('/resolve/'))).toHaveLength(1)
  expect(state.urls.every(u=>u.includes('Qwen3.8-27B-GGUF'))).toBe(true)
  expect(model.isDownloaded()).toBe(true)
+})
+
+it('rejects truncated legacy shards even when both names and headers exist',async()=>{
+  const model=await import('../electron/model-manager')
+  for(const n of [1,2]) fs.writeFileSync(path.join(model.modelsDir(),`Qwen4-35B-A3B-UD-Q3_K_XL-0000${n}-of-00002.gguf`),'GGUF_PART!')
+  expect(model.getModelPath()).toBeNull()
+})
+
+it('promotes a complete .part offline from the pinned manifest and repairs only the damaged shard',async()=>{
+  const model=await import('../electron/model-manager')
+  const win:any={isDestroyed:()=>true}
+  const first=path.join(model.modelsDir(),'Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf')
+  fs.writeFileSync(first+'.part','GGUF_PART!')
+  await model.download(win)
+  expect(state.urls.filter(u=>u.includes('/resolve/'))).toHaveLength(1)
+  expect(model.isDownloaded()).toBe(true)
+  fs.writeFileSync(first,'GGUF_FAKE!')
+  fs.utimesSync(first,new Date(0),new Date(0))
+  expect(model.isDownloaded()).toBe(false)
+  await model.download(win)
+  expect(state.urls.filter(u=>u.includes('/resolve/'))).toHaveLength(2)
+  expect(fs.readFileSync(first,'utf8')).toBe('GGUF_PART!')
+  expect(model.getModelPath()).toBe(first)
 })

@@ -81,3 +81,12 @@ it('does not show an old task report or invented source counts while the new res
   await flush(()=>button('Открыть отчёт').click())
   expect(open).toHaveBeenCalledWith('C:\\project\\.research\\new\\report.md')
 })
+
+it('opens preliminary findings from the results pane without a passing final report',async()=>{
+  const open=vi.fn()
+  ;(window as any).api={getResearchDashboard:async()=>({run:{reportReady:false,partialReport:true,reportPath:'.research/run/partial-report.md'}})}
+  const props:any={workspace:'/project',sessionId:'partial',outputDir:'.research/run',task:null,busy:false,language:'ru',onOpenFile:open,onOverview:vi.fn(),onChecks:vi.fn(),onChanges:vi.fn()}
+  await mount(createElement(TaskResults,props))
+  await flush(()=>button('Предварительный отчёт').click())
+  expect(open).toHaveBeenCalledWith('/project/.research/run/partial-report.md')
+})

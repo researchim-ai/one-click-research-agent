@@ -70,13 +70,16 @@ export function restoreSynthesisCitationLinks(
   // Canonicalize it only when that exact URL identifies one supplied source.
   // An invented source ID must not be hidden by this display-label repair.
   const labeled = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (original, label: string, url: string) => {
-    if (/^[a-f0-9]{10}$/i.test(label)) return original;
+    if (/\b[a-f0-9]{10}\b/i.test(label)) return original;
     const links = byUrl.get(url);
     return links?.size === 1 ? [...links][0] : original;
   });
-  return labeled.replace(/\[([a-f0-9]{10})\](?!\()/g, (original, id: string) => {
-    const links = byId.get(id);
-    return links?.size === 1 ? [...links][0] : original;
+  // Qwen can group several sources in one bracket. Resolve the whole
+  // group or leave it intact for the validator to reject.
+  return labeled.replace(/\[\s*([a-f0-9]{10}(?:\s*[,;]\s*[a-f0-9]{10})*)\s*\](?!\()/g, (original, group: string) => {
+    const sources = group.split(/\s*[,;]\s*/).map(id => byId.get(id));
+    if (sources.some(links => links?.size !== 1)) return original;
+    return sources.map(links => [...links!][0]).join(", ");
   });
 }
 
@@ -94,6 +97,12 @@ function checkMultipliers(text: string, evidence: string) {
   for (const factor of factors(text)) {
     if (!supported.has(factor)) throw new Error("Unsupported multiplier or range: " + factor)
   }
+  // Check standalone percentages against the cited rows only. Intervals
+  // are validated separately below, including both endpoints as a pair.
+  const percentages = (s:string) => {
+    const plain = s.replace(/\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/g, "")
+    return [...plain.matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*%/gu)].map(m=>Number(m[1].replace(',','.')))
+  }
   // Decimal and percentage intervals also need a single source interval.
   // Never infer an envelope from results on different datasets or models.
   const ranges = (s:string) => {
@@ -106,6 +115,17 @@ function checkMultipliers(text: string, evidence: string) {
   for (const range of ranges(text)) {
     if (!intervals.has(range)) throw new Error("Unsupported numeric range: "+range)
   }
+  const observed = new Set(cited.flatMap(percentages))
+  for (const value of percentages(text)) {
+    if (!observed.has(value)) throw new Error("Unsupported percentage: "+value+"%")
+  }
+}
+
+// Reject a model-invented word that changes scripts mid-token. Do not
+// transliterate sources, alter citations or reject a separate foreign name.
+function corruptedWord(text:string, evidence:string) {
+  const words=text.match(/[\p{Script=Cyrillic}\p{Script=Han}]+/gu) ?? []
+  return words.some(w=>/\p{Script=Cyrillic}/u.test(w) && /\p{Script=Han}/u.test(w) && !evidence.includes(w))
 }
 
 export function parseGroundedSynthesis(
@@ -134,7 +154,10 @@ export function parseGroundedSynthesis(
       : "";
   if (!conclusion || !hasGroundedSynthesisCitations(tldr, conclusion, evidence))
     throw new Error("Missing, renamed or unknown source citations");
-  for (const item of [...tldr, conclusion]) checkMultipliers(item, evidence)
+  for (const item of [...tldr, conclusion]) {
+    if (corruptedWord(item,evidence)) throw new Error('Rewrite mixed-script words in the report language')
+    checkMultipliers(item, evidence)
+  }
   return { tldr, conclusion, ...(Array.isArray(obj.comparisons) ? {comparisons:obj.comparisons} : {}) };
 }
 
@@ -170,7 +193,7 @@ export function comparisonBlock(input: unknown, evidence: string, ru: boolean, d
     const key=[a.source,b.source].sort().join('/')
     const reason=typeof pair.reason==='string' ? pair.reason.replace(/\s+/g,' ').trim() : ''
     if (seen.has(key) || reason.length<12 || reason.length>480 || /[<>\[\]`]|https?:|www\./i.test(reason)) continue
-    if (!groundedReason(reason, a.claim+'\n'+b.claim)) continue
+    if (corruptedWord(reason,evidence) || !groundedReason(reason, a.claim+'\n'+b.claim)) continue
     const label=pair.relation==='different_settings' ? (ru?'Разные условия':'Different settings')
       : pair.relation==='divergent' ? (ru?'Возможное расхождение':'Possible disagreement')
       : pair.relation==='consistent' ? (ru?'Сходные результаты':'Consistent findings') : ''
@@ -180,4 +203,72 @@ export function comparisonBlock(input: unknown, evidence: string, ru: boolean, d
     if (seen.size===3) break
   }
   return lines.length ? [ru?'## Сопоставление результатов':'## Comparing results','',...lines] : []
+}
+
+// A reviewer can narrow a takeaway using its own sources or answer a plan
+// question using that question's rows. It cannot introduce new references.
+export function reviewSynthesis(
+  draft: { tldr:string[]; conclusion:string }, evidence:string, response:string,
+) {
+  const tldr = [...draft.tldr]
+  let conclusion = draft.conclusion
+  const answers = new Map<string,string>()
+  const rows = evidence.split('\n').filter(line => /^\[Q\d+\] \[C-/.test(line))
+  let review: unknown
+  const start = response.indexOf('{')
+  const end = response.lastIndexOf('}')
+  if (start < 0) return { tldr, conclusion, answers }
+  if (end > start) {
+    try { review = JSON.parse(response.slice(start,end+1)) }
+    catch { return { tldr, conclusion, answers } }
+  } else {
+    // Only the optional flat review may be truncated. Keep a prefix ending
+    // at a complete JSON member; never close strings or accept partial text.
+    let boundary = response.length
+    for (let i=0; i<32; i++) {
+      boundary = response.lastIndexOf(',',boundary-1)
+      if (boundary <= start) break
+      try { review = JSON.parse(response.slice(start,boundary)+'}'); break }
+      catch { /* comma inside the unfinished string */ }
+    }
+  }
+  if (!review || Array.isArray(review) || typeof review !== 'object') return { tldr, conclusion, answers }
+  for (const [key, value] of Object.entries(review)) {
+    if (typeof value !== 'string' || value.length > 1200 || value.trim().length < 20) continue
+    const question = /^Q[1-9]\d*$/.test(key)
+    const index = /^T[1-9]\d*$/.test(key) ? Number(key.slice(1))-1 : -1
+    const original = key === 'conclusion' ? conclusion : tldr[index]
+    if (!question && !original) continue
+    const links: string[] = original?.match(/\[[a-f0-9]{10}\]\(https?:\/\/[^\s)]+\)/g) ?? []
+    const relevant = rows.filter(line => question ? line.startsWith('['+key+'] ') : links.some(link=>line.includes(link))).join('\n')
+    if (!relevant || corruptedWord(value,relevant)) continue
+    const revised = restoreSynthesisCitationLinks(value.replace(/\s+/g,' ').trim(),relevant)
+    if (!hasGroundedSynthesisCitations([revised],revised,relevant)) continue
+    if (!question && (revised.match(/\[[^\]]+\]\(https?:\/\/[^\s)]+\)/g) ?? []).some(link=>!links.includes(link))) continue
+    try { checkMultipliers(revised,relevant) } catch { continue }
+    if (question) answers.set(key,revised)
+    else if (key === 'conclusion') conclusion = revised
+    else tldr[index] = revised
+  }
+  return { tldr, conclusion, answers }
+}
+
+export function unansweredSections(topic:string, evidence:string, answers:ReadonlyMap<string,string>) {
+  const groups = new Map<string,string>()
+  const lines = evidence.split('\n')
+  for (const question of topic.split('\n')) {
+    const id = question.match(/^(Q\d+) /)?.[1]
+    if (!id || answers.has(id)) continue
+    const entries = lines.flatMap((line,i)=>{
+      if (!line.startsWith('['+id+'] [C-')) return []
+      const context = lines[i-1]
+      // Only expose source IDs here. The comparison step also uses claim
+      // IDs, which small models otherwise copy as citations.
+      const sourceLine = line.replace(/^\[Q\d+\] \[C-[\w-]+\]\s*/, '')
+        .replace(/\[([a-f0-9]{10})\]\(https?:\/\/[^\s)]+\)/g, '[$1]')
+      return [context?.startsWith('Context ') ? context+'\n'+sourceLine : sourceLine]
+    }).slice(0,3)
+    if (entries.length) groups.set(id,[question,...entries].join('\n'))
+  }
+  return groups
 }

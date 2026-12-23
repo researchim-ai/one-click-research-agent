@@ -1,8 +1,8 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
-import { loadCorpus } from './corpus'
-import { loadEvidence } from './evidence'
+import { isFullTextRead, loadCorpus } from './corpus'
+import { loadActiveEvidence } from './evidence'
 import { resolveResearchDir } from '../research-paths'
 
 export interface IdeaCard {
@@ -53,7 +53,7 @@ export function scoutIdeas(workspace: string, topic: string, maxIdeas?: number, 
   if (!q) return 'Error: topic is required.'
   const limit = Math.max(1, Math.min(10, Number(maxIdeas) || 5))
   const corpus = loadCorpus(workspace, outputDir).slice(0, 30)
-  const evidence = loadEvidence(workspace, outputDir).slice(0, 30)
+  const evidence = loadActiveEvidence(workspace, outputDir).slice(0, 30)
   const themes = new Map<string, number>()
   for (const item of corpus) {
     for (const token of item.title.toLowerCase().split(/[^a-zа-я0-9]+/i).filter((t) => t.length > 5)) {
@@ -107,4 +107,22 @@ function formatIdeas(ideas: IdeaCard[]): string {
     `   Sources: ${idea.sources.join(', ') || 'none'}`,
     `   Next: ${idea.nextSteps.join(' | ')}`,
   ].join('\n')).join('\n\n')
+}
+
+
+// A managed ideas deliverable needs a testable hypothesis linked to actual
+// findings. Keyword-based brainstorming alone is not evidence of delivery.
+export function ideaDeliverable(workspace:string,dir:string) {
+  const sources=new Set(loadCorpus(workspace,dir).filter(e=>e.screeningStatus==='selected' &&
+    e.pinnedStatus!=='rejected' && isFullTextRead(e)).map(e=>e.id))
+  const observations=loadActiveEvidence(workspace,dir).flatMap(e=>{
+    const ids=e.corpusIds?.filter(id=>sources.has(id))
+    return e.status==='supported' && ids?.length ? [{ids,claim:e.claim.slice(0,320)}] : []
+  })
+  const ids=new Set(observations.flatMap(e=>e.ids))
+  const text=(s:unknown)=>typeof s==='string' && !!s.trim()
+  const cards=loadIdeas(workspace,dir).filter(card=>text(card?.hypothesis) && text(card.rationale) && text(card.title) &&
+    Array.isArray(card.nextSteps) && card.nextSteps.some(text) && Array.isArray(card.sources) &&
+    card.sources.length && card.sources.every(id=>ids.has(id)))
+  return {cards,observations}
 }

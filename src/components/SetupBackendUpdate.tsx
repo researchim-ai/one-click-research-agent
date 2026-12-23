@@ -32,6 +32,7 @@ export function SetupBackendUpdate({
   const ru = language === "ru";
   const [info, setInfo] = useState<{
     installed: boolean;
+    variant?: string | null;
     tag: string | null;
   } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,7 +60,7 @@ export function SetupBackendUpdate({
   const incompatible =
     quant.startsWith("4-") && isKnownUnsupportedQwen4Backend(info?.tag);
 
-  async function update() {
+  async function update(target?: "cuda") {
     if (locked.current || disabled) return;
     locked.current = true;
     infoRequest.current++;
@@ -71,9 +72,9 @@ export function SetupBackendUpdate({
     let off: (() => void) | undefined;
     try {
       off = window.api.onBuildStatus(setProgress);
-      const result = await window.api.updateLlama();
+      const result = target ? await window.api.updateLlama(target) : await window.api.updateLlama();
       infoRequest.current++;
-      setInfo({ installed: true, tag: result.tag });
+      setInfo({ installed: true, tag: result.tag, variant: result.variant });
       onTag(result.tag);
       setDone(true);
       onUpdated(result.tag);
@@ -110,6 +111,7 @@ export function SetupBackendUpdate({
                     ? "не установлен"
                     : "not installed")}
             </span>
+            {info?.variant && ` · ${info.variant}`}
           </p>
         </div>
       </div>
@@ -120,7 +122,7 @@ export function SetupBackendUpdate({
             : `Qwen4 needs b${QWEN4_MIN_BACKEND_BUILD} or newer.`}
         </p>
       )}
-      <button type="button" onClick={update} disabled={disabled || busy}>
+      <button type="button" onClick={() => void update()} disabled={disabled || busy}>
         {busy
           ? ru
             ? "Обновление движка…"
@@ -129,11 +131,16 @@ export function SetupBackendUpdate({
             ? "Обновить llama-server"
             : "Update llama-server"}
       </button>
-      <p className="setup-engine-note">
-        {ru
-          ? "Только по вашей команде. Модели сохраняются."
-          : "Updates only on request. Models are kept."}
-      </p>
+      {info?.installed && /^win-(cpu|vulkan)-/.test(info.variant ?? "") && (
+        <>
+          {info.variant?.startsWith("win-cpu-") && (
+            <p className="setup-engine-warning">{ru ? "Генерация на процессоре" : "CPU generation"}</p>
+          )}
+          <button type="button" disabled={disabled || busy} onClick={() => void update("cuda")}>
+            {ru ? "Установить CUDA для NVIDIA" : "Install CUDA for NVIDIA"}
+          </button>
+        </>
+      )}
       {busy && (
         <p role="status" className="setup-engine-status">
           {progress ||

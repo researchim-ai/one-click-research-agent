@@ -1,4 +1,4 @@
-import { AUTOMATIC_CONTEXT_TARGET, initialGpuIndex } from '../model-selection'
+import { DEFAULT_QUANT, AUTOMATIC_CONTEXT_TARGET, initialGpuIndex, usesCompactCudaProfile } from '../model-selection'
 import { execFile, execFileSync } from 'child_process'
 import os from 'os'
 import fs from 'fs'
@@ -133,6 +133,7 @@ function assembleResources(gpus: GpuInfo[], cuda: string, graphics: string, memo
     cudaAvailable: gpus.some(g => g.backend === 'cuda' || /nvidia|geforce|quadro|tesla|rtx/i.test(g.name)),
     cudaVersion: cuda.match(/CUDA Version:\s*(\d+\.\d+)/)?.[1] ?? null,
     hasAmdGpu: /amd|radeon|advanced micro/i.test(graphicsNames),
+    hasNvidiaGpu: /nvidia|geforce|quadro|tesla|\brtx\b/i.test(graphicsNames),
     hasVulkanGpu: /amd|radeon|intel|nvidia|geforce|adreno|qualcomm/i.test(graphicsNames),
     totalVramMb: gpus.reduce((s, g) => s + g.vramTotalMb, 0),
     platform: process.platform,
@@ -159,9 +160,9 @@ export function applyGpuPreferences(
   }
 }
 
-export function pickBinaryVariant(res: SystemResources): BinarySelection {
+export function pickBinaryVariant(res: SystemResources, cudaOnly = false): BinarySelection {
   const { platform, arch, cudaVersion, hasAmdGpu, gpus } = res
-  const hasNvidia = gpus.some(g => g.backend === 'cuda' || /nvidia|geforce|quadro|tesla|rtx/i.test(g.name))
+  const hasNvidia = cudaOnly || res.hasNvidiaGpu || gpus.some(g => g.backend === 'cuda' || /nvidia|geforce|quadro|tesla|rtx/i.test(g.name))
 
   if (platform === 'darwin') {
     const variant = arch === 'arm64' ? 'macos-arm64' : 'macos-x64'
@@ -186,7 +187,7 @@ export function pickBinaryVariant(res: SystemResources): BinarySelection {
       const cudaFallback = major >= 13 ? `win-cuda-12-${arch}` : `win-cuda-13-${arch}`
       return {
         primary,
-        fallbacks: [cudaFallback, `win-vulkan-${arch}`, `win-cpu-${arch}`],
+        fallbacks: cudaOnly ? [cudaFallback] : [cudaFallback, `win-vulkan-${arch}`, `win-cpu-${arch}`],
         needsCudart: true,
       }
     }
@@ -261,11 +262,10 @@ export const MODEL_FAMILIES: ModelFamily[] = [
     label: 'Qwen4-35B-A3B',
     description: 'MoE 35B (A3B) + n-gram-веса; нужен llama.cpp с qwen4exp. Размер включает все части.',
     repoId: REPO_4_35B,
-    defaultQuant: '4-UD-Q3_K_XL',
+    defaultQuant: DEFAULT_QUANT,
+    recommended: true,
     filenameTag: 'qwen4-35b-a3b',
   },
-  // Keep the measured dense-27B profile as the default. Adding Qwen4 must not
-  // silently change the user's model before its inference quality is measured.
   {
     id: FAMILY_QWEN38_27B,
     label: 'Qwen3.8-27B',
@@ -273,7 +273,6 @@ export const MODEL_FAMILIES: ModelFamily[] = [
     repoId: REPO_27B,
     defaultQuant: '27-UD-Q4_K_XL',
     filenameTag: '3.8-27b',
-    recommended: true,
   },
 ]
 
@@ -353,7 +352,11 @@ export function memoryBudgets(res: SystemResources) {
 function diskContextFor(res: SystemResources, quant: string | undefined, budget: ReturnType<typeof memoryBudgets>) {
   if (quant !== '4-UD-Q3_K_XL' || budget.shared || res.gpus.length !== 1 ||
       !res.cudaAvailable || res.gpus[0].backend === 'vulkan' ||
-      budget.gpuMb < 6144 || budget.ramMb < 10240) return undefined
+      budget.gpuMb < 6144) return undefined
+  // Larger dedicated cards can absorb some of the host working set.
+  // Keep the combined 128K threshold and a separate floor for the OS.
+  const canShift = usesCompactCudaProfile(res) && budget.gpuMb >= 10240 && budget.capacityMb >= 20224
+  if (budget.ramMb < (canShift ? 8192 : 10240)) return undefined
   // Approximate the measured 12 GiB host + 6400 MiB GPU working set,
   // keeping 1536 MiB of free device memory for display and overhead.
   const target = budget.capacityMb >= 12288 + 6400 + 1536 ? AUTOMATIC_CONTEXT_TARGET : 32768
@@ -413,7 +416,7 @@ export function evaluateVariants(res: SystemResources): ModelVariantInfo[] {
     ?? results.filter(v => v.fits).sort((a,b) => a.sizeMb-b.sizeMb)[0]
   if (choice) choice.recommended = true
 
-  return results
+  return results.sort((a,b) => Number(b.quant === DEFAULT_QUANT) - Number(a.quant === DEFAULT_QUANT))
 }
 
 // ---------------------------------------------------------------------------
@@ -652,8 +655,7 @@ function selectMaximumContextPreset(
 
 function selectPreset(ramTotalMb: number, freeVramMb: number, isLaptop: boolean): Preset {
   const defaultVariant =
-    MODEL_VARIANTS.find((v) => v.family === FAMILY_QWEN38_27B && v.quant === '27-UD-Q4_K_XL')
-    ?? MODEL_VARIANTS.find((v) => v.family === FAMILY_QWEN4_35B && v.quant === '4-UD-Q3_K_XL')
+    MODEL_VARIANTS.find(v => v.quant === DEFAULT_QUANT)
     ?? MODEL_VARIANTS[0]
   const memMb = modelMemoryMb(defaultVariant)
   const layMb = layerVramMb(defaultVariant)

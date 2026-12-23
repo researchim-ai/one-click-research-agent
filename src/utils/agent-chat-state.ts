@@ -7,6 +7,7 @@ export interface ChatState {
   runId?: string
   messages: ChatMessage[]; counter: number; assistantId?: string; busy: boolean; started: number
   queue: QueuedMessage[]; activity: AgentActivity | null
+  prefill?: AgentEvent['prefill']
   context: AgentEvent['contextUsage'] | null; tokensPerSecond: number | null
 }
 export function emptyChat(): ChatState { return { jobs: [], messages: [], counter: 0, busy: false, started: 0, queue: [], activity: null, context: null, tokensPerSecond: null } }
@@ -28,13 +29,21 @@ export function applyChatEvent(state: ChatState, ev: AgentEvent): ChatState {
   switch (ev.type) {
     case 'job_update': if (ev.job) next.jobs = [...state.jobs.filter(j => j.id !== ev.job!.id), { ...ev.job }].slice(-20); break
     case 'thinking': { const a = assistant(); a.thinking = (a.thinking ?? '') + (ev.content ?? ''); break }
-    case 'response': { const a = assistant(); if (ev.content) a.content = ev.content; if (ev.done) { a.done = true; next.activity = null }; break }
+    case 'response': {
+      const a = assistant()
+      if (ev.planCheckpoint) {
+        a.planCheckpoint = ev.planCheckpoint
+        a.content = ev.planCheckpoint.intro
+      } else if (ev.content) a.content = ev.content
+      if (ev.done) { a.done = true; next.activity = null }
+      break
+    }
     case 'tool_streaming': { const a = assistant(); a.streamingFile = ev.done ? undefined : { toolName: ev.name ?? '', path: ev.toolStreamPath ?? '', content: ev.toolStreamContent ?? '', done: false }; break }
     case 'new_turn': { const a = assistant(); a.done = true; next.assistantId = undefined; assistant(); break }
     case 'tool_call': { const a = assistant(); a.toolCalls = [...(a.toolCalls ?? []), { name: ev.name ?? '', args: ev.args ?? {}, startedAt: Date.now() }]; break }
     case 'command_approval': {
       if (ev.approvalId && next.messages.some(m => m.toolCalls?.some(t => t.approvalId === ev.approvalId))) break
-      const a = assistant(); let tc = a.toolCalls?.slice().reverse().find(t => t.name === ev.name && !t.approvalId); if (!tc) { tc = { name: ev.name ?? '', args: ev.args ?? {}, startedAt: Date.now() }; a.toolCalls = [...(a.toolCalls ?? []), tc] }; tc.approvalId = ev.approvalId; tc.approvalStatus = 'pending'; break }
+      const a = assistant(); let tc = a.toolCalls?.slice().reverse().find(t => t.name === ev.name && !t.approvalId); if (!tc) { tc = { name: ev.name ?? '', args: ev.args ?? {}, startedAt: Date.now() }; a.toolCalls = [...(a.toolCalls ?? []), tc] }; if (ev.args) tc.args = ev.args; tc.approvalId = ev.approvalId; tc.approvalStatus = 'pending'; break }
     case 'command_progress':
     case 'tool_outcome': {
       // Streaming updates must never create a new turn or revive a finished call.
@@ -45,17 +54,32 @@ export function applyChatEvent(state: ChatState, ev: AgentEvent): ChatState {
       else if (ev.commandProgress) tc.progress = { ...ev.commandProgress, stdout: ev.commandProgress.stdout.slice(-4000), stderr: ev.commandProgress.stderr.slice(-4000) }
       break
     }
-    case 'tool_result': { const a = assistant(); const tc = a.toolCalls?.slice().reverse().find(t => t.name === ev.name && t.result === undefined); if (tc) { tc.result = ev.result; tc.endedAt = Date.now(); tc.durationMs = tc.progress?.elapsedMs ?? (tc.startedAt !== undefined ? tc.endedAt - tc.startedAt : undefined); tc.progress = undefined }; break }
+    case 'tool_result': {
+      const tc = assistant().toolCalls?.slice().reverse().find(t => t.name === ev.name && t.result === undefined)
+      if (!tc) break
+      tc.result = ev.result
+      if (ev.searchDisposition) {
+        tc.searchDisposition = ev.searchDisposition
+        tc.failed = false
+      }
+      tc.endedAt = Date.now()
+      tc.durationMs = tc.progress?.elapsedMs ?? (tc.startedAt !== undefined ? tc.endedAt - tc.startedAt : undefined)
+      tc.progress = undefined
+      break
+    }
     case 'status': if (!/Supervisor: автоматическая пауза|^\[Supervisor pause @ iteration/i.test(ev.content ?? '')) next.messages.push({ id: id(), role: 'status', content: ev.content ?? '' }); break
     case 'error': next.messages.push({ id: id(), role: 'status', content: `⚠ ${ev.content}` }); break
     case 'inbox': next.queue = ev.inbox ?? []; break
     case 'inbox_applied': next.messages.push(...(ev.inbox ?? []).map(q => ({ id: id(), role: 'user' as const, content: q.text }))); break
     case 'context_usage': next.context = ev.contextUsage ?? null; break
-    case 'stream_stats': next.tokensPerSecond = ev.tokensPerSecond ?? null; break
+    case 'stream_stats':
+      next.tokensPerSecond = ev.tokensPerSecond ?? null
+      if (ev.prefill || ev.tokensPerSecond === 0) next.prefill = ev.prefill
+      break
     case 'agent_activity': next.activity = ev.activity ?? null; break
     case 'corpus_selection': {
       if (!ev.corpusSelection) break
-      const reverseIndex = next.messages.slice().reverse().findIndex(m => !!m.corpusSelection)
+      const reverseIndex = next.messages.slice().reverse().findIndex(m => m.corpusSelection?.outputDir === ev.corpusSelection!.outputDir)
       const index = reverseIndex < 0 ? -1 : next.messages.length - 1 - reverseIndex
       if (index >= 0) next.messages[index] = { ...next.messages[index], corpusSelection: ev.corpusSelection }
       else next.messages.push({ id: id(), role: 'status', content: '', corpusSelection: ev.corpusSelection })

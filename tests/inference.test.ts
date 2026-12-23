@@ -4,7 +4,7 @@ import os from 'os'
 import path from 'path'
 import { deriveArchInfo, defaultArchInfo, readGGUFMetadata } from '../electron/gguf'
 import { applyGpuPreferences, computeOptimalArgs, evaluateVariants, pickBinaryVariant } from '../electron/resources'
-import { inferenceFlags, physicalBatchSize, validateDflashMetadata } from '../electron/inference-options'
+import { diskMicrobatch, inferenceFlags, physicalBatchSize, validateDflashMetadata } from '../electron/inference-options'
 import { hasBinaryAssets, resolveAsset } from '../electron/llama-release'
 import { makeKey } from '../electron/search-cache'
 import type { SystemResources } from '../electron/types'
@@ -180,5 +180,19 @@ describe('server and CUDA runtime asset isolation',()=>{
   it('does not let a newer runtime-only minor release mask an available server',()=>{
     const newer={name:'cudart-llama-b1-bin-ubuntu-cuda-12.9-x64.tar.gz',browser_download_url:'https://example.invalid/runtime',size:1}
     expect(resolveAsset([newer,...assets],'ubuntu-cuda-12-x64')?.variant).toBe('ubuntu-cuda-12.8-x64')
+  })
+})
+
+describe('SSD Q3 microbatch under host memory pressure', () => {
+  it.each([16384,32768,65536,131072])('keeps the full requested %i window and permits explicit overrides', ctx => {
+    const automatic = diskMicrobatch(true, 11136, 4608, ctx)
+    expect(automatic).toBe(1024)
+    expect(physicalBatchSize('cuda', 128, 11136)).toBe(128)
+  })
+  it('does not extend the measured settings to smaller GPUs, longer contexts or other models', () => {
+    expect(diskMicrobatch(true, 11135, 4608, 131072)).toBe(256)
+    expect(diskMicrobatch(true, 11264, 4608, 262144)).toBe(256)
+    expect(diskMicrobatch(false, 11264, 4608, 131072)).toBe(256)
+    expect(diskMicrobatch(true, 11264, 4095, 131072)).toBe(256)
   })
 })

@@ -51,3 +51,62 @@ export async function prepareChatAttachments(workspace: string, paths: string[])
     } catch { return { requestedPath, error: 'unavailable' as const } }
   }))
 }
+
+export interface ImportedFile {
+  name: string
+  path?: string
+  error?: ChatAttachmentResult['error'] | 'copy_failed'
+}
+
+/** Only accepts paths resolved from native File objects by the preload.
+ * Return project paths and display names, never the source directory. */
+export async function importChatFiles(workspace: string, paths: string[]): Promise<ImportedFile[]> {
+  if (typeof workspace !== 'string' || !path.isAbsolute(workspace) || !Array.isArray(paths) ||
+      paths.length > 32 || paths.some(p => typeof p !== 'string' || p.length > 4096)) {
+    throw new Error('Invalid file import')
+  }
+  const root = await fs.realpath(workspace)
+  const folder = path.join(root, 'attachments')
+  const results: ImportedFile[] = []
+  // Serial copies keep names deterministic when different files share a basename.
+  for (const source of new Set(paths)) {
+    const name = path.basename(source)
+    try {
+      if (!path.isAbsolute(source) || !name || !(await fs.lstat(source)).isFile()) {
+        results.push({name,error:'not_file'})
+        continue
+      }
+      const file = await fs.realpath(source)
+      const local = inside(root, file)
+      const [check] = await prepareChatAttachments(local ? root : path.dirname(file), [file])
+      if (!check.attachment) {
+        results.push({name,error:check.error ?? 'unavailable'})
+        continue
+      }
+      if (local) {
+        results.push({name:check.attachment.path,path:path.resolve(workspace,check.attachment.path)})
+        continue
+      }
+      try { await fs.mkdir(folder) }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err }
+      const directory = await fs.lstat(folder)
+      if (!directory.isDirectory() || directory.isSymbolicLink() || !inside(root,await fs.realpath(folder))) {
+        results.push({name,error:'copy_failed'})
+        continue
+      }
+      const parsed = path.parse(name)
+      for (let n=1; ; n++) {
+        const candidate = n === 1 ? name : `${parsed.name} (${n})${parsed.ext}`
+        const target = path.join(folder,candidate)
+        try {
+          await fs.copyFile(file,target,fs.constants.COPYFILE_EXCL)
+          results.push({name:'attachments/'+candidate,path:path.join(workspace,'attachments',candidate)})
+          break
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+        }
+      }
+    } catch { results.push({name,error:'copy_failed'}) }
+  }
+  return results
+}

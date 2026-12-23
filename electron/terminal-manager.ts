@@ -1,6 +1,6 @@
 import os from 'os'
 import { BrowserWindow } from 'electron'
-import { nativePtyEntry } from './native-pty-path'
+import { nativePtyEntry, windowsPowerShell } from './native-pty-path'
 
 let ptyModule: typeof import('node-pty') | null = null
 
@@ -20,7 +20,7 @@ const terminals = new Map<string, ManagedTerminal>()
 let counter = 0
 
 function defaultShell(): string {
-  if (process.platform === 'win32') return 'powershell.exe'
+  if (process.platform === 'win32') return windowsPowerShell(process.env.SystemRoot || process.env.windir)
   return process.env.SHELL || '/bin/bash'
 }
 

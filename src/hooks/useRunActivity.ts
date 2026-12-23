@@ -1,8 +1,8 @@
 import { useMemo } from 'react'
 import type { AgentActivity } from '../../electron/types'
 import type { ChatMessage } from './useAgent'
-import { toolFailed } from '../utils/tool-presentation'
-export type RunStepStatus = 'running' | 'ok' | 'failed' | 'degraded' | 'info' | 'interrupted'
+import { callState, countCalls } from '../utils/tool-activity'
+export type RunStepStatus = 'running' | 'ok' | 'failed' | 'degraded' | 'info' | 'interrupted' | 'skipped' | 'recovered'
 export interface RunStep {
   id:string;kind:'tool'|'note';name:string;status:RunStepStatus;startedAt:number;endedAt?:number;durationMs?:number;detail?:string
   args?:Record<string,unknown>;result?:string;noteKind?:'agent'|'status'
@@ -14,8 +14,7 @@ export function buildRunTimeline(messages:readonly ChatMessage[],busy:boolean):R
  const steps:RunStep[]=[]
  for(const message of messages){
   for(const [index,tool]of(message.toolCalls??[]).entries()){
-   const complete=tool.result!==undefined,interrupted=tool.interrupted||!complete&&!busy
-   const status:RunStepStatus=toolFailed(tool.result,tool.failed)?'failed':interrupted?'interrupted':complete?'ok':'running'
+   const status = callState(tool,busy)
    steps.push({id:`${message.id}:tool:${index}`,kind:'tool',name:tool.name,args:tool.args,result:tool.result,status,startedAt:tool.startedAt??0,endedAt:tool.endedAt,durationMs:tool.durationMs??tool.progress?.elapsedMs,
     detail:tool.result?.trim().split('\n').find(Boolean)?.slice(0,240)})
   }
@@ -26,10 +25,20 @@ export function buildRunTimeline(messages:readonly ChatMessage[],busy:boolean):R
 }
 export function useRunActivity(messages:readonly ChatMessage[],busy:boolean,activity:AgentActivity|null){
  const steps=useMemo(()=>buildRunTimeline(messages,busy),[messages,busy])
- const toolStats=useMemo(()=>{
-  const map=new Map<string,ToolStat>()
-  for(const step of steps){if(step.kind!=='tool')continue;const stat=map.get(step.name)??{name:step.name,total:0,failed:0,degraded:0};stat.total++;if(step.status==='failed')stat.failed++;if(step.status==='degraded'||step.status==='interrupted')stat.degraded++;map.set(step.name,stat)}
-  return [...map.values()].sort((a,b)=>b.failed-a.failed||b.total-a.total)
- },[steps])
- return{steps,currentPhase:busy?activity?.phase??'starting':null,activityLabel:busy?activity?.label??null:null,running:busy,failedCount:steps.filter(s=>s.status==='failed').length,toolStats}
+ // Timeline rendering is bounded. Counters include the whole conversation,
+ // and a status warning must not double-count a failed tool.
+ const {counts,toolStats}=useMemo(()=>{
+  const calls = messages.flatMap(m => m.toolCalls ?? [])
+  const map = new Map<string,ToolStat>()
+  for (const call of calls) {
+    const stat = map.get(call.name) ?? {name:call.name,total:0,failed:0,degraded:0}
+    const status = callState(call,busy)
+    stat.total++
+    if (status === 'failed') stat.failed++
+    if (status === 'interrupted') stat.degraded++
+    map.set(call.name,stat)
+  }
+  return {counts:countCalls(calls,busy),toolStats:[...map.values()].sort((a,b)=>b.failed-a.failed||b.total-a.total)}
+ },[messages,busy])
+ return {counts,steps,currentPhase:busy?activity?.phase??'starting':null,activityLabel:busy?activity?.label??null:null,running:busy,failedCount:counts.failed,toolStats}
 }

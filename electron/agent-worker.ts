@@ -90,7 +90,7 @@ function createWorkerBridge(payload: {
 }
 
 parentPort.on('message', async (msg: any) => {
-  if (msg.type === 'search-progress') { parentPort!.postMessage({ type: 'emit', event: { type: 'agent_activity', activity: { phase: 'tool_exec', label: msg.label } } }); return }
+  if (msg.type === 'search-progress') { pendingSearch.get(msg.id)?.timer.refresh(); parentPort!.postMessage({ type: 'emit', event: { type: 'agent_activity', activity: { phase: 'tool_exec', label: msg.label } } }); return }
   if (msg.type === 'search-result') { const pending = pendingSearch.get(msg.id); if (pending) { clearTimeout(pending.timer); pendingSearch.delete(msg.id); msg.error ? pending.reject(new Error(msg.error)) : pending.resolve(msg.status) }; return }
   if (msg.type === 'browser-result') {
     const pending = pendingBrowser.get(msg.id)
@@ -146,6 +146,9 @@ parentPort.on('message', async (msg: any) => {
       })
       const raw = await fs.promises.readFile(sessionPath, 'utf-8')
       session = JSON.parse(raw) as Session
+      // Desktop UI history is owned and merged by the main process. Do not
+      // clone it into every worker checkpoint and IPC update.
+      session.uiMessages = []
       parentPort!.postMessage({
         type: 'emit',
         event: {

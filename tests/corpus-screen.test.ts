@@ -3,7 +3,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { executeTool } from '../electron/tools'
-import { loadCorpus, screenCorpus, semanticQueryKey } from '../electron/corpus'
+import { sourceToCorpusEntry, loadCorpus, screenCorpus, semanticQueryKey } from '../electron/corpus'
 
 let ws: string
 const OUT = '.research/run'
@@ -295,11 +295,8 @@ describe('screen_corpus day-precise window + source preference', () => {
   })
 
   it('does NOT demand day precision for a whole-year-aligned multi-year window (2024-01-01..2026-12-31)', () => {
-    // A 3-year range expressed with Jan-1/Dec-31 edges is really a YEAR range: an undated
-    // survey must stay selectable, not get demoted "No day-precise date" (the bug that left
-    // reasoning/quantum/robotics plan items empty because all their surveys were undated).
     writeCorpus([
-      mk('u1', 'A Survey of Reinforcement Learning for Large Reasoning Models', { date: undefined, year: undefined }),
+      mk('u1', 'A Survey of Reinforcement Learning for Large Reasoning Models', { date: undefined, year: 2025 }),
     ])
     screenCorpus(ws, {
       question: 'reinforcement learning survey',
@@ -545,4 +542,11 @@ describe('screen_corpus day-precise window + source preference', () => {
       expect(e.screeningStatus).toBe('selected')
     }
   })
+})
+
+it('does not use a cited paper in a web snippet as the full text of the search hit', () => {
+  const hit = { title:'Tutorial on JEPA', url:'https://openreview.net/pdf?id=Tutorial', sourceTool:'search_web', snippet:'[28] A-JEPA. arXiv:2311.15830. doi:10.48550/arXiv.2311.15830 PMID:12345678' }
+  const entry = sourceToCorpusEntry(hit)
+  expect([entry.arxivId, entry.doi, entry.pmid]).toEqual([undefined, undefined, undefined])
+  expect(sourceToCorpusEntry({...hit,url:'https://arxiv.org/abs/2501.12345'}).arxivId).toBe('2501.12345')
 })

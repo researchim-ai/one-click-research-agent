@@ -1,7 +1,25 @@
+import type { EvidenceSaved } from './evidence'
+
+// In-process only. Never serialize a write receipt into an LLM request or
+// accept one from a saved transcript. Older replies stay visible on resume.
+export const evidenceReceipt = Symbol('evidenceReceipt')
+export const researchEffect = Symbol('researchEffect')
+export interface ResearchEffect {
+  report?: { dir:string; summary:string }
+  searchPause?: import('./search-dispatch').SearchPause
+  limitReached?: boolean
+  sources?: number
+  built?: boolean
+  screened?: boolean
+  audit?: { blockers: number, warnings: number }
+}
+
 /** Pure context projection. Authoritative research artifacts and in-flight durable
  * actions live outside this view. Never split a retained tool batch from its results.
  */
 export interface ContextMessage {
+  [researchEffect]?: ResearchEffect
+  [evidenceReceipt]?: Parameters<EvidenceSaved>[0]
   role: string
   content?: string
   tool_calls?: any[]
@@ -72,7 +90,16 @@ export function atomicContextGroups(messages: readonly ContextMessage[]): Contex
 /** For already normalized histories. With too few user turns, keep the latest two
  * atomic groups instead of walking beyond the end of the array or collapsing them.
  */
-export function recentContextBoundary(messages: readonly ContextMessage[], turns: number): number {
+export function recentContextBoundary(messages: readonly ContextMessage[], turns: number, maxToolTurns?: number): number {
+  // A single approved investigation may contain hundreds of tool exchanges.
+  // Count whole assistant batches, never individual parallel replies.
+  if (maxToolTurns && maxToolTurns > 0) {
+    let batches = 0
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'assistant' && messages[i].tool_calls?.length && ++batches === maxToolTurns)
+        return Math.max(i, recentContextBoundary(messages, turns))
+    }
+  }
   let users = 0
   for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'user' && ++users >= turns) return i
   const groups = groupsOfNormalized(messages)

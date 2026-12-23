@@ -375,3 +375,36 @@ it('announces report readiness only after fresh final checks and never restarts 
   fs.appendFileSync(path.join(ws,OUT,'report.md'),' changed')
   expect(status(ws,OUT,'en',true)).toBeNull()
 })
+
+it('only treats a review shortage as a limitation after targeted discovery and merge, never waiving other checks',async()=>{
+ const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+ writeCorpus([corpusEntry(1)])
+ const gates=()=>runQualityGates(ws,undefined,{outputDir:OUT,minSelected:12,minFullTextReads:8} as any).results
+ const review=()=>gates().find(g=>g.gate==='review_source_coverage')!
+ ensureResearchRunSpec(ws,OUT,{requestedThresholds:{reviewPolicy:'supplementary',requireQualityPass:true},searchCallsTotal:1,searchCallsAtLastBuild:1,searchSignatures:['search_arxiv|JEPA|']})
+ expect(review().passed).toBe(false)
+ ensureResearchRunSpec(ws,OUT,{searchSignatures:['search_arxiv|JEPA survey|'],searchCallsTotal:2})
+ expect(review().passed).toBe(false)
+ ensureResearchRunSpec(ws,OUT,{searchCallsAtLastBuild:2})
+ expect(review()).toMatchObject({passed:true,warnings:[expect.stringContaining('0/2')]})
+ expect(gates().filter(g=>!g.passed).map(g=>g.gate)).toEqual(expect.arrayContaining(['full_text_coverage','selected_corpus_minimum','evidence_base_integrity']))
+ ensureResearchRunSpec(ws,OUT,{requestedThresholds:{reviewPolicy:'required',requireQualityPass:false}})
+ expect(review().passed).toBe(false)
+ for(let i=0;i<8;i++)expect(applyGateEscapeValve(ws,OUT,[review()]).results[0].passed).toBe(false)
+})
+
+it('does not count unread selected surveys as an exhausted search',async()=>{
+ const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+ writeCorpus([corpusEntry(1,{publicationType:'survey',readStatus:'queued',status:'candidate'})])
+ ensureResearchRunSpec(ws,OUT,{requestedThresholds:{reviewPolicy:'supplementary'},searchCallsTotal:1,searchCallsAtLastBuild:1,searchSignatures:['search_arxiv|JEPA survey|']})
+ expect(runQualityGates(ws,undefined,{outputDir:OUT}).results.find(g=>g.gate==='review_source_coverage')?.passed).toBe(false)
+})
+
+it('does not count copies of the same claim toward the minimum evidence count',()=>{
+  writeCorpus([corpusEntry(1,{subQuestions:['Q1']})])
+  const rows=[1,2,3].map(i=>JSON.stringify({id:'C-'+i,claim:'The same finding.',planItemId:'Q1',
+    status:'supported',sourceIdxs:[],corpusIds:['c1'],confidence:'high',support:'supports'}))
+  fs.writeFileSync(path.join(ws,OUT,'evidence.jsonl'),rows.join('\n')+'\n')
+  const gates=runQualityGates(ws,undefined,{outputDir:OUT,minEvidence:3})
+  expect(gates.results.find(g=>g.gate==='evidence_coverage')).toMatchObject({passed:false,score:33})
+})

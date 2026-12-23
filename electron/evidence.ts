@@ -3,7 +3,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { getSourceTracker } from './sources'
-import { loadCorpus, saveCorpus, isFullTextRead, type CorpusEntry } from './corpus'
+import { isReviewLike, type CorpusScreenOptions, runScreenParams, violatesStrictCorpusDateWindow, loadCorpus, saveCorpus, isFullTextRead, type CorpusEntry } from './corpus'
 import { resolveResearchDir } from '../research-paths'
 
 export interface EvidenceClaim {
@@ -23,6 +23,8 @@ export interface EvidenceClaim {
   confidence: 'high' | 'medium' | 'low' | 'speculative'
   support: 'supports' | 'contradicts' | 'background' | 'weak'
   status: 'supported' | 'contested' | 'unsupported' | 'needs_review'
+  review?: import('./evidence-review').ClaimReview
+  deferredReason?: string
   notes?: string
   createdAt: number
 }
@@ -88,9 +90,17 @@ function annotateAbstractEvidence(row: EvidenceClaim, corpus: CorpusEntry[]): Ev
 /** Preserve rejected-source observations in the ledger, without using them to
  * satisfy completion checks or synthesize the current report. Unknown links stay
  * active so provenance checks still fail rather than silently hiding bad IDs. */
+// A bare corpus ID is not a substitute for an actual passage from the work.
+export function citedPlanSources(rows: EvidenceClaim[], question: string) {
+  return new Set(rows.filter(c => !c.deferredReason && c.status === 'supported' &&
+    (c.planItemId || c.topic) === question && c.support === 'supports' && c.quote?.trim() &&
+    c.corpusIds?.length === 1).map(c => c.corpusIds![0]))
+}
+
 export function loadActiveEvidence(workspace: string, outputDir?: string): EvidenceClaim[] {
-  const excluded = new Set(loadCorpus(workspace,outputDir).filter(e => e.pinnedStatus === 'rejected' || e.screeningStatus === 'rejected').map(e => e.id))
-  return loadEvidence(workspace,outputDir).filter(row => !(row.corpusIds ?? []).some(id => excluded.has(id)))
+  const params = runScreenParams(workspace, outputDir)
+  const excluded = new Set(loadCorpus(workspace,outputDir).filter(e => violatesStrictCorpusDateWindow(e, params) || e.pinnedStatus === 'rejected' || e.screeningStatus === 'rejected').map(e => e.id))
+  return loadEvidence(workspace,outputDir).filter(row => !row.deferredReason && !(row.corpusIds ?? []).some(id => excluded.has(id)))
 }
 
 /**
@@ -109,16 +119,17 @@ export function loadActiveEvidence(workspace: string, outputDir?: string): Evide
 export function reconcileSelectedFromEvidence(workspace: string, outputDir?: string): number {
   const evidenced = new Set<string>()
   for (const claim of loadEvidence(workspace, outputDir)) {
-    if (claim.status !== 'supported') continue
+    if (claim.deferredReason || claim.status !== 'supported') continue
     for (const cid of claim.corpusIds || []) if (cid) evidenced.add(cid)
   }
   if (evidenced.size === 0) return 0
   const corpus = loadCorpus(workspace, outputDir)
+  const params = runScreenParams(workspace, outputDir)
   let promoted = 0
   for (const entry of corpus) {
     const isRead = entry.readStatus === 'read' || entry.status === 'read'
     if (!isRead) continue
-    if (!evidenced.has(entry.id)) continue
+    if (!evidenced.has(entry.id) || violatesStrictCorpusDateWindow(entry, params)) continue
     if (entry.pinnedStatus === 'rejected') continue
     if (entry.screeningStatus === 'selected') continue
     entry.screeningStatus = 'selected'
@@ -140,6 +151,7 @@ export function saveEvidence(workspace: string, rows: EvidenceClaim[], outputDir
       id: row.id,
       claim: row.claim,
       status: row.status,
+      review: row.review,
       confidence: row.confidence,
       sources: row.sourceIdxs,
       corpusIds: row.corpusIds ?? [],
@@ -169,15 +181,59 @@ function supportedStatus(support: EvidenceClaim['support'], sourceIdxs: number[]
 
 export type EvidenceSaved = (change: {
   id: string
+  deferred?: boolean
   previous?: EvidenceClaim['status']
   status: EvidenceClaim['status']
 }) => void
+
+// Retrieval only. A matching phrase locates a passage, never proves a claim.
+// Bind each choice to this row and the current file so stale IDs fail closed.
+export function quoteRepairChoices(workspace: string, row: EvidenceClaim, corpus: CorpusEntry[]) {
+  const contested = row.status === 'contested' && row.support === 'contradicts'
+  if ((!contested && row.status !== 'needs_review') || !row.quote || row.corpusIds?.length !== 1) return
+  const entry = corpus.find(c => c.id === row.corpusIds![0])
+  if (!entry || entry.pinnedStatus === 'rejected' || entry.screeningStatus !== 'selected' || !isFullTextRead(entry)) return
+  // A contradiction is not a typo. An inspection token can only exclude
+  // this row. A correction must provide its own exact quote and support.
+  if (contested) {
+    const source = readLocalText(workspace, entry.localPath)
+    if (!source.trim()) return
+    const digest = crypto.createHash('sha256').update(JSON.stringify([row.id,entry.id,row.claim,row.quote,source])).digest('hex')
+    return {claim_id:row.id,corpus_ids:entry.id,plan_item_id:row.planItemId,claim:row.claim,
+      passage_id:'excerpt-contested-'+digest.slice(0,12),passage:'',previous_quote:row.quote.slice(0,1200)}
+  }
+  const issues = evidenceProvenanceFindings(workspace, row, [entry])
+  if (issues.length !== 1 || !['quote_not_found','title_only'].includes(issues[0].code)) return
+  const source = readLocalText(workspace, entry.localPath)
+  const body = source.replace(/^[\s\S]{0,3000}?\r?\n---\r?\n/, '')
+  const words = (s: string) => s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  const phrases = (tokens: string[]) => new Set(tokens.slice(4).map((_, i) => tokens.slice(i, i + 5).join(' ')))
+  const keys = phrases(words(row.quote.slice(0, 4000)))
+  if (!body.trim()) return
+  let best = '', score = 0
+  for (const paragraph of (keys.size && issues[0].code!=='title_only' ? body.split(/\r?\n\s*\r?\n/) : [])) {
+    // Overlap windows in long PDF paragraphs, but never concatenate separate spans.
+    for (let i = 0; i < paragraph.length; i += 800) {
+      const span = paragraph.slice(i, i + 1200).trim()
+      let hits = 0
+      for (const phrase of phrases(words(span))) if (keys.has(phrase)) hits++
+      if (hits > score) { best = span; score = hits }
+      if (i + 1200 >= paragraph.length) break
+    }
+  }
+  // A completely invented quotation has no matching span. Bind a rejection
+  // token to the exact source and row so it can still be inspected and set
+  // aside. An empty passage can never be copied into supported evidence.
+  const digest = crypto.createHash('sha256').update(JSON.stringify([row.id, entry.id, row.claim, row.quote, source])).digest('hex')
+  return { claim_id: row.id, corpus_ids: entry.id, plan_item_id: row.planItemId, claim: row.claim,
+    passage_id: 'excerpt-' + (best ? '' : 'unmatched-') + digest.slice(0, 12), passage: best }
+}
 
 export function recordEvidence(
   workspace: string,
   claim: string,
   sourceRefs: string | number[] | undefined,
-  opts?: { claimId?: string; quote?: string; confidence?: string; support?: string; topic?: string; notes?: string; sessionId?: string; outputDir?: string },
+  opts?: { claimId?: string; deferReason?: string; passageId?: string; quote?: string; confidence?: string; support?: string; topic?: string; notes?: string; sessionId?: string; outputDir?: string },
   onSaved?: EvidenceSaved,
 ): string {
   const trimmed = String(claim ?? '').trim()
@@ -207,7 +263,7 @@ export function recordEvidence(
     createdAt: Date.now(),
   }
   const rows = loadEvidence(workspace, opts?.outputDir)
-  annotateAbstractEvidence(row,loadCorpus(workspace,opts?.outputDir))
+  const corpus = loadCorpus(workspace, opts?.outputDir)
   const key = normalizeClaimKey(row.claim)
   const existingIdx = opts?.claimId ? rows.findIndex(prev => prev.id === opts.claimId) : rows.findIndex((prev) =>
     normalizeClaimKey(prev.claim) === key
@@ -215,7 +271,29 @@ export function recordEvidence(
     && arraysOverlap(prev.corpusIds ?? [], row.corpusIds ?? [])
   )
   if (opts?.claimId && existingIdx < 0) return `Error: evidence claim ${opts.claimId} does not exist in this run. No row was created. For a NEW claim omit claim_id and supply corpus_ids, plan_item_id and an exact quote. For an update use an existing C-... ID from list_evidence.`
-  const previous = rows[existingIdx]?.status
+  if (typeof opts?.passageId === 'string' && opts.passageId.startsWith('excerpt-')) {
+    const choice = opts.claimId && quoteRepairChoices(workspace, rows[existingIdx], corpus)
+    if (!choice || choice.passage_id !== opts.passageId || corpusIds.length !== 1 || corpusIds[0] !== choice.corpus_ids ||
+        (row.planItemId && row.planItemId !== choice.plan_item_id) || (row.quote && row.quote !== choice.passage)) {
+      return 'Error: invalid or stale passage_id, mismatched source, section or quote. No changes saved. Use the current excerpt ID without quote, or supply only a verbatim quote.'
+    }
+    if (opts.deferReason !== undefined) {
+      const current = rows[existingIdx]
+      if (!opts.deferReason.trim() || current.deferredReason || (current.support !== 'supports' && current.status !== 'contested') || opts.quote ||
+          current.claim !== trimmed || current.planItemId !== choice.plan_item_id) {
+        return 'Error: only the unchanged rejected finding may be deferred with a reason.'
+      }
+      current.deferredReason = opts.deferReason.trim().slice(0,500)
+      saveEvidence(workspace, rows, opts.outputDir)
+      onSaved?.({id:current.id,previous:current.status,status:current.status,deferred:true})
+      return 'Deferred '+current.id+' from synthesis. The original remains in the ledger. Check coverage and obtain replacement evidence if needed.'
+    }
+    if (!choice.passage) return 'Error: no matching passage. Supply a verbatim quote without passage_id, or defer the disputed row after inspection.'
+    row.quote = choice.passage
+  } else if (opts?.deferReason !== undefined) return 'Error: deferral requires a current excerpt ID.'
+  annotateAbstractEvidence(row, corpus)
+  const original = rows[existingIdx]
+  const previous = original?.status
   if (existingIdx >= 0) {
     const prev = rows[existingIdx]
     const replace = Boolean(opts?.claimId)
@@ -245,9 +323,28 @@ export function recordEvidence(
   // "supported" deferred the same error to gates and sent the model into repair loops.
   // Managed corpus claims need provenance even when the model omitted the
   // quote entirely. A documented abstract remains subject to the same rules as at gates.
+  if (saved.quote && saved.corpusIds?.length === 1 && !opts?.passageId) {
+    const linked = corpus.find(c => c.id === saved.corpusIds![0])
+    if (linked && isFullTextRead(linked)) {
+      saved.quote = restoreBibliographySpan(readLocalText(workspace, linked.localPath), saved.quote) ?? saved.quote
+    }
+  }
   const quoteIssues = saved.quote || (opts?.outputDir && saved.corpusIds?.length)
-    ? evidenceProvenanceIssues(workspace, saved, loadCorpus(workspace, opts?.outputDir)) : []
+    ? evidenceProvenanceIssues(workspace, saved, corpus) : []
   if (quoteIssues.length && saved.status === 'supported') saved.status = 'needs_review'
+  if (saved.review) {
+    const unchanged = original && original.claim===saved.claim && original.quote===saved.quote &&
+      original.support===saved.support && original.evidenceType===saved.evidenceType &&
+      (original.planItemId || original.topic)===(saved.planItemId || saved.topic) &&
+      JSON.stringify(original.corpusIds)===JSON.stringify(saved.corpusIds)
+    if (unchanged && saved.review.verdict!=='direct' && !quoteIssues.length)
+      return 'No-op: passage review excluded '+saved.id+' ('+saved.review.verdict+'). Use another passage or narrow the claim to the observation. Changing confidence alone cannot establish support.'
+    if (!unchanged || quoteIssues.length) {
+      if (saved.review.verdict !== 'direct') delete saved.deferredReason
+      delete saved.review
+    }
+  }
+  if (saved.status === 'supported' && opts?.claimId && saved.quote && !quoteIssues.length) delete saved.deferredReason
   saveEvidence(workspace, rows, opts?.outputDir)
   onSaved?.({ id: saved.id, previous, status: saved.status })
   if (opts?.sessionId && sourceIdxs.length > 0) {
@@ -256,6 +353,7 @@ export function recordEvidence(
   }
   const savedId = existingIdx >= 0 ? rows[existingIdx].id : row.id
   return `${existingIdx >= 0 ? 'Updated' : 'Recorded'} evidence ${savedId}: ${saved.status}, confidence=${saved.confidence}, sources=[${saved.sourceIdxs.join(', ')}], corpus=[${saved.corpusIds?.join(', ')}].`
+    + (saved.status==='supported' && !saved.review && opts?.outputDir ? ' Source linkage recorded. Passage meaning and question coverage still require review.' : '')
     + (quoteIssues.length ? `\n${quoteIssues.join('\n')} Update this SAME row with claim_id: ${savedId}, a claim the source actually supports and ONE contiguous verbatim quote. Do not concatenate passages with ellipses.` : '')
 }
 
@@ -293,7 +391,7 @@ export function listEvidence(workspace: string, status?: string, max = 30, outpu
   return rows.map((row, i) => [
     `${i + 1}. ${row.id}: ${row.claim}`,
     `   Status: ${row.status} | support=${row.support} | confidence=${row.confidence}`,
-    active.has(row.id) ? null : '   Excluded from active evidence/report: linked source was rejected.',
+    active.has(row.id) ? null : row.deferredReason ? '   Deferred: '+row.deferredReason : '   Excluded from active evidence/report: linked source was rejected.',
     row.sourceIdxs.length ? `   Sources: [${row.sourceIdxs.join('], [')}]` : '   Sources: none',
     row.corpusIds?.length ? `   Corpus: ${row.corpusIds.join(', ')}` : null,
     row.planItemId ? `   Plan item: ${row.planItemId}` : null,
@@ -312,7 +410,7 @@ export function evidenceMatrix(workspace: string, outputDir?: string): string {
     '|---|---|---|---:|---|---|---|',
   ]
   for (const row of rows) {
-    lines.push(`| ${row.id} | ${row.planItemId ?? '-'} | ${row.claim.replace(/\|/g, '\\|')} | ${row.sourceIdxs.map((idx) => `[${idx}]`).join(', ') || '-'} | ${row.corpusIds?.join(', ') || '-'} | ${row.confidence} | ${row.status}${active.has(row.id) ? '' : ' (excluded source)'} |`)
+    lines.push(`| ${row.id} | ${row.planItemId ?? '-'} | ${row.claim.replace(/\|/g, '\\|')} | ${row.sourceIdxs.map((idx) => `[${idx}]`).join(', ') || '-'} | ${row.corpusIds?.join(', ') || '-'} | ${row.review && row.review.verdict!=='direct' ? '—' : row.confidence} | ${row.review?.verdict ?? row.status}${active.has(row.id) ? '' : row.deferredReason ? ' (deferred)' : ' (excluded source)'} |`)
   }
   return lines.join('\n')
 }
@@ -344,7 +442,7 @@ function candidatePassages(text: string): string[] {
     .replace(/\s+/g, ' ')
     .split(/(?<=[.!?])\s+|\n{2,}/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 80 && s.length <= 900)
+    .filter((s) => s.length >= 80 && s.length <= 900 && !/[\u0000\ufffd]/.test(s))
     .slice(0, 2000)
 }
 
@@ -412,7 +510,11 @@ export function evidenceProvenanceFindings(workspace: string, row: EvidenceClaim
   // PDF/HTML extraction and model output routinely differ only in typographic
   // apostrophes/quotes. Treat those glyph variants as equivalent, preserving every
   // word, number and interior ellipsis so fabricated/stitched passages still fail.
-  const normalized = (s: string) => s.normalize('NFKC').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
+  // arXiv HTML adds zero-width break opportunities around range dashes.
+  // Keep the dash, endpoints and any ordinary whitespace unchanged here.
+  const normalized = (s: string) => s.normalize('NFKC')
+    .replace(/(\d)\u200b*([-–—])\u200b*(?=\d)/g, '$1$2')
+    .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
   const visible = (s:string, source=false) => {
     const code:string[]=[]
     // Protect literal code before stripping prose emphasis: __init__ and
@@ -434,21 +536,55 @@ export function evidenceProvenanceFindings(workspace: string, row: EvidenceClaim
       issues.push({ code: 'title_only', message: 'The quotation is only the source title. Cite a passage from the body that supports this finding.' })
     }
     const compounds = new Set(row.quote.match(/(?<!\p{L})\p{L}+-\p{Ll}\p{L}*/gu) ?? [])
-    const texts = linked.flatMap(e => {
+    // A search index can describe another revision, or supply words
+    // missing from a damaged PDF. Never silently substitute its abstract
+    // for a passage attributed to the downloaded article.
+    const full = linked.filter(isFullTextRead)
+    const texts = (full.length ? full : linked).flatMap(e => {
       const raw = readLocalText(workspace, e.localPath)
       const unwrapped = unwrapPdfWords(raw)
       const mixed = compounds.size && unwrapped !== raw ? unwrapPdfWords(raw, compounds) : ''
-      return [raw, unwrapped === raw ? '' : unwrapped, mixed === unwrapped ? '' : mixed, e.snippet ?? '']
+      return [raw, unwrapped === raw ? '' : unwrapped, mixed === unwrapped ? '' : mixed, full.length ? '' : e.snippet ?? '']
     }).filter(Boolean)
-    if (!quotes.length || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text,true).includes(quote)))) issues.push({ code: 'quote_not_found', message: 'Quotation not found in the linked local source text or abstract; re-read and copy a real passage.' })
+    if (!quotes.length || /[\u0000\ufffd]/.test(row.quote) || !texts.some(text => quotes.some(quote=>normalized(text).includes(quote)||visible(text,true).includes(quote)))) issues.push({ code: 'quote_not_found', message: full.length
+      ? 'Quotation not found intact in the local full text. Copy a different complete passage from the file, not the search snippet. Avoid damaged PDF characters.'
+      : 'Quotation not found in the linked local source text or abstract; re-read and copy a real passage.' })
     else {
       const mismatch = tableMeasurementIssue(row.claim, row.quote, texts)
       if (mismatch) issues.push({ code: 'measurement_mismatch', message: mismatch })
     }
-  } else if (!(row.notes?.toLowerCase().includes('abstract') && linked.some(e => (e.snippet?.trim().length ?? 0) > 20))) {
+  } else if (linked.some(isFullTextRead) || !(row.notes?.toLowerCase().includes('abstract') && linked.some(e => (e.snippet?.trim().length ?? 0) > 20))) {
     issues.push({ code: 'missing_quote', message: 'No verifiable quotation or accessible abstract with an explicit abstract-only caveat.' })
   }
   return issues
+}
+
+// Restore the actual Markdown span, never accept a shortened quotation as
+// verbatim. Only numbered arXiv bibliography anchors with citation labels
+// can be absent. Preserve prose links, math, qualifications and punctuation.
+export function restoreBibliographySpan(source: string, quote: string): string | undefined {
+  if (!source.startsWith('Title: ') || !/^Format: markdown\r?$/m.test(source.slice(0,1000)) ||
+      !source.includes('](#bib.') || !quote.trim() || source.includes(quote)) return
+  const label = String.raw`(?:\d{1,4}|[\p{L}.'’ -]{1,90}\s\((?:19|20)\d{2}[a-z]?\))`
+  const link = String.raw`\[${label}\]\(#bib\.bib\d+\)`
+  const group = new RegExp(String.raw` ${link}(?:[;,] ${link})*(?=[.,;:!? ]|$)`, 'gu')
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.includes('](#bib.') || line.includes('`')) continue
+    let visible = '', cursor = 0
+    const offsets: { at: number; length: number }[] = []
+    for (const match of line.matchAll(group)) {
+      visible += line.slice(cursor, match.index)
+      offsets.push({at:visible.length,length:match[0].length})
+      cursor = match.index + match[0].length
+    }
+    visible += line.slice(cursor)
+    const start = visible.indexOf(quote)
+    if (start < 0) continue
+    const end = start + quote.length
+    const shift = (pos:number) => offsets.reduce((sum,o)=>sum+(o.at < pos ? o.length : 0),0)
+    const span = line.slice(start + shift(start+1), end + shift(end))
+    if (span.length > quote.length && span.replace(group,'') === quote) return span
+  }
 }
 
 /** Replay only a previously rejected verbatim Markdown passage. Never infer
@@ -462,19 +598,34 @@ export function markdownQuoteRetry(workspace: string, outputDir: string, ids: Re
     const quote = row.quote
     const raw = quote.replace(/([\p{L}\p{N}])\*/gu, '$1\\*')
     const entry = corpus.find(e => e.id === row.corpusIds![0])
-    if (raw === quote || !entry || !isFullTextRead(entry) || entry.screeningStatus !== 'selected') continue
+    if (!entry || !isFullTextRead(entry) || entry.screeningStatus !== 'selected') continue
     const source = readLocalText(workspace, entry.localPath)
-    if (!source.startsWith('Title: ') || !/^Format: markdown\r?$/m.test(source.slice(0,1000)) || !source.includes(raw)) continue
-    if (evidenceProvenanceIssues(workspace, row, [{ ...entry, snippet: '' }]).length) continue
-    return {output_dir:outputDir,claim_id:row.id,claim:row.claim,quote,corpus_ids:row.corpusIds[0],
+    const restored = restoreBibliographySpan(source,quote)
+    if (!restored && (raw === quote || !source.startsWith('Title: ') || !/^Format: markdown\r?$/m.test(source.slice(0,1000)) || !source.includes(raw))) continue
+    if (evidenceProvenanceIssues(workspace, {...row,quote:restored ?? quote}, [{ ...entry, snippet: '' }]).length) continue
+    return {output_dir:outputDir,claim_id:row.id,claim:row.claim,quote:restored ?? quote,corpus_ids:row.corpusIds[0],
       evidence_type:row.evidenceType,plan_item_id:row.planItemId,confidence:row.confidence,support:row.support}
   }
 }
 
 /** Bounded, workspace-validated context for revisiting a borderline metadata score. */
-export function corpusReviewExcerpt(workspace: string, entry: CorpusEntry): string {
+export function corpusReviewExcerpt(workspace: string, entry: CorpusEntry, maxChars = 6000): string {
   if (entry.readStatus !== 'read' && entry.status !== 'read') return ''
-  return unwrapPdfWords(readLocalText(workspace, entry.localPath).slice(0, 6000))
+  return unwrapPdfWords(readLocalText(workspace, entry.localPath).slice(0, maxChars))
+}
+
+/** A second screening of identical text cannot change the cached relevance score. */
+export function pendingReviewCandidate(workspace: string, entry: CorpusEntry, params: Partial<CorpusScreenOptions>): boolean {
+  return isReviewLike(entry) && pendingSelectionCandidate(workspace,entry,params)
+}
+
+export function pendingSelectionCandidate(workspace:string, entry:CorpusEntry, params:Partial<CorpusScreenOptions>):boolean {
+  if (entry.screeningStatus !== 'needs_review' || entry.pinnedStatus === 'rejected' ||
+      entry.readStatus === 'failed' || violatesStrictCorpusDateWindow(entry, params)) return false
+  if (entry.semanticOnTopic === false || (entry.semanticRelevanceScore ?? 30) < 30) return false
+  if (entry.readStatus !== 'read' && entry.status !== 'read') return true
+  const excerpt = corpusReviewExcerpt(workspace, entry)
+  return isFullTextRead(entry) && !!excerpt && entry.semanticFullTextHash !== crypto.createHash('sha256').update(excerpt).digest('hex')
 }
 
 export function hasReadableCorpusArtifact(workspace: string, entry: CorpusEntry): boolean {
@@ -524,14 +675,17 @@ export function repairEvidenceQuotes(workspace: string, outputDir?: string, maxI
     let quote: string | null = null
     let quoteSource = ''
 
+    const hasFull = linked.some(item => item && isFullTextRead(item))
     for (const item of linked) {
       if (!item) continue
+      if (hasFull && !isFullTextRead(item)) continue
       const fullText = readLocalText(workspace, item.localPath)
       quote = fullText ? bestQuoteForClaim(fullText, row.claim) : null
       if (quote) {
         quoteSource = item.localPath || item.id
         break
       }
+      if (hasFull) continue
       quote = bestQuoteForClaim(item.snippet ?? '', row.claim)
       if (quote) {
         quoteSource = `${item.id} metadata/abstract`
@@ -621,7 +775,7 @@ export function verifyClaims(workspace: string, sessionId?: string, outputDir?: 
 }
 
 export function evidenceCoverageByPlan(workspace: string, outputDir?: string): string {
-  const rows = loadEvidence(workspace, outputDir)
+  const rows = loadActiveEvidence(workspace, outputDir)
   if (rows.length === 0) return 'No evidence claims recorded yet.'
   const byPlan = new Map<string, EvidenceClaim[]>()
   for (const row of rows) {

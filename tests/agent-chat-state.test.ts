@@ -61,3 +61,23 @@ it('marks unfinished tool calls as incomplete on run termination instead of spin
   state = applyChatEvent(state, { type: 'run_finished' })
   expect(state.messages[0].toolCalls![0]).toMatchObject({ interrupted: true, progress: undefined })
 })
+
+it('keeps the review card across completion without duplicating the text fallback', () => {
+  const planCheckpoint = { intro: 'Начинаю', items: [{ id: 'Q1', text: 'a | b', done: false, level: 0 }] }
+  const state = applyChatEvent(emptyChat(), { type: 'response', content: 'Начинаю\n- Q1 a | b', planCheckpoint, done: true })
+  expect(applyChatEvent(state, { type: 'run_finished' }).messages).toMatchObject([{ content: 'Начинаю', planCheckpoint, done: true }])
+})
+
+it('refreshes source cards in place only for the matching research directory',()=>{
+  const send=(state:ReturnType<typeof emptyChat>,outputDir:string,screened:number)=>
+    applyChatEvent(state,{type:'corpus_selection',corpusSelection:{outputDir,screened,minimum:15,items:[]}})
+  const a=send(emptyChat(),'a',40), b=send(a,'b',50), latest=send(b,'a',119)
+  expect(latest.messages.map(m=>m.corpusSelection?.screened)).toEqual([119,50])
+  expect(a.messages[0].corpusSelection?.screened).toBe(40)
+})
+
+it('shows the rendered host command from the approval event instead of the original template parameters',()=>{
+  let state=applyChatEvent(emptyChat(),{type:'tool_call',name:'custom',args:{value:'x'}})
+  state=applyChatEvent(state,{type:'command_approval',name:'custom',args:{value:'x',command:'echo x',hostExecution:true},approvalId:'once'})
+  expect(state.messages[0].toolCalls?.[0].args).toMatchObject({hostExecution:true,command:'echo x'})
+})

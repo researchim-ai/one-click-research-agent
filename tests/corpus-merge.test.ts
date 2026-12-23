@@ -67,3 +67,12 @@ describe('mergeCorpusEntries — progress is sticky across rebuilds', () => {
     expect(entries).toHaveLength(2)
   })
 })
+
+it('merges DOI and arXiv aliases on discovery without replacing existing evidence IDs',()=>{
+  const doi=entry({id:'doi',doi:'10.48550/arXiv.2401.00001',url:'https://doi.org/10.48550/arXiv.2401.00001',arxivId:undefined})
+  const abs=entry({id:'abs',arxivId:'2401.00001v4',readStatus:'read',localPath:'fulltext/abs.md'})
+  expect(mergeCorpusEntries([], [doi,abs])).toMatchObject({added:1,updated:1,entries:[{id:'doi'}]})
+  expect(mergeCorpusEntries([abs],[doi]).entries).toMatchObject([{id:'abs',localPath:'fulltext/abs.md',readStatus:'read'}])
+  expect(mergeCorpusEntries([abs,doi],[abs]).entries).toHaveLength(2)
+  expect(mergeCorpusEntries([abs],[entry({id:'journal',doi:'10.1234/other'})]).entries).toHaveLength(2)
+})

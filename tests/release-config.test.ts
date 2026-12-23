@@ -38,7 +38,7 @@ for (const [section, platform, targets] of [
   ['linux', Platform.LINUX, ['AppImage', 'deb', 'tar.gz']],
   ['mac', Platform.MAC, ['dmg', 'zip']],
 ] as const) {
-  for (const arch of ['x64', 'arm64']) {
+  for (const arch of section === 'mac' ? ['arm64'] : ['x64', 'arm64']) {
     it(`packages only ${section}/${arch} on its matrix runner`, () => {
       const step = workflow.jobs[section === 'mac' ? 'build-macos' : 'build-linux'].steps.find(
         (s: any) => s.run?.startsWith(`npm run package:${section}`),
@@ -89,4 +89,38 @@ it('selects a native Linux ARM64 FPM bundle for deb packaging', async () => {
     fetchBundle.mockRestore()
     vi.unstubAllEnvs()
   }
+})
+
+it('rejects workspace leaks and missing runtime assets in packaged archives', () => {
+  const { verifyContents } = require('../build/afterPack.cjs')
+  const entries = ['/package.json', '/dist/index.html', '/dist-electron/main.js', '/dist-electron/preload.js',
+    ...['typescript.js', 'lib.esnext.full.d.ts', 'lib.es5.d.ts', 'lib.dom.d.ts'].map(file => '/node_modules/typescript/lib/' + file)]
+  expect(() => verifyContents(entries.map(file => file.replaceAll('/', '\\')))).not.toThrow()
+  for (const extra of ['/.research/chat.json', '/.env', '/dist/main.js.map', '/dist-electron/agent-worker.js', '/node_modules/monaco-editor']) {
+    expect(() => verifyContents([...entries, extra])).toThrow('Unexpected packaged file')
+  }
+  expect(() => verifyContents(entries.slice(0, -1))).toThrow('lib.dom.d.ts')
+})
+
+it('retains the correct terminal binaries for each release target', () => {
+  const { FileMatcher } = require('app-builder-lib/out/fileMatcher')
+  for (const [platform, native] of Object.entries({ linux: 'linux', win: 'win32', mac: 'darwin' })) {
+    for (const arch of platform === 'mac' ? ['arm64'] : ['x64', 'arm64']) {
+      const patterns = ['**/*', ...config.files, ...config[platform].files]
+      const filter = new FileMatcher(process.cwd(), process.cwd(),
+        (s: string) => s.replaceAll('${arch}', arch), patterns).createFilter()
+      const included = (suffix: string) => filter('file', {
+        moduleFullFilePath: 'node_modules/node-pty/' + suffix, isDirectory: () => false,
+      })
+      expect(included('build/Release/pty.node')).toBe(true)
+      for (const os of ['win32', 'darwin']) for (const cpu of ['x64', 'arm64']) {
+        expect(included(`prebuilds/${os}-${cpu}/pty.node`)).toBe(native === os && cpu === arch)
+      }
+    }
+  }
+})
+
+it('ships the macOS release only for Apple Silicon', () => {
+  expect(workflow.jobs['build-macos'].strategy.matrix.include.map((job: any) => job.arch)).toEqual(['arm64'])
+  expect(config.mac.target[0].arch).toEqual(['arm64'])
 })

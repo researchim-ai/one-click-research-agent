@@ -2,9 +2,9 @@ import { useEffect, useRef, useCallback, useState } from 'react'
 import type { AgentEvent, DownloadProgress, AppStatus, SystemResources, CorpusSelectionPayload } from '../../electron/types'
 import type { SessionInfo } from '../../electron/agent'
 import { applyChatEvent, chatKey, emptyChat, type ChatState } from '../utils/agent-chat-state'
-export interface ToolCall { name: string; args: Record<string, unknown>; result?: string; startedAt?: number; endedAt?: number; failed?: boolean; interrupted?: boolean; progress?: import('../../electron/command-runner').CommandProgress; durationMs?: number; approvalId?: string; approvalStatus?: 'pending' | 'approved' | 'denied' }
+export interface ToolCall { searchDisposition?: AgentEvent['searchDisposition']; name: string; args: Record<string, unknown>; result?: string; startedAt?: number; endedAt?: number; failed?: boolean; interrupted?: boolean; progress?: import('../../electron/command-runner').CommandProgress; durationMs?: number; approvalId?: string; approvalStatus?: 'pending' | 'approved' | 'denied' }
 export interface StreamingFile { toolName: string; path: string; content: string; done: boolean }
-export interface ChatMessage { id: string; createdAt?: number; role: 'user' | 'assistant' | 'status'; content: string; thinking?: string; toolCalls?: ToolCall[]; streamingFile?: StreamingFile; done?: boolean; corpusSelection?: CorpusSelectionPayload }
+export interface ChatMessage { planCheckpoint?: import('../../electron/types').PlanCheckpoint; id: string; createdAt?: number; role: 'user' | 'assistant' | 'status'; content: string; thinking?: string; toolCalls?: ToolCall[]; streamingFile?: StreamingFile; done?: boolean; corpusSelection?: CorpusSelectionPayload }
 export interface QueuedMessage { mode?: 'steer' | 'followup'; id: string; text: string }
 interface Target { workspace: string; sessionId: string }
 
@@ -249,7 +249,7 @@ export function useAgent() {
   }
   return {
     managedJobs: current.jobs, messages: current.messages, busy: current.busy, status, downloadProgress, buildStatus,
-    workspace, setWorkspace, contextUsage: current.context, tokensPerSecond: current.tokensPerSecond, autoOpenFile,
+    workspace, setWorkspace, contextUsage: current.context, tokensPerSecond: current.tokensPerSecond, prefill: current.prefill, autoOpenFile,
     agentActivity: current.activity, busyElapsedSec: current.busy ? Math.max(0, Math.floor((clock - current.started) / 1000)) : 0, gpuResources,
     sendMessage, startResearchRun, resetChat, pollStatus, respondApproval, cancel,
     queuedMessages: current.queue, removeQueuedMessage, sessions, activeSessionId,

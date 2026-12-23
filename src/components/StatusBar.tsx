@@ -1,15 +1,16 @@
 import { useState, useEffect } from 'react'
 import { version } from '../../package.json'
-import type { AppStatus, SystemResources } from '../../electron/types'
+import type { AgentEvent, AppStatus, SystemResources } from '../../electron/types'
 
 interface Props {
   status: AppStatus | null
   appLanguage?: 'ru' | 'en'
   /** Last measured tokens per second from LLM stream (shown in status bar). */
+  prefill?: AgentEvent['prefill']
   tokensPerSecond?: number | null
 }
 
-export function StatusBar({ status, tokensPerSecond, appLanguage = 'ru' }: Props) {
+export function StatusBar({ status, tokensPerSecond, prefill, appLanguage = 'ru' }: Props) {
   const ru = appLanguage === 'ru'
   const [resources, setResources] = useState<SystemResources | null>(null)
   const online = status?.serverRunning && status?.serverHealth?.status === 'ok'
@@ -30,12 +31,22 @@ export function StatusBar({ status, tokensPerSecond, appLanguage = 'ru' }: Props
       </div>
       {status?.modelPath && (
         <span className="truncate text-zinc-600">
-          {status.modelPath.split('/').pop()?.replace('.gguf', '')}
+          {status.modelPath.split(/[\\/]/).pop()?.replace('.gguf', '')}
         </span>
       )}
-      {tokensPerSecond != null && (
+      {prefill && (
+        <span className="shrink-0 text-sky-300" title={(ru
+          ? `Обработано ${prefill.tokens} токенов за ${(prefill.ms/1000).toFixed(2)} с без учёта кэша`
+          : `Processed ${prefill.tokens} uncached tokens in ${(prefill.ms/1000).toFixed(2)} s`) +
+          (prefill.cached === undefined ? '' : ru
+            ? ` · Из кэша ${prefill.cached} токенов`
+            : ` · ${prefill.cached} cached tokens`)}>
+          {ru ? 'Ввод' : 'Input'} {Math.round(prefill.tokens*1000/prefill.ms)} {ru ? 'ток/с' : 'tok/s'}
+        </span>
+      )}
+      {tokensPerSecond != null && tokensPerSecond > 0 && (
         <span className="text-emerald-400" title={ru ? 'Токенов в секунду (последний ответ)' : 'Tokens per second (last response)'}>
-          {tokensPerSecond} {ru ? 'ток/с' : 'tok/s'}
+          {ru ? 'Ответ' : 'Output'} {tokensPerSecond} {ru ? 'ток/с' : 'tok/s'}
         </span>
       )}
       <div className="ml-auto flex items-center gap-3">

@@ -148,6 +148,11 @@ it('restores only unambiguous exact source IDs before validating a model synthes
   expect(hasGroundedSynthesisCitations(result.tldr,result.conclusion,evidence)).toBe(true)
   expect(()=>parseGroundedSynthesis(JSON.stringify({tldr:['Верный [abcdef1234], но выдуман [0000000000].'],conclusion:'Вывод [abcdef1234].'}),evidence)).toThrow('unknown source')
   expect(()=>parseGroundedSynthesis(raw,evidence+'\n[abcdef1234](https://example.invalid/another)')).toThrow('unknown source')
+  const both=evidence+' [1234567890](https://example.invalid/second)'
+  const grouped=(id:string)=>JSON.stringify({tldr:['Итог [abcdef1234, '+id+'].'],conclusion:'Вывод [1234567890; abcdef1234].'})
+  expect(parseGroundedSynthesis(grouped('1234567890'),both).tldr[0]).toBe('Итог [abcdef1234](https://example.invalid/paper), [1234567890](https://example.invalid/second).')
+  expect(()=>parseGroundedSynthesis(grouped('0000000000'),both)).toThrow('unknown source')
+  expect(()=>parseGroundedSynthesis(grouped('1234567890'),both+' [1234567890](https://example.invalid/conflict)')).toThrow('unknown source')
   expect(restoreSynthesisCitationLinks('Claim [C-abcdef1234] stays a claim ID.',evidence)).toBe('Claim [C-abcdef1234] stays a claim ID.')
   expect(()=>parseGroundedSynthesis('{"tldr":["cut off',evidence)).toThrow('Missing synthesis JSON')
 })
@@ -466,4 +471,118 @@ it('checks the model and rate for a table observation without guessing across ti
   expect(tableMeasurementIssue('Llama 2 13B reached 0.0152 tokens/s',row,[table])).toContain('latency')
   expect(tableMeasurementIssue('Llama 2 13B reached 66 токенов/с',row,[table])).toBeUndefined()
   expect(tableMeasurementIssue('PPL 66',row.replace('0.0152','66'),[table.replace('0.0152','66')])).toBeUndefined()
+})
+
+it('points a short section at a different read paper before asking for another finding',()=>{
+  const entry={...corpus(),subQuestions:['Q1']}
+  executeTool('plan_research',{question:'Observed trial',sub_questions:['Read available data','Reproducibility'],output_dir:out},ws)
+  const other={...entry,id:'alternate',url:'https://example.invalid/alternate',title:'Independent study',localPath:out+'/other.md'}
+  write('other.md','Independent replication.')
+  write('corpus.jsonl',[entry,other].map(e=>JSON.stringify(e)).join('\n'))
+  write('evidence.jsonl',JSON.stringify({id:'C-1',claim:'The trial enrolled 120 participants.',status:'supported',support:'supports',confidence:'high',quote:entry.snippet,sourceIdxs:[],corpusIds:['known'],planItemId:'Q1'}))
+  const gates=runQualityGates(ws,undefined,{outputDir:out,minSources:1,minEvidence:1}).results
+  const gap=gates.find(g=>g.gate==='plan_section_coverage')!.blockers.find(b=>b.startsWith('Q1:'))
+  expect(gap).toContain('alternate')
+  expect(gap).not.toContain('known')
+})
+
+it('keeps undated surveys out of strict year runs across screening, evidence reconciliation and repeated checks',async()=>{
+  const { screenCorpus, loadCorpus } = await import('../electron/corpus')
+  const { loadActiveEvidence } = await import('../electron/evidence')
+  const e=corpus()
+  const params={question:'reinforcement learning survey',strictDateRange:true,yearFrom:2024,yearTo:2026,minSelected:3}
+  ensureResearchRunSpec(ws,out,{screenParams:params})
+  const base={...e,title:'A Survey of Reinforcement Learning',year:undefined}
+  write('corpus.jsonl',[base,{...base,id:'pinned',pinnedStatus:'selected'},{...base,id:'eligible',year:2025}].map(row=>JSON.stringify(row)).join('\n')+'\n')
+  write('evidence.jsonl',JSON.stringify({id:'c',claim:e.snippet,corpusIds:[e.id],status:'supported'})+'\n')
+  for(let i=0;i<2;i++){
+    screenCorpus(ws,params,out)
+    const result=runQualityGates(ws,undefined,{outputDir:out})
+    expect(result.results.find(r=>r.gate==='date_range_compliance')?.passed).toBe(true)
+    expect(loadCorpus(ws,out).filter(x=>x.screeningStatus==='selected').map(x=>x.id)).toEqual(['eligible'])
+    expect(loadActiveEvidence(ws,out)).toHaveLength(0)
+    expect(loadEvidence(ws,out)).toHaveLength(1)
+  }
+})
+
+it('only suggests reassessing a borderline review when the full text actually changed',async()=>{
+  const {pendingReviewCandidate,corpusReviewExcerpt}=await import('../electron/evidence')
+  const {createHash}=await import('node:crypto')
+  const review={...corpus(),title:'JEPA survey',screeningStatus:'needs_review',semanticOnTopic:true,semanticRelevanceScore:41} as any
+  const policy={strictDateRange:true,yearFrom:2024,yearTo:2026}
+  expect(pendingReviewCandidate(ws,review,policy)).toBe(true)
+  review.semanticFullTextHash=createHash('sha256').update(corpusReviewExcerpt(ws,review)).digest('hex')
+  expect(pendingReviewCandidate(ws,review,policy)).toBe(false)
+  write('source.md','An updated publication, with the full survey body.')
+  expect(pendingReviewCandidate(ws,review,policy)).toBe(true)
+  expect(pendingReviewCandidate(ws,{...review,year:2023},policy)).toBe(false)
+})
+
+it('retains the original strict year bounds when a legacy run repeats screening with no dates',()=>{
+  const question='reinforcement learning survey'
+  ensureResearchRunSpec(ws,out,{screenParams:{question,strictDateRange:true,yearFrom:2024,yearTo:2026}})
+  write('corpus.jsonl',JSON.stringify({...corpus(),year:undefined})+'\n')
+  executeTool('screen_corpus',{question,output_dir:out},ws)
+  expect(ensureResearchRunSpec(ws,out).screenParams).toMatchObject({
+    yearFrom:2024,yearTo:2026,fromDate:'2024-01-01',toDate:'2026-12-31',strictDateRange:true
+  })
+  expect(JSON.parse(fs.readFileSync(path.join(ws,out,'corpus.jsonl'),'utf8')).screeningStatus).not.toBe('selected')
+})
+
+it('checks percentages against the cited work and ignores unrelated source IDs and URLs',async()=>{
+ const {parseGroundedSynthesis}=await import('../electron/report-grounding')
+ const a='[aaaaaaaaaa](https://example.org/61%20paper)', b='[bbbbbbbbbb](https://example.org/b)'
+ const evidence='Best energy models reduced MASE by 47.5% '+a+'\nOther task: 61% '+b
+ const check=(text:string)=>parseGroundedSynthesis(JSON.stringify({tldr:[text],conclusion:'Different tasks '+b}),evidence)
+ expect(check('Снижение на 47,5 % '+a).tldr).toHaveLength(1)
+ expect(()=>check('Снижение на 61% '+a)).toThrow('Unsupported percentage')
+ expect(()=>check('Снижение на 47.5% '+b)).toThrow('Unsupported percentage')
+})
+
+it('bounds semantic revisions by the original citations and the evidence for each question',async()=>{
+ const {reviewSynthesis}=await import('../electron/report-grounding')
+ const a='[aaaaaaaaaa](https://example.org/a)',b='[bbbbbbbbbb](https://example.org/b)'
+ const draft={tldr:['Always succeeds '+a,'Measured result '+b],conclusion:'A cautious conclusion '+a}
+ const evidence='[Q1] [C-1] Often helps '+a+'\n[Q2] [C-2] Observed 47% '+b
+ const reviewed=reviewSynthesis(draft,evidence,JSON.stringify({
+   T1:'Often helped in this setting [aaaaaaaaaa].',T2:'Unrelated substituted work [aaaaaaaaaa].',
+   conclusion:'Unobserved 49% gain [aaaaaaaaaa].',
+   Q1:'A result from another question [bbbbbbbbbb].',Q2:'Observed a 47% change in the sample [bbbbbbbbbb].',
+   Q3:'Unrequested extrapolation [bbbbbbbbbb].',
+ }))
+ expect(reviewed.tldr).toEqual(['Often helped in this setting '+a+'.',draft.tldr[1]])
+ expect(reviewed.conclusion).toBe(draft.conclusion)
+ expect([...reviewed.answers]).toEqual([['Q2','Observed a 47% change in the sample '+b+'.']])
+ expect(reviewSynthesis(draft,evidence,'{')).toEqual({...draft,answers:new Map()})
+})
+
+it('keeps the original finding if a revision corrupts a word but accepts a separate foreign name',async()=>{
+ const {reviewSynthesis,parseGroundedSynthesis}=await import('../electron/report-grounding')
+ const link='[aaaaaaaaaa](https://example.org/a)'
+ const evidence='[Q1] [C-1] Два разных обзора '+link
+ const draft={tldr:['Обзоры охватывают разные области '+link],conclusion:'Требуется сравнение '+link}
+ const bad='Эти два обзора не提出ют общую таксономию '+link
+ const good='Обзор проекта 北京 охватывает другую область '+link
+ const result=reviewSynthesis(draft,evidence,JSON.stringify({T1:bad,Q1:bad,conclusion:good}))
+ expect(result).toEqual({tldr:draft.tldr,conclusion:good,answers:new Map()})
+ expect(()=>parseGroundedSynthesis(JSON.stringify({...draft,tldr:[bad]}),evidence)).toThrow('mixed-script')
+})
+
+it('only retries unanswered questions with their own available evidence and context',async()=>{
+ const {unansweredSections}=await import('../electron/report-grounding')
+ const groups=unansweredSections('Topic\nQ1 Done\nQ2 Missing\nQ3 No data',
+   'Context one\n[Q1] [C-1] A\nContext two\n[Q2] [C-2] B [bbbbbbbbbb](https://example.org/b)\n[Q20] [C-3] C',new Map([['Q1','Already answered']]))
+ expect([...groups]).toEqual([['Q2','Q2 Missing\nContext two\nB [bbbbbbbbbb]']])
+})
+
+it('preserves only complete and cited review members when the model hits its output limit',async()=>{
+ const {reviewSynthesis}=await import('../electron/report-grounding')
+ const link='[aaaaaaaaaa](https://example.org/a)'
+ const draft={tldr:['Mandatory in all cases '+link],conclusion:'Original '+link}
+ const evidence='[Q1] [C-1] Often helpful '+link
+ const review='{"T1":"Helpful for some workloads [aaaaaaaaaa].","Q1":"Cites a different study [bbbbbbbbbb].","conclusion":"Never, ever [aaaaaaaaaa]'
+ const result=reviewSynthesis(draft,evidence,review)
+ expect(result.tldr).toEqual(['Helpful for some workloads '+link+'.'])
+ expect(result.conclusion).toBe(draft.conclusion)
+ expect(result.answers.size).toBe(0)
 })

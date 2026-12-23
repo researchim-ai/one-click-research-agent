@@ -1,3 +1,6 @@
+import { claimCommand, commandEnv } from './command-security'
+import { isolatedLaunch } from './command-isolation'
+import { existsSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, execFile } from 'node:child_process'
 import path from 'node:path'
@@ -9,7 +12,7 @@ export interface CommandProgress { pid?: number; elapsedMs: number; stdout: stri
 interface CommandRuntime { signal: AbortSignal; onProcess?: (event: CommandProcessEvent) => void; onProgress?: (progress: CommandProgress) => void; onOutput?: (stream: 'stdout' | 'stderr', chunk: Buffer) => void }
 const runtime = new AsyncLocalStorage<CommandRuntime>()
 export const withCommandRuntime = <T>(value: CommandRuntime, action: () => T): T => runtime.run(value, action)
-export interface CommandOptions { cwd: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs?: number; maxBytes?: number; progressIntervalMs?: number }
+export interface CommandOptions { cwd: string; env?: NodeJS.ProcessEnv; toolEnv?: Record<string,string>; signal?: AbortSignal; timeoutMs?: number; maxBytes?: number; progressIntervalMs?: number }
 export interface CommandResult { code: number; stdout: string; stderr: string; canceled: boolean; timedOut: boolean; outputLimited: boolean; backgroundTerminated?: boolean }
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 function groupAlive(pid: number): boolean { try { process.kill(-pid, 0); return true } catch (error: any) { if (error.code === 'ESRCH') return false; throw error } }
@@ -45,9 +48,16 @@ export async function runShellCommand(command: string, options: CommandOptions):
   if (signal?.aborted) return canceledResult()
   const timeoutMs = options.timeoutMs ?? 120000, maxBytes = options.maxBytes ?? 10 * 1024 * 1024
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || !Number.isInteger(maxBytes) || maxBytes < 1) throw new Error('Invalid command limits')
+  const decision = claimCommand(command)
+  const isolated = decision?.isolated ? isolatedLaunch(command, decision.workspace, options.cwd) : undefined
+  const env = isolated ? {} : { ...commandEnv(options.env ?? process.env), ...options.toolEnv }
+  const bash = process.platform !== 'win32' && existsSync('/bin/bash')
+  const shell = isolated ?? (bash
+    ? { file:'/bin/bash', args:['--noprofile','--norc','-o','pipefail','-c',command] }
+    : { file:'/bin/sh', args:['-c',command] })
   const child = process.platform === 'win32'
-    ? spawn(command, { shell: process.env.ComSpec || 'cmd.exe', cwd: options.cwd, env: options.env, windowsHide: true, stdio: ['ignore','pipe','pipe'] })
-    : spawn('/bin/sh', ['-c', command], { cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore','pipe','pipe'] })
+    ? spawn(command, { shell: process.env.ComSpec || 'cmd.exe', cwd: options.cwd, env, windowsHide: true, stdio: ['ignore','pipe','pipe'] })
+    : spawn(shell.file, shell.args, { cwd: options.cwd, env, detached: true, stdio: ['ignore','pipe','pipe'] })
   const stdout: Buffer[] = [], stderr: Buffer[] = []
   const started = Date.now(), outDecoder = new StringDecoder('utf8'), errDecoder = new StringDecoder('utf8')
   let outTail = '', errTail = '', backgroundTerminated = false, observerFailed: Error | null = null

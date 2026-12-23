@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { createRequire } from 'node:module'
-import { nativePtyEntry } from '../electron/native-pty-path'
+import { nativePtyEntry, windowsPowerShell } from '../electron/native-pty-path'
 
 const require = createRequire(import.meta.url)
 const afterPack = require('../build/afterPack.cjs')
@@ -54,6 +54,14 @@ it.skipIf(process.platform === 'win32')('repairs staged macOS helper permissions
       const file = path.join(ptyRoot, relative)
       fs.mkdirSync(path.dirname(file), { recursive: true }); fs.copyFileSync(source, file)
     }
+    const contents = path.join(dir, 'contents')
+    for (const entry of ['package.json', 'dist/index.html', 'dist-electron/main.js', 'dist-electron/preload.js',
+      ...['typescript.js', 'lib.esnext.full.d.ts', 'lib.es5.d.ts', 'lib.dom.d.ts'].map(name => 'node_modules/typescript/lib/' + name)]) {
+      const target = path.join(contents, entry)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, 'fixture')
+    }
+    await require('@electron/asar').createPackage(contents, path.join(resources, 'app.asar'))
     await afterPack({ electronPlatformName: 'darwin', appOutDir: dir, packager: { getResourcesDir: () => resources } })
     for (const relative of helpers) expect(fs.statSync(path.join(ptyRoot, relative)).mode & 0o777).toBe(0o755)
     expect(fs.statSync(source).mode & 0o777).toBe(0o644)
@@ -115,4 +123,13 @@ it.each(['echo', 'no-exit', 'failed-exit'] as const)('rejects %s and cleans up t
     terminateOwnedProcess })).rejects.toThrow(mode === 'failed-exit' ? 'Terminal failed' : 'handshake timed out')
   expect(f.terminal.kill).toHaveBeenCalledOnce()
   if (mode !== 'failed-exit') expect(terminateOwnedProcess).toHaveBeenCalledWith(12345)
+})
+
+it('uses the system PowerShell even when its directory is last on PATH', async () => {
+  const f = fixture('reply')
+  const SystemRoot = 'D:\\Windows'
+  const expected = 'D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  expect(windowsPowerShell(SystemRoot)).toBe(expected)
+  await checkTerminalHandshake(f.pty, { platform:'win32', cwd:os.tmpdir(), env:{SystemRoot,Path:path.win32.dirname(expected)} })
+  expect(f.pty.spawn).toHaveBeenCalledWith(expected, expect.any(Array), expect.any(Object))
 })

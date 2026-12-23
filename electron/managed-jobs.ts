@@ -1,3 +1,4 @@
+import { blockedCommand, commandDenied, commandEnv } from './command-security'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -23,6 +24,7 @@ export class ManagedJobs {
   constructor(private workspace:string,private runId:string,private sessionId:string,private signal:AbortSignal,
     private onProcess?: (event:CommandProcessEvent)=>void, private onUpdate?: (job:JobSnapshot)=>void){}
   start(input:JobInput):string{
+    if(blockedCommand(input.command))throw new Error(commandDenied)
     if(this.closing||this.signal.aborted)throw new Error('Run is stopping')
     if(!input.command?.trim())throw new Error('Command is required')
     if([...this.jobs.values()].filter(j=>j.snapshot.status==='running').length>=2)throw new Error('At most two concurrent jobs per run')
@@ -36,11 +38,11 @@ export class ManagedJobs {
     if(metricsPath&&this.metricsPaths.has(metricsPath))throw new Error('metrics_path is already reserved by another job')
     if(metricsPath&&fs.existsSync(metricsPath))throw new Error('metrics_path already exists; choose a fresh output file to avoid stale results')
     fs.mkdirSync(folder,{recursive:true})
-    const git=(args:string[])=>{try{return execFileSync('git',args,{cwd:this.workspace,encoding:'utf8',timeout:3000,maxBuffer:64000,windowsHide:true,stdio:['ignore','pipe','ignore']}).trim()}catch{return null}}
+    const git=(args:string[])=>{try{return execFileSync('git',args,{cwd:this.workspace,env:commandEnv(process.env),encoding:'utf8',timeout:3000,maxBuffer:64000,windowsHide:true,stdio:['ignore','pipe','ignore']}).trim()}catch{return null}}
     const dependencies=['package-lock.json','requirements.txt','poetry.lock','uv.lock','environment.yml','Cargo.lock'].filter(p=>fs.existsSync(path.join(cwd,p))).map(p=>({path:path.relative(this.workspace,path.join(cwd,p)),...fingerprint(workspaceFile(this.workspace,path.relative(this.workspace,path.join(cwd,p))))}))
     const startedAt=Date.now(),controller=new AbortController(),snapshot:JobSnapshot={id,runId:this.runId,sessionId:this.sessionId,description:input.description??'Background command',command:input.command,cwd:path.relative(this.workspace,cwd)||'.',status:'running',startedAt,elapsedMs:0,stdout:'',stderr:'',artifactDir:rel}
     const manifest:Record<string,unknown>={schemaVersion:1,...snapshot,experimentId:input.experiment_id,seed:input.seed,seedNote:'Recorded parameter; the command must actually use this seed.',inputs,configs,dependencies,
-      environment:{platform:process.platform,arch:process.arch,osRelease:os.release(),node:process.versions.node},git:{head:git(['rev-parse','HEAD']),status:git(['status','--porcelain','--untracked-files=no'])},metricsPath:input.metrics_path,
+      environment:{platform:process.platform,arch:process.arch,osRelease:os.release(),node:process.versions.node},git:{head:git(['rev-parse','HEAD']),status:git(['-c','core.fsmonitor=false','status','--porcelain','--untracked-files=no'])},metricsPath:input.metrics_path,
       reproducibilityNote:'Hashes describe captured files, not a hermetic environment. Installed Python/package versions are not inferred from lockfiles.'}
     const job:Job={snapshot,controller,manifest,done:Promise.resolve()};this.jobs.set(id,job)
     const persist=()=>{writeFileAtomic(path.join(folder,'manifest.json'),JSON.stringify({...manifest,...snapshot},null,2));this.onUpdate?.({...snapshot})}

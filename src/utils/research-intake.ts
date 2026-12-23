@@ -1,4 +1,4 @@
-import { RESEARCH_NUMBER_LIMITS } from '../../research-limits'
+import { candidateLimit, RESEARCH_NUMBER_LIMITS } from '../../research-limits'
 import { RESEARCH_PROFILES } from '../../research-profiles'
 import { SEARCH_SOURCE_IDS, normalizeAllowedSearchTools, searchSourceLabel } from '../../search-sources'
 import type { NewResearchRequest } from '../components/NewResearchDialog'
@@ -26,6 +26,7 @@ export function defaultResearchRequest(appLanguage: 'ru' | 'en' = 'ru'): NewRese
     evidencePerSection: 2,
     strictDateRange: true,
     requireQualityPass: true,
+    requireReviewSources: false,
     reportLanguage: appLanguage === 'ru' ? 'ru' : 'en',
     outputs: ['brief', 'report', 'evidence-matrix'],
     // Auto-research: the plan is the single approval gate (it has real programmatic
@@ -42,6 +43,7 @@ export function defaultResearchRequest(appLanguage: 'ru' | 'en' = 'ru'): NewRese
 
 export function applyResearchIntakePatch(base: NewResearchRequest, patch: ResearchIntakePatch): NewResearchRequest {
   const next = { ...base, ...patch }
+  if (patch.maxSources !== undefined && patch.automaticSourceBudget !== true) next.automaticSourceBudget = false
   if (!RESEARCH_PROFILES.some((p) => p.id === next.profileId)) next.profileId = 'universal'
   if (next.researchKind !== 'general' && next.researchKind !== 'academic') next.researchKind = base.researchKind ?? 'general'
   // General (web) research uses the universal profile. The domain profiles (finance,
@@ -88,6 +90,10 @@ export function nextResearchIntakeQuestion(request: NewResearchRequest, appLangu
 export function summarizeResearchRequest(request: NewResearchRequest, appLanguage: 'ru' | 'en' = 'ru'): Array<[string, string]> {
   const L = appLanguage === 'ru'
   const profile = RESEARCH_PROFILES.find((p) => p.id === request.profileId)
+  const limit = candidateLimit(request)
+  const budget = limit > request.maxSources
+    ? (L ? `сначала до ${request.maxSources}, при нехватке до ${limit}` : `initially up to ${request.maxSources}, up to ${limit} if needed`)
+    : (L ? `до ${limit}` : `up to ${limit}`)
   const date = request.dateRange === 'custom' ? request.customDateRange || 'custom' : request.dateRange
   return [
     [L ? 'Тема' : 'Topic', request.topic || (L ? 'не указана' : 'not set')],
@@ -96,7 +102,9 @@ export function summarizeResearchRequest(request: NewResearchRequest, appLanguag
     [L ? 'Режим' : 'Mode', request.mode],
     [L ? 'Период' : 'Date range', date],
     [L ? 'Язык отчёта' : 'Report language', request.reportLanguage === 'ru' ? 'Русский' : 'English'],
-    [L ? 'Источники' : 'Sources', `raw max ${request.maxSources}, selected min ${request.minSelectedSources}, full-text min ${request.minFullTextReads}`],
+    [L ? 'Источники' : 'Sources', L
+      ? `Кандидаты — ${budget}. Отобрать минимум ${request.minSelectedSources}, прочитать полностью минимум ${request.minFullTextReads}`
+      : `Candidates — ${budget}. Select at least ${request.minSelectedSources}, read at least ${request.minFullTextReads} in full`],
     [L ? 'Evidence' : 'Evidence', `${request.evidencePerSection}/${L ? 'секция' : 'section'}`],
     [L ? 'Артефакты' : 'Outputs', request.outputs.join(', ')],
     [L ? 'Checkpoint’ы' : 'Checkpoints', request.checkpoints.join(', ')],

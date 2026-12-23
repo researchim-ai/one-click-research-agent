@@ -43,7 +43,7 @@ afterAll(async () => {
   } finally { if (bundleDir) await fs.rm(bundleDir, { recursive: true, force: true }) }
 })
 
-async function fixture() {
+async function fixture(document = false) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'oca headless #-')); dirs.push(dir)
   const workspace = path.join(dir, 'workspace'), loader = path.join(dir, 'model-fixture.mjs')
   const prompt = path.join(dir, 'prompt.txt'), config = path.join(dir, 'config.json')
@@ -68,8 +68,8 @@ async function fixture() {
       let delta, finish;
       if (process.env.OCA_TEST_DONE === '1') { delta={content:'Done.'}; finish='stop'; }
       else if(results.length===0) {
-        delta={tool_calls:[{index:0,id:'read-1',type:'function',function:{name:'read_file',arguments:JSON.stringify({path:'input.txt'})}}]}; finish='tool_calls';
-      } else if(results.length===1) {
+        delta={tool_calls:[{index:0,id:'read-1',type:'function',function:{name:'${document ? 'parse_document' : 'read_file'}',arguments:JSON.stringify({path:'${document ? 'pages.pdf' : 'input.txt'}'})}}]}; finish='tool_calls';
+      } else if(!${document} && results.length===1) {
         const nonce=results[0].content.match(/HEADLESS_NONCE_[A-Z0-9]+/)?.[0];
         if(!nonce) throw new Error('Production read_file did not return the source nonce');
         delta={tool_calls:[{index:0,id:'write-1',type:'function',function:{name:'write_file',arguments:JSON.stringify({path:'output.md',content:nonce})}}]}; finish='tool_calls';
@@ -93,6 +93,18 @@ async function fixture() {
   }
   return { dir, workspace, prompt, config, loader, run }
 }
+
+it('loads the PDF parser for a real document from an external engine bundle', async () => {
+  const { pdf } = await import('./fixture-pdf')
+  const f = await fixture(true)
+  await fs.writeFile(path.join(f.workspace, 'pages.pdf'), pdf())
+  await fs.writeFile(f.prompt, 'Use parse_document on pages.pdf and read both pages.')
+  const check = await f.run('pdf')
+  const events = await fs.readFile(path.join(check.output, 'events.jsonl'), 'utf8')
+  expect(events).toContain('FIRST PAGE')
+  expect(events).toContain('SECOND PAGE')
+  expect(check.failed).toBe(false)
+}, CASE_TIMEOUT_MS)
 
 it('runs production file tools with a shared bundle and resumes a serialized session in a new CLI process', async () => {
   const f = await fixture()
@@ -136,6 +148,7 @@ it('cancels a genuinely pending inference in a standalone CLI process', async ()
   expect(await fs.readFile(path.join(f.dir, 'pending-request'), 'utf8')).toBe('inference started')
   expect(canceled.failed).toBe(true)
   expect(canceled.result.canceled).toBe(true)
+  expect(canceled.result).toMatchObject({cancelReason:'timeout',timeoutMs:5000})
 }, CASE_TIMEOUT_MS)
 
 it('returns a failing CLI exit status when the iteration budget is exhausted', async () => {

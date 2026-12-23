@@ -7,7 +7,8 @@ const root = process.argv[6]
 const lock = path.join(root, 'arxiv-api.lock')
 const state = path.join(root, 'arxiv-api-next')
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-const deadline = Date.now() + 44000
+const managed = process.argv[7] === 'managed'
+const deadline = Date.now() + (managed ? 15000 : 44000)
 function retryDelay(value) {
   if (!value) return 0
   const ms = /^\\d+$/.test(value) ? Number(value)*1000 : Date.parse(value)-Date.now()
@@ -41,7 +42,7 @@ async function query() {
       })
       if (res.status === 429) {
         const pause = Math.max(attempt ? 60000 : 6000,retryDelay(res.headers.get('retry-after')))
-        const retry = !attempt && Date.now()+pause+15000 < deadline
+        const retry = !managed && !attempt && Date.now()+pause+15000 < deadline
         const cooldown = retry ? pause : Math.max(60000,pause)
         fs.writeFileSync(state,String(Date.now()+cooldown))
         await res.body?.cancel()
@@ -55,6 +56,14 @@ async function query() {
       if (!/<feed\\b/i.test(xml) || !/<\\/feed>/i.test(xml)) throw Error('Invalid arXiv Atom feed')
       return xml
     }
+  } catch (err) {
+    // Don't spend a full network timeout on every query in a model batch.
+    // Preserve a longer provider-specified pause, including across projects.
+    if (managed && (err.name==='TimeoutError' || err.message==='fetch failed' || /^HTTP 5/.test(err.message))) {
+      const current = fs.existsSync(state) ? Number(fs.readFileSync(state,'utf8')) : 0
+      fs.writeFileSync(state,String(Math.max(current || 0,Date.now()+30000)))
+    }
+    throw err
   } finally { fs.rmdirSync(lock) }
 }
 query().then(xml=>process.stdout.write(xml)).catch(e=>{

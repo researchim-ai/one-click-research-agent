@@ -21,6 +21,7 @@ export interface SystemResources {
   cudaVersion: string | null
   hasAmdGpu: boolean
   hasVulkanGpu?: boolean
+  hasNvidiaGpu?: boolean
   totalVramMb: number
   platform: NodeJS.Platform
   arch: string
@@ -63,10 +64,18 @@ export interface CorpusSelectionItem {
 export interface CorpusSelectionPayload {
   /** The run directory this selection belongs to (passed back when toggling). */
   outputDir: string
+  screened?: number
+  minimum?: number
   items: CorpusSelectionItem[]
 }
 
+export interface PlanCheckpoint {
+  intro: string
+  items: Array<{ id: string; text: string; done: boolean; level: number }>
+}
+
 export interface AgentEvent {
+  planCheckpoint?: PlanCheckpoint
   runId?: string
   sessionId?: string
   workspace?: string
@@ -78,6 +87,7 @@ export interface AgentEvent {
   task?: import('./task-state').AgentTask
   job?: import('./managed-jobs').JobSnapshot
   commandProgress?: import('./command-runner').CommandProgress
+  searchDisposition?: import('./search-dispatch').SearchDisposition
   toolOutcome?: import('./tool-registry').ToolResult
   toolLoadout?: { phase: string; activeTools: string[]; deferredCount: number; schemaBytes: number }
   inbox?: import('./durable-run').InboxMessage[]
@@ -94,6 +104,7 @@ export interface AgentEvent {
   }
   /** Tokens per second from last completed stream (emitted after each LLM response). */
   tokensPerSecond?: number
+  prefill?: { tokens: number; ms: number; cached?: number }
   /** Live agent phase for the activity bar (session load, GPU inference, tools, etc.). */
   activity?: AgentActivity
   /** Non-blocking corpus selection review (emitted after screen_corpus). */
@@ -152,13 +163,17 @@ export interface ModelFamily {
   recommended?: boolean
 }
 
+export type PagingStatus = 'pending' | 'ready' | 'unsupported' | 'no-device' | 'cpu' | 'metal' | 'vulkan'
+
 export interface ModelVariantInfo extends ModelVariant {
+  pagingStatus?: PagingStatus
   fits: boolean
   /** Maximum automatic context with serving memory reserves, including offload. */
   maxCtx: number
   /** Maximum offered by the context selector; uses the same memory reserves. */
   selectableMaxCtx: number
   diskContext?: number
+  compactCuda?: boolean
   fullGpuMaxCtx: number
   mode: 'cpu' | 'hybrid' | 'full_gpu'
   recommended: boolean

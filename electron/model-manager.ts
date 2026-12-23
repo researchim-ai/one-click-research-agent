@@ -1,18 +1,47 @@
+import { DEFAULT_QUANT } from '../model-selection'
 import { appDataRoot } from './data-dir'
 import { BrowserWindow } from 'electron'
 import https from 'https'
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
+import { pipeline } from 'node:stream/promises'
+import { createHash } from 'node:crypto'
+import { replaceFileSync, writeFileAtomic } from './atomic-file'
 import type { DownloadProgress, ModelVariant } from './types'
 import * as config from './config'
 import { MODEL_VARIANTS, MODEL_FAMILIES, getModelFamily } from './resources'
 import { resolveModelFiles, type ModelFile } from './model-files'
 
-const DEFAULT_QUANT = '27-UD-Q4_K_XL'
 
 function findVariant(quant: string): ModelVariant | null {
   return MODEL_VARIANTS.find((v: ModelVariant) => v.quant === quant) ?? null
+}
+
+function receiptPath(quant: string) {
+  return path.join(modelsDir(), '.' + quant + '.json')
+}
+
+function hasGgufHeader(file: string) {
+  const fd = fs.openSync(file, 'r')
+  try {
+    const magic = Buffer.alloc(4)
+    return fs.readSync(fd, magic, 0, 4, 0) === 4 && magic.toString() === 'GGUF'
+  } finally { fs.closeSync(fd) }
+}
+
+// Existing offline installations predate download receipts. Both shipped
+// two-part Q3 revisions use these lengths. New revisions use their own receipt.
+const legacySizes: Record<string,number> = {
+  'Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf': 19360743520,
+  'Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf': 11520258240,
+}
+
+async function validPart(file: string, info: ModelFile) {
+  if (!fs.existsSync(file) || (info.size && fs.statSync(file).size !== info.size) || !hasGgufHeader(file)) return false
+  if (!info.lfs?.sha256) return true
+  const hash = createHash('sha256')
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: 4 * 1024 * 1024 })) hash.update(chunk)
+  return hash.digest('hex') === info.lfs.sha256.toLowerCase()
 }
 
 function findInstalledModelFile(files: string[], quant: string): string | null {
@@ -20,8 +49,21 @@ function findInstalledModelFile(files: string[], quant: string): string | null {
   const family = variant ? getModelFamily(variant.family) : null
   if (!family) return null // Retired selections must never silently select another model.
   const parts = resolveModelFiles(files.map(rfilename => ({ rfilename })), quant, family.filenameTag)
-  if (!parts.length || parts.some(f => fs.statSync(path.join(modelsDir(), f.rfilename)).size === 0)) return null
-  return parts[0].rfilename
+  if (!parts.length) return null
+  try {
+    const receipt = receiptPath(quant)
+    const saved = fs.existsSync(receipt) ? JSON.parse(fs.readFileSync(receipt, 'utf8')) : null
+    if (saved && saved.parts?.length !== parts.length) return null
+    for (const [i, part] of parts.entries()) {
+      const file = path.join(modelsDir(), part.rfilename)
+      const {size,mtimeMs} = fs.statSync(file)
+      const verified = saved?.parts[i]
+      if (saved && (verified?.name !== part.rfilename || verified.size !== size || verified.mtimeMs !== mtimeMs)) return null
+      if (!saved && legacySizes[part.rfilename] && legacySizes[part.rfilename] !== size) return null
+      if (!hasGgufHeader(file)) return null
+    }
+    return parts[0].rfilename
+  } catch { return null }
 }
 
 function getRepoId(quant: string): string {
@@ -67,10 +109,7 @@ export function getModelPath(): string | null {
 }
 
 export function isDownloaded(): boolean {
-  const dir = modelsDir()
-  if (!fs.existsSync(dir)) return false
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.gguf'))
-  return findInstalledModelFile(files, selectedQuant) !== null
+  return getModelPath() !== null
 }
 
 async function findModelFilenames(quant: string): Promise<{ files: ModelFile[]; revision: string }> {
@@ -86,11 +125,12 @@ async function findModelFilenames(quant: string): Promise<{ files: ModelFile[]; 
 function fetchJson(url: string): Promise<any> {
   return new Promise((resolve, reject) => {
     const get = (u: string) => {
-      https.get(u, { headers: { 'User-Agent': 'one-click-agent/0.1' } }, (res) => {
+      const req = https.get(u, { headers: { 'User-Agent': 'one-click-agent/0.1' } }, (res) => {
         if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          get(res.headers.location)
+          res.resume(); get(new URL(res.headers.location, u).href)
           return
         }
+        if (res.statusCode !== 200) { res.resume(); reject(new Error('Hugging Face HTTP ' + res.statusCode)); return }
         let data = ''
         res.on('data', (chunk) => (data += chunk))
         res.on('end', () => {
@@ -98,6 +138,7 @@ function fetchJson(url: string): Promise<any> {
         })
         res.on('error', reject)
       }).on('error', reject)
+      req.setTimeout?.(60000, () => req.destroy(new Error('Нет данных от Hugging Face в течение 60 секунд.')))
     }
     get(url)
   })
@@ -132,9 +173,9 @@ function downloadWithResume(
         headers['Range'] = `bytes=${existingBytes}-`
       }
 
-      https.get(u, { headers }, (res) => {
+      const req = https.get(u, { headers }, (res) => {
         if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          doGet(res.headers.location)
+          res.resume(); doGet(new URL(res.headers.location, u).href)
           return
         }
 
@@ -142,7 +183,17 @@ function downloadWithResume(
         const isOk = res.statusCode === 200
 
         if (!isOk && !isPartial) {
+          res.resume()
+          if (res.statusCode === 416 && existingBytes) {
+            try { fs.truncateSync(tmp) } catch (error) { reject(error); return }
+          }
           reject(new Error(`HTTP ${res.statusCode}`))
+          return
+        }
+
+        if (isPartial && !res.headers['content-range']?.startsWith('bytes ' + existingBytes + '-')) {
+          res.destroy()
+          reject(new Error('Неверное смещение при докачке GGUF.'))
           return
         }
 
@@ -158,7 +209,6 @@ function downloadWithResume(
         let lastEmit = 0
 
         const file = fs.createWriteStream(tmp, { flags: isPartial ? 'a' : 'w' })
-        res.pipe(file)
 
         res.on('data', (chunk: Buffer) => {
           downloaded += chunk.length
@@ -170,30 +220,22 @@ function downloadWithResume(
             emitProgress(win, {
               downloadedMb: Math.round((part.baseBytes + downloaded) / 1048576),
               totalMb: Math.round(aggregateTotal / 1048576),
-              percent: Math.round(pct * 10) / 10,
+              percent: Math.min(99.9, Math.round(pct * 10) / 10),
               status: `Часть ${part.index}/${part.count}: ${dm} / ${totalMb} МБ${attempt > 1 ? ` [попытка ${attempt}]` : ''}`,
             })
             lastEmit = now
           }
         })
 
-        file.on('finish', () => {
-          file.close(() => {
-            try {
-              const size = fs.statSync(tmp).size
-              if (!res.complete || (total > 0 && size !== total) || (part.expectedSize && size !== part.expectedSize)) {
-                reject(new Error('Неполная часть GGUF: размер не совпадает.')); return
-              }
-              fs.renameSync(tmp, dest)
-              resolve()
-            } catch (error) { reject(error) }
-          })
-        })
-
-        res.on('aborted', () => { file.destroy(); reject(new Error('Загрузка части модели прервана.')) })
-        res.on('error', (e) => { file.destroy(); reject(e) })
-        file.on('error', (e) => { res.destroy(); reject(e) })
+        pipeline(res, file).then(() => {
+          const size = fs.statSync(tmp).size
+          if (!res.complete || (total > 0 && size !== total) || (part.expectedSize && size !== part.expectedSize)) {
+            throw new Error('Неполная часть GGUF: размер не совпадает.')
+          }
+          resolve()
+        }).catch(reject)
       }).on('error', reject)
+      req.setTimeout?.(60000, () => req.destroy(new Error('Нет данных от Hugging Face в течение 60 секунд.')))
     }
     doGet(url)
   })
@@ -205,20 +247,39 @@ export async function download(win: BrowserWindow): Promise<string> {
   emitProgress(win, { downloadedMb: 0, totalMb: 0, percent: 0, status: 'Поиск частей модели…' })
   const { files, revision } = await findModelFilenames(quant)
   const totalBytes = files.reduce((sum, f) => sum + (f.size ?? 0), 0)
+  const parts = []
+  writeFileAtomic(receiptPath(quant), JSON.stringify({revision, pending: true}))
   let completedBytes = 0
   let first = ''
   for (const [index, file] of files.entries()) {
     const dest = path.join(modelsDir(), path.basename(file.rfilename))
     if (!first) first = dest
     const part = { baseBytes: completedBytes, totalBytes, index: index + 1, count: files.length, expectedSize: file.size }
-    let already = false
-    try { const size = fs.statSync(dest).size; already = size > 0 && (!file.size || size === file.size) } catch {}
-    if (!already) {
+    const verify = async (target: string) => {
+      if (!fs.existsSync(target)) return false
+      const received = completedBytes + (target === dest ? 0 : file.size ?? 0)
+      emitProgress(win, {downloadedMb: received/1048576, totalMb: totalBytes/1048576,
+        percent: totalBytes ? Math.min(99.9, received/totalBytes*100) : 0, status: 'Проверка GGUF ' + part.index + '/' + part.count + '…'})
+      return validPart(target, file)
+    }
+    if (!await verify(dest)) {
       const encodedPath = file.rfilename.split('/').map(encodeURIComponent).join('/')
       const url = `https://huggingface.co/${repoId}/resolve/${revision}/${encodedPath}`
       let lastError: Error | null = null
       for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-        try { await downloadWithResume(url, dest, win, attempt, part); lastError = null; break }
+        try {
+          const tmp = dest + '.part'
+          const size = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0
+          if (file.size && size > file.size) fs.truncateSync(tmp)
+          if (!file.size || size !== file.size) await downloadWithResume(url, dest, win, attempt, part)
+          if (!await verify(tmp)) {
+            fs.truncateSync(tmp)
+            throw new Error('Проверка заголовка или SHA-256 GGUF не пройдена.')
+          }
+          replaceFileSync(tmp, dest)
+          lastError = null
+          break
+        }
         catch (e: any) {
           lastError = e
           if (attempt < MAX_RETRIES) {
@@ -229,10 +290,13 @@ export async function download(win: BrowserWindow): Promise<string> {
           }
         }
       }
-      if (lastError) throw lastError
+      if (lastError) throw new Error(`Часть ${index+1}/${files.length} (${path.basename(dest)}): ${lastError.message}`)
     }
-    completedBytes += fs.statSync(dest).size
+    const {size,mtimeMs} = fs.statSync(dest)
+    parts.push({name:path.basename(dest), size, mtimeMs, sha256:file.lfs?.sha256})
+    completedBytes += size
   }
+  writeFileAtomic(receiptPath(quant), JSON.stringify({revision, parts}))
   emitProgress(win, { downloadedMb: completedBytes/1048576, totalMb: completedBytes/1048576, percent: 100, status: `Модель скачана: все части (${files.length}).` })
   return first
 }

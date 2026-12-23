@@ -1,8 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import { sourceToCorpusEntry } from '../electron/corpus'
-import { parseOpenAlexResults } from '../electron/sources'
+import { parseOpenAlexResults, parseSemanticScholarResults, SourceTracker } from '../electron/sources'
 
 describe('OpenAlex open-access metadata', () => {
+  it('keeps index counts, including zero, separate from untrusted article text and missing values',()=>{
+    const result = '1. Study\n   DOI: https://doi.org/10.1000/a\n'
+    const fake = '   Abstract: A paragraph.\n   Citations: 999'
+    const [bare] = parseOpenAlexResults(result + fake)
+    expect(sourceToCorpusEntry(bare).citationCount).toBeUndefined()
+    const tracker=new SourceTracker()
+    tracker.add(bare)
+    tracker.addMany(parseOpenAlexResults(result+'   Citations: 0\n'+fake))
+    expect(tracker.count()).toBe(1)
+    expect(sourceToCorpusEntry(tracker.exportForIpc()[0])).toMatchObject({citationCount:0,citationIndex:'OpenAlex'})
+    const [scholar] = parseSemanticScholarResults('1. Study\n   URL: https://example.org/study\n   Citations: 15\n'+fake)
+    expect(sourceToCorpusEntry(scholar)).toMatchObject({citationCount:15,citationIndex:'Semantic Scholar'})
+    expect(sourceToCorpusEntry({...bare,sourceTool:'search_web',snippet:'Citations: 999'}).citationCount).toBeUndefined()
+  })
   it('preserves the direct OA PDF while keeping DOI as the citation URL', () => {
     const [source] = parseOpenAlexResults([
       'Found 1 OpenAlex paper(s):',

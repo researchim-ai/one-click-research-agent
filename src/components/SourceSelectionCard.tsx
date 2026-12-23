@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import type { CorpusSelectionPayload, CorpusSelectionItem } from '../../electron/types'
 
 interface Props {
@@ -20,28 +20,32 @@ export function SourceSelectionCard({ payload, workspace, appLanguage = 'ru', on
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [collapsed, setCollapsed] = useState(false)
 
+  const inFlight = useRef(new Set<string>())
   // Merge in fresh server payloads (e.g. a re-screen) while keeping the user's view.
   useEffect(() => {
     setItems((prev) => {
       const prevById = new Map(prev.map((p) => [p.id, p]))
-      return payload.items.map((it) => prevById.get(it.id) ?? it)
+      return payload.items.map(it => inFlight.current.has(it.id)
+        ? { ...it, included: prevById.get(it.id)?.included ?? it.included } : it)
     })
   }, [payload])
 
   const selectedCount = items.filter((i) => i.included).length
 
   const toggle = async (item: CorpusSelectionItem) => {
+    inFlight.current.add(item.id)
     const next = !item.included
     setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, included: next } : i)))
     setPending((p) => ({ ...p, [item.id]: true }))
     try {
       const res = await window.api?.setResearchSourceIncluded(workspace, payload.outputDir, item.id, next)
-      if (res && !res.ok) {
+      if (!res?.ok) {
         setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, included: !next } : i)))
       }
     } catch {
       setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, included: !next } : i)))
     } finally {
+      inFlight.current.delete(item.id)
       setPending((p) => {
         const { [item.id]: _, ...rest } = p
         return rest
@@ -60,7 +64,9 @@ export function SourceSelectionCard({ payload, workspace, appLanguage = 'ru', on
           {L ? 'Отобранные источники' : 'Selected sources'}
         </span>
         <span className="text-[11px] text-emerald-400 tabular-nums">
-          {selectedCount}/{items.length}
+          {selectedCount}
+          {payload.minimum && <span className="text-zinc-400"> · {L ? 'минимум' : 'minimum'} {payload.minimum}</span>}
+          {payload.screened != null && <span className="text-zinc-400"> · {L ? 'проверено' : 'screened'} {payload.screened}</span>}
         </span>
         <span className="ml-auto text-[10px] text-zinc-500">
           {collapsed ? (L ? 'показать' : 'show') : (L ? 'свернуть' : 'hide')}
@@ -71,8 +77,8 @@ export function SourceSelectionCard({ payload, workspace, appLanguage = 'ru', on
         <>
           <div className="px-3 py-1.5 text-[10px] text-zinc-500 border-b border-zinc-800/60">
             {L
-              ? 'Снимите галочку, чтобы исключить источник. Исследование продолжается автоматически.'
-              : 'Uncheck to drop a source. Research keeps running automatically.'}
+              ? 'Снимите галочку, чтобы исключить источник. Вернуть его можно здесь же.'
+              : 'Uncheck a source to exclude it. Check it again to restore it.'}
           </div>
           <div className="max-h-72 overflow-y-auto divide-y divide-zinc-800/40">
             {items.map((item) => (

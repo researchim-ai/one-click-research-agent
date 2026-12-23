@@ -1,4 +1,4 @@
-import {initialGpuIndex, resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
+import {effectiveVramSaving, DEFAULT_QUANT, initialGpuIndex, resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
 import {ModelSelectionControls, Qwen4MemoryControl} from './ModelSelectionControls'
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 import type { ModelVariantInfo, ModelFamily, ToolInfo, SystemResources, GpuMode, WebSearchStatus } from '../../electron/types'
@@ -64,7 +64,7 @@ function pickQuantForFamily(
   if (pool.length === 0) return preferredQuant
   const preferred = pool.find((v) => v.quant === preferredQuant && v.fits)
   if (preferred) return preferred.quant
-  const defaultFit = pool.find((v) => v.quant === family.defaultQuant && v.fits)
+  const defaultFit = pool.find((v) => v.quant === family.defaultQuant && (v.fits || family.defaultQuant === DEFAULT_QUANT))
   if (defaultFit) return defaultFit.quant
   return pool.find((v) => v.recommended)?.quant
     ?? pool.find((v) => v.fits)?.quant
@@ -291,7 +291,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
         modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
-        qwen4SaveVram: cfg.qwen4SaveVram,
+        qwen4SaveVram: effectiveVramSaving(currentVariant,cfg.qwen4SaveVram),
         gpuMode: selectedGpuMode,
         gpuIndex: selectedGpuIndex,
       })
@@ -311,7 +311,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
         modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
-        qwen4SaveVram: cfg.qwen4SaveVram,
+        qwen4SaveVram: effectiveVramSaving(currentVariant,cfg.qwen4SaveVram),
         gpuMode: selectedGpuMode,
         gpuIndex: selectedGpuIndex,
       })
@@ -498,10 +498,21 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
             <ModelSelectionControls unavailableModel={variants.length>0&&!variants.some(v=>v.quant===selectedQuant)} unknownMemory={resources?.gpus.some(g=>g.memoryType==='unknown')} language={appLanguage}
               invalidContext={variants.some(v=>v.quant===selectedQuant)&&!resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'}).canAttemptLaunch}
               problem={(!modelIsRunning||dirty)&&variants.length>0&&!resolveModelSelection(variants,{lastQuant:selectedQuant,ctxSize:selectedCtx,modelSelectionMode:'manual',contextSelectionMode:'manual'}).canLaunch}/>
+            {selectedFamilyId === 'qwen4-35b-a3b' && <Qwen4MemoryControl availableRamMb={resources?.ramAvailableMb} context={selectedCtx} compact={currentVariant?.compactCuda} language={appLanguage}
+              pagingStatus={currentVariant?.pagingStatus} enabled={cfg.qwen4SaveVram === true} onChange={enabled=>{
+                setCfg({...cfg,qwen4SaveVram:enabled})
+                setModelMode('manual')
+                setDirty(true)
+              }}/>}
             <ModelTab
+              onBackendUpdated={async () => {
+                const [r,v] = await Promise.all([window.api.detectResources(),window.api.getModelVariants({gpuMode:selectedGpuMode,gpuIndex:selectedGpuIndex})])
+                setResources(r)
+                setVariants(v)
+              }}
               appLanguage={appLanguage}
               variants={variants}
-              families={families}
+              families={currentVariant?.compactCuda ? families.filter(f=>f.id===currentVariant.family) : families}
               selectedFamilyId={selectedFamilyId}
               availableGpus={availableGpus}
               hasMultipleGpus={hasMultipleGpus}
@@ -546,12 +557,6 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
                 setDirty(true)
               }}
             />
-            {selectedFamilyId === 'qwen4-35b-a3b' && <Qwen4MemoryControl language={appLanguage}
-              cuda={!!resources?.cudaAvailable} enabled={cfg.qwen4SaveVram === true} onChange={enabled=>{
-                setCfg({...cfg,qwen4SaveVram:enabled})
-                setModelMode('manual')
-                setDirty(true)
-              }}/>}
             <InferenceSettings cfg={cfg} appLanguage={appLanguage} onCfgChange={patch => setCfg(current => current ? { ...current, ...patch } : current)} />
             </>
           )}
@@ -718,7 +723,7 @@ export function SettingsPanel({ open, onClose, initialTab, workspace = '', langu
 // llama.cpp version / update
 // ---------------------------------------------------------------------------
 
-export function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }) {
+export function LlamaUpdateSection({ appLanguage, onUpdated }: { appLanguage: AppLanguage; onUpdated?: () => Promise<void> }) {
   const L = appLanguage === 'ru'
   const [info, setInfo] = useState<{ tag: string | null; latestTag: string | null; updateAvailable: boolean; installed: boolean; variant: string | null; backend: 'cuda' | 'vulkan' | 'metal' | 'cpu'; cpuFallbackDespiteGpu: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -731,16 +736,18 @@ export function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }
 
   useEffect(() => { refresh(true) }, [])
 
-  const handleUpdate = async () => {
+  const handleUpdate = async (target?: 'cuda') => {
     setBusy(true); setDone(null); setProgress('')
     const off = window.api.onBuildStatus((s) => setProgress(s))
     try {
-      const r = await window.api.updateLlama()
+      const r = target ? await window.api.updateLlama(target) : await window.api.updateLlama()
       const restartNote = r.restarted ? (L ? ', сервер перезапущен' : ', server restarted') : (r.wasRunning ? (L ? ', но сервер не поднялся — запустите вручную' : ', but server did not come back — start it manually') : '')
-      setDone(r.updated
+      setDone(target === 'cuda'
+        ? (L ? `Установлена сборка CUDA (${r.tag})${restartNote}.` : `CUDA build installed (${r.tag})${restartNote}.`)
+        : r.updated
         ? (L ? `Обновлено ${r.previousTag ?? '—'} → ${r.tag}${restartNote}.` : `Updated ${r.previousTag ?? '—'} → ${r.tag}${restartNote}.`)
         : (L ? `Уже последняя версия (${r.tag ?? '—'})${restartNote}.` : `Already the latest version (${r.tag ?? '—'})${restartNote}.`))
-      await refresh(true)
+      await Promise.all([refresh(true), onUpdated?.()])
     } catch (e: any) {
       setDone((L ? 'Ошибка обновления: ' : 'Update failed: ') + (e?.message ?? e))
     } finally {
@@ -778,19 +785,24 @@ export function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }
           )}
         </div>
         <button
-          onClick={handleUpdate}
+          onClick={() => void handleUpdate()}
           disabled={busy}
           className="px-4 py-2 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-500 cursor-pointer transition-colors disabled:opacity-50"
         >
           {busy ? (L ? 'Обновление…' : 'Updating…') : (L ? 'Обновить до последней' : 'Update to latest')}
         </button>
       </div>
-      {info?.cpuFallbackDespiteGpu && (
-        <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-100/90">
-          {L
-            ? 'Обнаружен GPU, но установлена CPU-сборка llama.cpp — генерация идёт на процессоре (медленно). GPU-сборки (CUDA/Vulkan) не запустились: проверьте драйвер NVIDIA/CUDA (или Vulkan runtime) и нажмите «Обновить до последней», чтобы переустановить движок.'
-            : 'A GPU was detected but a CPU-only llama.cpp build is installed — generation runs on the CPU (slow). The CUDA/Vulkan builds failed to launch: check your NVIDIA/CUDA driver (or Vulkan runtime) and click “Update to latest” to reinstall the engine.'}
+      {info?.installed && info.variant?.startsWith('win-') && info.backend !== 'cuda' && (
+        <div className="mt-3 rounded-lg border border-zinc-700 p-3 text-xs text-zinc-300">
+          {info.backend === 'cpu' && <p className="mb-2 text-amber-300">{L ? 'Генерация идёт на процессоре.' : 'Generation runs on the CPU.'}</p>}
+          <p>{L ? 'Для видеокарт NVIDIA можно установить CUDA даже при той же версии движка. Если проверка GPU не пройдёт, текущая сборка сохранится.' : 'For NVIDIA GPUs you can install CUDA even at the same engine version. If GPU verification fails, the current build is kept.'}</p>
+          <button type="button" disabled={busy} onClick={() => void handleUpdate('cuda')} className="mt-2 px-3 py-2 bg-zinc-700 rounded hover:bg-zinc-600 disabled:opacity-50">
+            {L ? 'Установить CUDA для NVIDIA' : 'Install CUDA for NVIDIA'}
+          </button>
         </div>
+      )}
+      {info?.cpuFallbackDespiteGpu && !info.variant?.startsWith('win-') && (
+        <p className="mt-3 text-xs text-amber-300">{L ? 'Обнаружена видеокарта, но генерация идёт на процессоре. Проверьте драйвер и обновите движок.' : 'A GPU was detected but generation runs on the CPU. Check the driver and update the engine.'}</p>
       )}
       {busy && progress && <p className="text-xs text-zinc-500 mt-3 font-mono truncate">{progress}</p>}
       {done && <p className="text-xs mt-3 text-zinc-400">{done}</p>}
@@ -803,11 +815,12 @@ export function LlamaUpdateSection({ appLanguage }: { appLanguage: AppLanguage }
 // ---------------------------------------------------------------------------
 
 function ModelTab({
-  appLanguage, variants, families, selectedFamilyId,
+  onBackendUpdated, appLanguage, variants, families, selectedFamilyId,
   availableGpus, hasMultipleGpus,
   selectedQuant, selectedCtx, selectedGpuMode, selectedGpuIndex, maxCtx, selectableMaxCtx,
   onFamilyChange, onQuantChange, onCtxChange, onGpuModeChange, onGpuIndexChange,
 }: {
+  onBackendUpdated: () => Promise<void>
   appLanguage: AppLanguage
   variants: ModelVariantInfo[]
   families: ModelFamily[]
@@ -831,7 +844,7 @@ function ModelTab({
 
   return (
     <div className="space-y-6">
-      <LlamaUpdateSection appLanguage={appLanguage} />
+      <LlamaUpdateSection appLanguage={appLanguage} onUpdated={onBackendUpdated} />
       {hasMultipleGpus && (
         <SettingsSection
           title={appLanguage === 'ru' ? 'GPU и размещение модели' : 'GPU & model placement'}
@@ -1100,10 +1113,12 @@ function AgentTab({
     emptyRetriesHint: 'Сколько раз повторять при пустом ответе',
     safetyTitle: 'Подтверждения и безопасность',
     safetyDesc: 'Что агент может делать сразу, а что должен дополнительно согласовать с пользователем.',
-    approvalFiles: 'Подтверждение записи и создания файлов',
-    approvalFilesHint: 'Спрашивать разрешение на write_file, edit_file, append_file, delete_file, create_directory',
-    approvalCmds: 'Подтверждение выполнения команд',
-    approvalCmdsHint: 'Спрашивать разрешение на execute_command (терминал, сборка, тесты и т.д.)',
+    standard: 'Стандартный',
+    standardHint: 'Для доверенных проектов. Агент сам редактирует файлы, запускает скрипты, тесты и обучение, устанавливает пакеты в .venv. Код проекта получает ваши права, включая доступ к сети и файлам вне проекта.',
+    strict: 'Строгий',
+    strictHint: 'Запрашивать разрешение перед каждой командой и изменением файлов. Простые команды просмотра на Linux выполняются в изоляции, если доступен Bubblewrap.',
+    legacy: 'Сохранены индивидуальные настройки предыдущей версии. Выберите режим, чтобы заменить их.',
+    always: 'В обоих режимах удаление через delete_file и нестандартные команды требуют разрешения. Явное повышение прав через sudo или runas заблокировано.',
     backendStatus: 'Состояние поиска',
     available: 'доступен',
     unavailable: 'недоступен',
@@ -1141,10 +1156,12 @@ function AgentTab({
     emptyRetriesHint: 'How many times to retry on empty response',
     safetyTitle: 'Approvals & safety',
     safetyDesc: 'What the agent can do immediately vs. what requires user approval.',
-    approvalFiles: 'Approve file operations',
-    approvalFilesHint: 'Ask permission for write_file, edit_file, append_file, delete_file, create_directory',
-    approvalCmds: 'Approve command execution',
-    approvalCmdsHint: 'Ask permission for execute_command (terminal, builds, tests, etc.)',
+    standard: 'Standard',
+    standardHint: 'For trusted projects. Automatically edit files, run scripts, tests and training, and install packages in .venv. Project code runs with your permissions, including access to the network and files outside the project.',
+    strict: 'Strict',
+    strictHint: 'Ask before each shell command and file change. Simple inspections on Linux run in isolation when Bubblewrap is available.',
+    legacy: 'Your previous individual settings are preserved. Choose a mode to replace them.',
+    always: 'Both modes ask before delete_file and unrecognized shell commands. Explicit elevation through sudo or runas is blocked.',
     backendStatus: 'Backend status',
     available: 'available',
     unavailable: 'unavailable',
@@ -1448,31 +1465,24 @@ function AgentTab({
         title={t.safetyTitle}
         description={t.safetyDesc}
       >
-        <div className="flex items-center justify-between py-2">
-          <div>
-            <div className="text-sm text-zinc-300">{t.approvalFiles}</div>
-            <div className="text-[11px] text-zinc-600 mt-0.5">{t.approvalFilesHint}</div>
-          </div>
-          <button
-            onClick={() => onChange('approvalForFileOps', !approvalForFileOps)}
-            className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${approvalForFileOps ? 'bg-blue-600' : 'bg-zinc-700'}`}
-          >
-            <div className={`w-4.5 h-4.5 rounded-full bg-white absolute top-[3px] transition-transform ${approvalForFileOps ? 'translate-x-[22px]' : 'translate-x-[3px]'}`} />
-          </button>
+        {approvalForCommands !== approvalForFileOps && <p className="text-xs text-amber-300 mb-3">{t.legacy}</p>}
+        <div className="grid gap-2">
+          {[false, true].map(strict => {
+            const selected = approvalForFileOps === strict && approvalForCommands === strict
+            return <label key={String(strict)} className={`flex gap-3 p-3 border rounded-lg cursor-pointer ${selected ? 'border-blue-500/60 bg-blue-500/10' : 'border-zinc-800 hover:bg-zinc-800/50'}`}>
+              <input type="radio" name="agentSafety" className="mt-1 self-start accent-blue-500" checked={selected}
+                onChange={() => {
+                  onChange('approvalForFileOps', strict)
+                  onChange('approvalForCommands', strict)
+                }} />
+              <span>
+                <span className="block text-sm font-medium text-zinc-100">{strict ? t.strict : t.standard}</span>
+                <span className="block mt-1 text-xs leading-relaxed text-zinc-400">{strict ? t.strictHint : t.standardHint}</span>
+              </span>
+            </label>
+          })}
         </div>
-
-        <div className="flex items-center justify-between py-2 border-t border-zinc-800">
-          <div>
-            <div className="text-sm text-zinc-300">{t.approvalCmds}</div>
-            <div className="text-[11px] text-zinc-600 mt-0.5">{t.approvalCmdsHint}</div>
-          </div>
-          <button
-            onClick={() => onChange('approvalForCommands', !approvalForCommands)}
-            className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${approvalForCommands ? 'bg-blue-600' : 'bg-zinc-700'}`}
-          >
-            <div className={`w-4.5 h-4.5 rounded-full bg-white absolute top-[3px] transition-transform ${approvalForCommands ? 'translate-x-[22px]' : 'translate-x-[3px]'}`} />
-          </button>
-        </div>
+        <p className="mt-3 text-xs leading-relaxed text-zinc-400">{t.always}</p>
       </SettingsSection>
     </div>
   )

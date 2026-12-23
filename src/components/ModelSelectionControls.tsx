@@ -1,3 +1,4 @@
+import type { PagingStatus } from '../../electron/types'
 import {useId, useLayoutEffect, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 
@@ -12,11 +13,48 @@ export function ModelSelectionControls({language,problem,unknownMemory,unavailab
   </div>
 }
 
-export function Qwen4MemoryControl({language,enabled,onChange,cuda}:{
-  language:'ru'|'en';enabled:boolean;onChange:(enabled:boolean)=>void;cuda:boolean
+export function Qwen4MemoryControl({language,enabled,onChange,pagingStatus,compact,availableRamMb,context}:{
+  availableRamMb?:number;context?:number
+  compact?:boolean
+  language:'ru'|'en';enabled:boolean;onChange:(enabled:boolean)=>void;pagingStatus?:PagingStatus
 }) {
   const ru=language==='ru'
-  if(!cuda && !enabled)return null
+  if(compact) {
+    const ram = availableRamMb != null && Number.isFinite(availableRamMb) && availableRamMb >= 0
+      ? (availableRamMb / 1024).toLocaleString(ru?'ru':'en',{maximumFractionDigits:1}) : null
+    const low = ram !== null && availableRamMb! < 8192
+    return <p className="my-3 border-l-2 border-blue-500 pl-3 text-xs leading-5 text-zinc-300">
+      <strong className="block text-zinc-100">{ru?'SSD / NVMe · автоматический режим':'SSD / NVMe · automatic'}</strong>
+      {ram !== null && (ru ? `Доступно ${ram} ГиБ ОЗУ. ` : `${ram} GiB RAM available. `)}
+      {low ? (ru ? 'При нехватке ОЗУ сервер повторно читает веса с диска. Закройте лишние приложения, чтобы ускорить обработку.'
+        : 'Low RAM forces repeated disk reads. Close unused apps for faster processing.')
+        : (ru?'Сервер использует свободную видеопамять с запасом для экрана. Храните модель на NVMe для ускорения загрузки весов.'
+        :'The server uses available VRAM with display headroom. Store the model on NVMe for faster weight loading.')}
+      {low && context != null && context > 32768 && (ru
+        ? ' Если задаче хватает 16–32К, меньшее окно может ускорить ответы.'
+        : ' If the task fits in 16–32K, a smaller window may improve response speed.')}
+    </p>
+  }
+  if (pagingStatus !== 'ready') {
+    const reason = pagingStatus === 'unsupported'
+      ? (ru ? 'Движок не подтвердил поддержку отложенной загрузки и автоподбора памяти.' : 'The engine could not confirm lazy loading and GPU fitting support.')
+      : pagingStatus === 'pending' || !pagingStatus
+        ? (ru ? 'Поддержка SSD будет проверена после установки движка.' : 'SSD support will be checked after engine installation.')
+        : pagingStatus === 'no-device'
+          ? (ru ? 'Не обнаружена доступная видеокарта CUDA.' : 'No CUDA device is available.')
+          : (ru ? `Установлен движок ${pagingStatus.toUpperCase()} без CUDA.` : `The installed ${pagingStatus.toUpperCase()} engine lacks CUDA.`)
+    return <div role="status" className="my-3 rounded-lg border border-zinc-700/60 p-3 text-sm">
+      <label className="flex items-center gap-3 text-zinc-400">
+        <input type="checkbox" disabled checked={false} readOnly/>
+        {ru?'Экономить видеопамять · SSD / NVMe':'Save GPU memory · SSD / NVMe'}
+      </label>
+      <p className={enabled?'mt-1 text-xs text-amber-300':'mt-1 text-xs text-zinc-400'}>
+        {reason} {enabled && (ru
+          ? 'При запуске без поддержки SSD размещение будет автоматическим, без ограничения видеопамяти.'
+          : 'Without SSD support, launch uses automatic placement without a VRAM cap.')}
+      </p>
+    </div>
+  }
   return <div className="my-3 rounded-lg border border-zinc-700/60 p-3 text-sm">
     <div className="flex items-center gap-1">
       <label className="flex cursor-pointer items-center gap-3 font-medium">
@@ -25,7 +63,9 @@ export function Qwen4MemoryControl({language,enabled,onChange,cuda}:{
       </label>
       <MemoryHelp ru={ru}/>
     </div>
-    {!cuda && <p className="mt-1 text-xs text-amber-300">{ru?'Нужна CUDA. Отключите режим для автоматического размещения.':'CUDA required. Turn off to use automatic placement.'}</p>}
+    <p className="mt-1 text-xs leading-5 text-zinc-400">{enabled
+      ? (ru ? 'Цель — около 6,25 ГиБ VRAM. Генерация может замедлиться.' : 'Targets about 6.25 GiB of VRAM. Generation may slow down.')
+      : (ru ? 'CUDA · Для скорости оставьте выключенным. Сервер уже подгружает веса с диска по мере необходимости.' : 'CUDA · Leave off for speed. The server already reads weights from disk on demand.')}</p>
   </div>
 }
 

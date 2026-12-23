@@ -42,6 +42,22 @@ it('does not count the title alone as a supporting passage',()=>{
  expect(check(title).join(' ')).toContain('source title')
  expect(check('We tested four retrieval methods.')).toEqual([])
 })
+it('cannot use a search abstract to mask damaged PDF text or contradict a read article',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'quote-damage-'))
+ const snippet='The observed effects were beneficial at every lead time.'
+ const damaged=snippet.replace('fi','\u0000')
+ const article={id:'doc',localPath:'source.md',readStatus:'read',snippet}
+ const check=(quote:string,entries:any[]=[article])=>evidenceProvenanceIssues(root,{id:'claim',corpusIds:entries.map(e=>e.id),quote,notes:'abstract-only'} as any,entries)
+ try{
+  fs.writeFileSync(path.join(root,'source.md'),damaged+'\nWe measured wind speed.')
+  expect(check(snippet)).toHaveLength(1)
+  expect(check(damaged)).toHaveLength(1)
+  expect(check('')).toHaveLength(1)
+  expect(check(snippet,[article,{id:'abstract',snippet}])).toHaveLength(1)
+  expect(check('We measured wind speed.')).toEqual([])
+  expect(check(snippet,[{...article,textKind:'abstract'}])).toEqual([])
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
 it('recognizes PDF word wraps without erasing negation, numeric ranges or inline hyphens',()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'quote-pdf-'))
  const body='18,000 nat-\nurally generated responses did not improve Top-5 doc-\r\nument retrieval. Range 1-\n2.'
@@ -97,4 +113,26 @@ it('unescapes a mathematical star only in exported Markdown prose', () => {
       expect(check(quote)).not.toEqual([])
     }
   } finally { fs.rmSync(root,{recursive:true,force:true}) }
+})
+
+it('restores a contiguous arXiv span with references, without deleting words or trusting arbitrary links', async()=>{
+  const {restoreBibliographySpan}=await import('../electron/evidence')
+  const header='Title: Study\nFormat: markdown\n---\n'
+  const refs=' [Hansen et al. (2022)](#bib.bib8); [Hansen et al. (2023)](#bib.bib7)'
+  const quote='This method did not improve. It scored 32.'
+  const line=quote.replace('improve.', 'improve'+refs+'.')
+  const source=header+'Prior text. '+line+' More.'
+  expect(restoreBibliographySpan(source,quote)).toBe(line)
+  expect(restoreBibliographySpan(header+'Prior'+refs+'. '+line,quote)).toBe(line)
+  for(const changed of [quote.replace(' not',''),quote.replace('32','33'),quote.replace('improve. It','improve')])
+    expect(restoreBibliographySpan(source,changed)).toBeUndefined()
+  for(const changed of [source.replace(refs,' [not](#bib.bib8)'),source.replace('#bib.bib8','https://example.com'),
+      source.replace(refs,refs+' A sentence.'),source.replace('Format: markdown','Format: text')])
+    expect(restoreBibliographySpan(changed,quote)).toBeUndefined()
+})
+it('recognizes arXiv zero-width breaks around numeric ranges without accepting changed measurements',()=>{
+ const corpus=[{id:'doc',snippet:'A decision step takes 10\u200b–\u200b14\u00a0ms on an Apple M4.'}] as any
+ const check=(quote:string)=>evidenceProvenanceIssues('.', {id:'claim',corpusIds:['doc'],quote} as any,corpus)
+ expect(check('A decision step takes 10–14 ms on an Apple M4.')).toEqual([])
+ for (const range of ['10–15','1014','14–10']) expect(check('A decision step takes '+range+' ms on an Apple M4.')).not.toEqual([])
 })

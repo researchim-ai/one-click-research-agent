@@ -77,7 +77,7 @@ export function startDesktopAgentWorker(target: RunTarget, run: DesktopRun, payl
         if (msg.error) request.reject(new Error(msg.error)); else request.resolve()
       }
     } else if (msg.type === 'search-request') {
-      void (hooks.ensureWebSearch ? hooks.ensureWebSearch(label => { if (!settled) worker.postMessage({ type: 'search-progress', label }) }) : Promise.reject(new Error('Search backend adapter unavailable'))).then(status => { if (!settled) worker.postMessage({ type: 'search-result', id: msg.id, status }) }).catch(error => { if (!settled) worker.postMessage({ type: 'search-result', id: msg.id, error: String(error.message ?? error) }) })
+      void (hooks.ensureWebSearch ? hooks.ensureWebSearch(label => { if (!settled) worker.postMessage({ type: 'search-progress', id: msg.id, label }) }) : Promise.reject(new Error('Search backend adapter unavailable'))).then(status => { if (!settled) worker.postMessage({ type: 'search-result', id: msg.id, status }) }).catch(error => { if (!settled) worker.postMessage({ type: 'search-result', id: msg.id, error: String(error.message ?? error) }) })
     } else if (msg.type === 'browser-request') {
       void (hooks.browserAction ? hooks.browserAction(msg.args) : Promise.reject(new Error('Browser adapter unavailable'))).then(result => { if (!settled) worker.postMessage({ type: 'browser-result', id: msg.id, result }) }).catch(error => { if (!settled) worker.postMessage({ type: 'browser-result', id: msg.id, error: String(error.message ?? error) }) })
     } else if (msg.type === 'emit') emit(msg.event)

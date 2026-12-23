@@ -10,6 +10,11 @@ import { NativeSearchService,nativeSearchPaths,nativeSearchInstallPath } from '.
 import { shouldEnableWebSearchTool,loadWebSearchConfig } from '../electron/searxng'
 import { load,withRunConfig } from '../electron/config'
 import { portableValkeySource,NATIVE_SEARCH_COMPAT_VERSION,frozenSearxngVersion } from '../electron/native-search-compat'
+// Exercise all retries without sleeping for the production backoff.
+vi.mock('node:timers/promises',async importOriginal=>({
+ ...await importOriginal<typeof import('node:timers/promises')>(),
+ setTimeout:async()=>undefined,
+}))
 const directory=()=>fs.mkdtempSync(path.join(os.tmpdir(),'native-search-test-'))
 const env=()=>({...privatePythonEnv(os.tmpdir()),...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})})
 it('keeps Windows wheel DLLs below MAX_PATH for deep Unicode project roots without sharing environments',()=>{
@@ -170,4 +175,66 @@ it('cancels a startup even when stop arrives before asynchronous preparation sta
 it('uses the run snapshot for web search rather than another project\'s saved settings',()=>{
  const conf={...load(),webSearchProvider:'native-searxng' as const,searxngBaseUrl:null}
  withRunConfig(conf,()=>expect(loadWebSearchConfig().webSearchProvider).toBe('native-searxng'))
+})
+
+it('allows a transfer longer than three minutes while data continues to arrive',async()=>{
+ const root=directory(),file=path.join(root,'slow'),bytes=Buffer.from('abc')
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+ try{
+  setRuntimeDownloadFetch(async(_url,{signal})=>({
+   ok:true,status:200,body:{async *[Symbol.asyncIterator](){
+    for(const byte of bytes){
+     vi.advanceTimersByTime(110000)
+     expect(signal!.aborted).toBe(false)
+     yield Buffer.from([byte])
+    }
+   }}
+  } as unknown as Response))
+  await verifiedDownload('https://example.invalid/slow',file,createHash('sha256').update(bytes).digest('hex'))
+  expect(fs.readFileSync(file)).toEqual(bytes)
+  expect(vi.getTimerCount()).toBe(0)
+ }finally{vi.useRealTimers();setRuntimeDownloadFetch();fs.rmSync(root,{recursive:true,force:true})}
+})
+
+it('recovers after an idle timeout with a Range request and verifies the entire archive',async()=>{
+ const root=directory(),file=path.join(root,'stalled')
+ let calls=0
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+ try{
+  setRuntimeDownloadFetch(async(_url,{signal,headers})=>{
+   if(++calls===1)return {
+    ok:true,status:200,body:{async *[Symbol.asyncIterator](){
+     yield Buffer.from('abc')
+     vi.advanceTimersByTime(181000)
+     expect(signal!.aborted).toBe(true)
+     signal!.throwIfAborted()
+    }}
+   } as unknown as Response
+   expect(new Headers(headers).get('range')).toBe('bytes=3-')
+   return new Response('def',{status:206,headers:{'content-range':'bytes 3-5/6'}})
+  })
+  await verifiedDownload('https://example.invalid/stalled',file,createHash('sha256').update('abcdef').digest('hex'))
+  expect(calls).toBe(2)
+  expect(fs.readFileSync(file,'utf8')).toBe('abcdef')
+  expect(fs.readdirSync(root)).toEqual(['stalled'])
+ }finally{vi.useRealTimers();setRuntimeDownloadFetch();fs.rmSync(root,{recursive:true,force:true})}
+})
+
+it('retains a partial archive on cancel, and restarts safely if the mirror ignores Range',async()=>{
+ const root=directory(),file=path.join(root,'canceled'),ctrl=new AbortController()
+ const sha=createHash('sha256').update('abcdef').digest('hex')
+ try{
+  setRuntimeDownloadFetch(async()=>({ok:true,status:200,body:{async *[Symbol.asyncIterator](){
+   yield Buffer.from('abc')
+   ctrl.abort()
+  }}} as unknown as Response))
+  await expect(verifiedDownload('https://example.invalid/cancel',file,sha,ctrl.signal)).rejects.toThrow('canceled')
+  expect(fs.readFileSync(file+'.part','utf8')).toBe('abc')
+  setRuntimeDownloadFetch(async(_url,{headers})=>{
+   expect(new Headers(headers).get('range')).toBe('bytes=3-')
+   return new Response('abcdef')
+  })
+  await verifiedDownload('https://example.invalid/cancel',file,sha)
+  expect(fs.readFileSync(file,'utf8')).toBe('abcdef')
+ }finally{setRuntimeDownloadFetch();fs.rmSync(root,{recursive:true,force:true})}
 })

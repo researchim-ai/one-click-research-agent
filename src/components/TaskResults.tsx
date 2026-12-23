@@ -4,7 +4,7 @@ interface Props {
   workspace: string; sessionId: string | null; outputDir: string | null; task: AgentTask | null; busy: boolean; language: 'ru' | 'en'
   onOpenFile: (path: string) => void; onOverview: () => void; onChecks: () => void; onChanges: () => void
 }
-interface Snapshot { report?: string; selected: number; read: number; limited: boolean; changes: number; gitKnown: boolean }
+interface Snapshot { partialReport?: boolean; report?: string; selected: number; read: number; limited: boolean; changes: number; gitKnown: boolean }
 const empty: Snapshot = {selected:0,read:0,limited:false,changes:0,gitKnown:false}
 export function TaskResults(p: Props) {
   const ru = p.language === 'ru'
@@ -19,7 +19,7 @@ export function TaskResults(p: Props) {
       try {
         if (p.outputDir && window.api?.getResearchDashboard) {
           const data = await window.api.getResearchDashboard(p.workspace, p.outputDir)
-          if (!stale) setSnapshot({...empty, report:data?.run?.reportReady ? data.run.reportPath : undefined,
+          if (!stale) setSnapshot({...empty, partialReport:data?.run?.partialReport, report:data?.run?.reportReady || data?.run?.partialReport ? data.run.reportPath : undefined,
             selected:data?.corpus?.selected ?? 0,read:data?.corpus?.selectedRead ?? 0,
             limited:Boolean(data?.quality?.blockers?.length || data?.run?.gates?.some((g: any) => g.failing || g.downgraded))})
         } else if (window.api?.getGitStatus) {
@@ -42,7 +42,7 @@ export function TaskResults(p: Props) {
     {!p.outputDir && checks.length > 0 && <p className="mb-3 text-xs text-zinc-400">{ru ? 'Пройдено автоматических проверок: ' : 'Automated checks passed: '}{checks.filter(c => c.passed).length}/{checks.length}</p>}
     {p.task?.completion === 'unverified' && <p className="mb-3 text-xs text-amber-200">{ru ? 'Результат не подтверждён объявленными проверками.' : 'The result has no declared acceptance verification.'}</p>}
     <div className="flex flex-wrap gap-2 text-xs">
-      {snapshot?.report && <button type="button" className="rounded-md bg-blue-600 px-3 py-2 text-white hover:bg-blue-500" onClick={() => open(snapshot?.report!)}>{ru ? 'Открыть отчёт' : 'Open report'}</button>}
+      {snapshot?.report && <button type="button" className="rounded-md bg-blue-600 px-3 py-2 text-white hover:bg-blue-500" onClick={() => open(snapshot?.report!)}>{snapshot.partialReport ? (ru ? 'Предварительный отчёт' : 'Preliminary report') : (ru ? 'Открыть отчёт' : 'Open report')}</button>}
       {p.outputDir && <button type="button" className="rounded-md border border-zinc-700 px-3 py-2 text-zinc-300 hover:bg-zinc-800" onClick={p.onOverview}>{ru ? 'Источники и ограничения' : 'Sources and limitations'}</button>}
       {!p.outputDir && snapshot?.gitKnown && (snapshot?.changes ?? 0) > 0 && <button type="button" className="rounded-md border border-zinc-700 px-3 py-2 text-zinc-300 hover:bg-zinc-800" onClick={p.onChanges}>{ru ? `Изменения проекта · ${snapshot?.changes}` : `Project changes · ${snapshot?.changes}`}</button>}
       {p.task && <button type="button" className="rounded-md border border-zinc-700 px-3 py-2 text-zinc-300 hover:bg-zinc-800" onClick={p.onChecks}>{ru ? 'Посмотреть проверки' : 'Inspect checks'}</button>}

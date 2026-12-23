@@ -135,11 +135,12 @@ it('shows decode throughput reported by llama-server instead of averaging over p
   const f = fixture('decode-throughput')
   const frames = [
     { choices: [{ delta: { content: 'Ready.' }, finish_reason: 'stop' }] },
-    { choices: [], usage: { completion_tokens: 8 }, timings: { prompt_ms: 45000, predicted_per_second: 31.7 } },
+    { choices: [], timings: { cache_n: 24000 } },
+    { choices: [], usage: { completion_tokens: 8 }, timings: { prompt_n: 3600, prompt_ms: 45000, predicted_per_second: 31.7 } },
   ]
   transport(() => new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n'))
   expect(await f.engine.run('Are you ready?', f.ws, { protocol: 'general' })).toBe('Ready.')
-  expect(f.events.filter(event => event.type === 'stream_stats').at(-1)?.tokensPerSecond).toBe(32)
+  expect(f.events.filter(event => event.type === 'stream_stats').at(-1)).toMatchObject({tokensPerSecond:32,prefill:{tokens:3600,ms:45000,cached:24000}})
 }, REQUEST_FAILURE_TEST_TIMEOUT_MS)
 
 it.each([
@@ -1501,6 +1502,7 @@ it('accepts an otherwise Russian answer with a technical English heading without
  expect(await f.engine.run('Что будем делать дальше?',f.ws)).toBe(answer);expect(requests).toBe(1)
  expect(f.session.task?.status).toBe('completed');expect(f.events.filter(e=>e.type==='error')).toHaveLength(0)
  expect(JSON.stringify(f.session.messages)).not.toContain('[Контроль языка]')
+ expect(JSON.stringify(f.session.messages)).not.toContain('автоматическая локализация не удалась')
 })
 it('keeps localization transient and tool-free, preserving a useful answer when the model repeats English',async()=>{
  const f=fixture('language-fallback');f.cfg.appLanguage='ru';f.cfg.maxIterations=1;let requests=0
@@ -1510,6 +1512,7 @@ it('keeps localization transient and tool-free, preserving a useful answer when 
  expect(requests).toBe(2);expect(result).toContain(answer);expect(result).toContain('исходный ответ сохранён')
  expect(f.session.task?.status).toBe('completed');expect(f.events.filter(e=>e.type==='error')).toHaveLength(0)
  expect(JSON.stringify(f.session.messages)).not.toContain('[Контроль языка]')
+ expect(JSON.stringify(f.session.messages)).not.toContain('автоматическая локализация не удалась')
  expect(f.session.messages.filter(m=>m.role==='user').map(m=>m.content)).toEqual(['Сообщи результат проверки.'])
 })
 it('rejects a localization tool call without executing it or exposing its partial rewrite',async()=>{
@@ -1821,6 +1824,8 @@ it('requires an evidence note after eight full-text inspections before the first
  })
  await f.engine.run('Продолжи исследование из сохранённых источников.',f.ws,{protocol:'research'})
  expect(reads).toBe(8);expect(focused).toBe(true)
+ expect(fs.existsSync(path.join(f.ws,out,'partial-report.md'))).toBe(true)
+ expect(f.events.some(e=>e.type==='open_file' && e.filePath?.endsWith('partial-report.md'))).toBe(true)
  expect(f.session.task?.status).toBe('blocked')
  expect(fs.existsSync(path.join(f.ws,out,'evidence.jsonl'))).toBe(false)
  expect(fs.existsSync(path.join(f.ws,out,'report.md'))).toBe(false)
@@ -2296,3 +2301,1069 @@ it('keeps every failing ID even when only five diagnostics are displayed', async
     {id:'C-1',status:'contested',codes:['quote_not_found']},
   ]})).toEqual(new Set())
 }, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('does not advance a failed research phase after a rejected evidence write', async () => {
+  const f = await failedQuoteFixture()
+  const {readResearchRunSpec} = await import('../electron/research-workflow')
+  f.cfg.maxIterations = 1
+  transport(()=>stream({tool_calls:[call('record_evidence',{
+    claim_id:'C-missing',output_dir:f.out,corpus_ids:'doc',claim:f.row.claim,quote:f.row.quote
+  })]},'tool_calls'))
+  await f.engine.run('Continue checking the disputed quote',f.ws)
+  expect(f.events.find(e=>e.type==='tool_result' && e.name==='record_evidence')?.result).toContain('does not exist')
+  expect(readResearchRunSpec(f.ws,f.out)?.state).toBe('GATES_FAILED')
+  expect(f.rows()).toEqual([f.row])
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('restores a managed source cap across plan approval and resume without depending on disk inference', async () => {
+  const f=fixture('resume-cap'), out='.research/source-limit'
+  const {ensureResearchRunSpec,readResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'GATES_FAILED'})
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'user',content:['# Start managed research run','Mode: deep','Max sources: 10',
+    'Research artifact directory: '+out,'User-review checkpoints: plan'].join('\n')}]
+  Object.assign(f.cfg,{diskBackedInference:false,approvalForPlans:true,maxIterations:5})
+  const corpus=Array.from({length:11},(_,i)=>JSON.stringify({id:'doc-'+i,title:'Study '+i,url:'https://example.invalid/'+i,tags:[]}))
+  fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'),corpus.join('\n')+'\n')
+  writeQualityGateSnapshot(f.ws,out,[{gate:'review_source_coverage',passed:false,blockers:['Нужны обзоры'],warnings:[]}])
+  let requests=0
+  transport(()=>stream({tool_calls:[call('search_arxiv',{query:'survey '+(++requests),output_dir:out},'search-'+requests)]},'tool_calls'))
+  await f.engine.run('Продолжай',f.ws)
+  expect(readResearchRunSpec(f.ws,out)?.maxSources).toBe(10)
+  expect(requests).toBe(2)
+  expect(f.session.task?.reasonCode).toBe('search_loop')
+  expect(f.events.filter(e=>e.type==='tool_result' && e.name==='search_arxiv').map(e=>e.result)).toEqual([
+    expect.stringContaining('Source limit reached'),expect.stringContaining('Source limit reached')])
+  expect(fs.readFileSync(path.join(f.ws,out,'corpus.jsonl'),'utf8')).toBe(corpus.join('\n')+'\n')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('emits a structured research plan for review and keeps the text version for headless clients', async () => {
+  const f = fixture('plan-card'), out = '.research/plan-card'
+  const { ensureResearchRunSpec } = await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws, out, { state: 'INIT' })
+  f.session.researchOutputDir = out
+  f.cfg.maxIterations = 2
+  f.cfg.appLanguage = 'ru'
+  transport(() => stream({ tool_calls: [call('plan_research', { question: 'JEPA', sub_questions: ['A | B', 'Как устроена JEPA?'], output_dir: out })] }, 'tool_calls'))
+  const result = await f.engine.run('Составь план исследования JEPA\nUser-review checkpoints: plan', f.ws, { protocol: 'research' })
+  expect(result).toContain('Утвердить план')
+  expect(f.session.task?.reasonCode).toBe('plan_review')
+  expect(f.events.find(e => e.planCheckpoint)?.planCheckpoint?.items).toEqual([
+    { id: 'Q1', text: 'A | B', done: false, level: 0 },
+    { id: 'Q2', text: 'Как устроена JEPA?', done: false, level: 0 },
+  ])
+})
+
+it('revisits rejected quotations one at a time with source-bound IDs and checks the batch once', async () => {
+  const f = await failedQuoteFixture()
+  const dir = path.join(f.ws,f.out)
+  const source = 'The experiment used ten independent runs with the same baseline. The score was 32.'
+  fs.writeFileSync(path.join(dir,'source.md'), source)
+  const rows = ['C-1','C-2'].map((id,i)=>({...f.row,id,claim:'Wrong finding '+i,quote:source+' Made up '+i}))
+  fs.writeFileSync(path.join(dir,'evidence.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n')
+  const {writeQualityGateSnapshot} = await import('../electron/quality-gates')
+  writeQualityGateSnapshot(f.ws,f.out,[{gate:'claim_support',passed:false,blockers:['Сверить цитаты'],warnings:[],
+    claimFailures:rows.map(r=>({id:r.id,status:'needs_review',codes:['quote_not_found']}))}])
+  f.cfg.maxIterations = 3
+  const ids:string[]=[]
+  transport((_url,body)=>{
+    expect(body.tools.map((t:any)=>t.function.name)).toContain('record_evidence')
+    expect(body.tools.map((t:any)=>t.function.name)).not.toContain('run_quality_gates')
+    const choice=JSON.parse(body.messages.at(-1).content.split('\n').at(-1))
+    expect(choice.passage).toBe(source)
+    ids.push(choice.claim_id)
+    return stream({tool_calls:[call('record_evidence',{claim_id:choice.claim_id,corpus_ids:'doc',output_dir:f.out,
+      claim:ids.length===1?'There were ten independent runs.':'The score was 32.',passage_id:choice.passage_id},choice.claim_id)]},'tool_calls')
+  })
+  await f.engine.run('Продолжай', f.ws)
+  expect(ids).toEqual(['C-1','C-2'])
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['record_evidence','record_evidence','run_quality_gates'])
+  expect(f.rows().map(r=>[r.status,r.quote])).toEqual([['supported',source],['supported',source]])
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('rejects stale passage choices without changing evidence', async () => {
+  const f = await failedQuoteFixture()
+  const {quoteRepairChoices,recordEvidence}=await import('../electron/evidence')
+  const {loadCorpus}=await import('../electron/corpus')
+  const file=path.join(f.ws,f.out,'source.md')
+  fs.writeFileSync(file,'The real measurement declined over ten independent trials.')
+  const row={...f.row,quote:'The real measurement declined over ten trials.'}
+  fs.writeFileSync(path.join(f.ws,f.out,'evidence.jsonl'),JSON.stringify(row)+'\n')
+  const choice=quoteRepairChoices(f.ws,f.rows()[0],loadCorpus(f.ws,f.out))!
+  expect(choice.passage_id).toMatch(/^excerpt-/)
+  fs.appendFileSync(file,' Updated source.')
+  const opts={claimId:row.id,outputDir:f.out,corpusIds:'doc',passageId:choice.passage_id}
+  expect(recordEvidence(f.ws,row.claim,undefined,opts)).toContain('invalid or stale')
+  expect(f.rows()).toEqual([row])
+})
+
+it.each([false,true])('reserves review discovery after plan approval (mixed task update: %s)',async(mixed)=>{
+  const f=fixture('approved-review'),out='.research/approved-review'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED'})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Plan\n- [ ] Q1. Assess findings')
+  f.session.researchOutputDir=out
+  const kickoff=['# Start managed research run','Topic: Predictive models','Mode: deep','Max sources: 30','Need full text: yes',
+    'Minimum selected sources: 12','Minimum full-text reads: 10','Evidence per plan section: 2','Research artifact directory: '+out,
+    'User-review checkpoints: plan',"Use research_kind: 'academic'"].join('\n')
+  f.session.messages=[{role:'system',content:'policy'},{role:'user',content:kickoff},{role:'assistant',content:'Утвердить план исследования?'}]
+  Object.assign(f.cfg,{maxIterations:1,approvalForPlans:false,diskBackedInference:false})
+  const cache=vi.spyOn(await import('../electron/search-cache'),'get').mockReturnValue('No papers found.')
+  transport(()=>stream({tool_calls:[call('search_arxiv',{query:'predictive models',output_dir:out,max_results:30}),
+    ...(mixed ? [call('update_task',{status:'running'},'progress',1)] : [])]},'tool_calls'))
+  try { await f.engine.run('делаем',f.ws,{protocol:'research'}) } finally { cache.mockRestore() }
+  const args=f.events.filter(e=>e.type==='tool_call' && e.name==='search_arxiv').map(e=>e.args)
+  expect(args[0]).toMatchObject({query:'predictive models survey',max_results:5})
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('isolates managed research from old work and keeps active project guidance and the report language',async()=>{
+  const f=fixture('managed-prompt'),out='.research/2026-12-16_12-00-00_jepa'
+  const {defaultResearchRequest}=await import('../src/utils/research-intake')
+  const {buildResearchPrompt}=await import('../src/utils/research-prompt')
+  const kickoff=buildResearchPrompt({...defaultResearchRequest('ru'),topic:'JEPA',researchKind:'academic',checkpoints:['plan'],extraDirections:'PRESERVE_SCOPE'},out)
+  fs.mkdirSync(path.join(f.ws,'.research','unrelated','OLD_RUN_FILE'),{recursive:true})
+  fs.writeFileSync(path.join(f.ws,'AGENTS.md'),'PROJECT_CONSTRAINT')
+  Object.assign(f.cfg,{maxIterations:1,appLanguage:'en',phaseToolLoadouts:true})
+  let request:any
+  transport((_url,body)=>{
+    request=body
+    return stream({tool_calls:[call('plan_research',{question:'JEPA',sub_questions:['Как измеряли результат?'],output_dir:out})]},'tool_calls')
+  })
+  await f.engine.run(kickoff,f.ws,{protocol:'research'})
+  const system=request.messages[0].content
+  expect(system).toContain('PROJECT_CONSTRAINT')
+  expect(system).toContain('report) use Russian')
+  expect(system).toContain('passage_id')
+  expect(system).not.toMatch(/OLD_RUN_FILE|Prior Knowledge|Research workspace|Ideas into working results/)
+  expect(JSON.stringify(request.messages)).toContain('PRESERVE_SCOPE')
+  expect(request.messages.at(-1).content).toMatch(/NEXT ACTION:.*plan_research/)
+  expect(f.session.task?.reasonCode).toBe('plan_review')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('retains the disputed row and the source inspection when the model asks to read before repair',async()=>{
+  const f=await failedQuoteFixture()
+  const dir=path.join(f.ws,f.out)
+  const source='The model was tested across ten independent training runs. MEASURED_SCORE_37'
+  fs.writeFileSync(path.join(dir,'source.md'),source)
+  fs.writeFileSync(path.join(dir,'evidence.jsonl'),JSON.stringify({...f.row,quote:'The model was tested across ten independent runs with a score of 99.'})+'\n')
+  f.cfg.maxIterations=3
+  let requests=0
+  transport((_url,body)=>{
+    const choice=JSON.parse(body.messages.at(-1).content.split('\n').at(-1))
+    expect(choice.claim_id).toBe(f.row.id)
+    if (++requests===1) return stream({tool_calls:[call('read_file',{path:f.out+'/source.md'})]},'tool_calls')
+    expect(choice.inspection.join(' ')).toContain('MEASURED_SCORE_37')
+    expect(body.tools.map((t:any)=>t.function.name)).not.toContain('read_file')
+    return stream({tool_calls:[call('record_evidence',{claim_id:f.row.id,output_dir:f.out,corpus_ids:'doc',
+      claim:'The model was tested across ten independent training runs.',passage_id:choice.passage_id},'repair')]},'tool_calls')
+  })
+  await f.engine.run('Продолжай',f.ws)
+  expect(requests).toBe(2)
+  expect(f.rows()[0]).toMatchObject({status:'supported',quote:source})
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([true,false])('routes a managed JEPA search on arXiv cooldown only to an allowed OpenAlex (allowed=%s)',async allowed=>{
+  const f=fixture('route-'+allowed),out='.research/route-'+allowed
+  const {ensureResearchRunSpec,readResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED',allowedSearchTools:allowed?['search_arxiv','search_openalex']:['search_arxiv']})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Plan\n- [ ] Q1. JEPA evidence')
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'system',content:'policy'},{role:'user',content:'# Start managed research run\nTopic: JEPA\nMode: deep\nMax sources: 30\nResearch artifact directory: '+out}]
+  Object.assign(f.cfg,{maxIterations:1,approvalForPlans:false,diskBackedInference:false})
+  const tools=await import('../electron/tools')
+  const original=tools.executeTool
+  const attempted:string[]=[]
+  const exec=vi.spyOn(tools,'executeTool').mockImplementation((name,args,ws,saved,effect)=>{
+    attempted.push(name)
+    if(name==='search_arxiv'){
+      effect!.searchPause={retryAt:Date.now()+60000,skipped:true}
+      return 'Error: arXiv cooldown'
+    }
+    if(name==='search_openalex')return 'Found 1 OpenAlex paper(s)\n\n1. JEPA survey\n   DOI: https://doi.org/10.0000/jepa\n   Published: 2025-01-01\n   Abstract: Actual paper text.\n'
+    return original(name,args,ws,saved,effect)
+  })
+  transport(()=>stream({tool_calls:[call('search_arxiv',{query:'JEPA survey',from_date:'2024-01-01',to_date:'2026-12-16',output_dir:out,max_results:3})]},'tool_calls'))
+  try { await f.engine.run('Продолжай',f.ws,{protocol:'research'}) } finally { exec.mockRestore() }
+  expect(attempted).toEqual(allowed?['search_arxiv','search_openalex']:['search_arxiv'])
+  expect(f.events.find(e=>e.type==='tool_result'&&e.name==='search_arxiv')?.searchDisposition).toBe(allowed?'recovered':'skipped')
+  expect(readResearchRunSpec(f.ws,out)?.searchCallsTotal??0).toBe(allowed?1:0)
+  if(allowed) {
+    expect(readResearchRunSpec(f.ws,out)?.searchSignatures?.[0]).toContain('search_openalex|jepa survey|||2024-01-01|2026-12-16')
+    expect(f.session.sources?.[0]?.sourceTool).toBe('search_openalex')
+    expect(f.session.sources?.[0]?.snippet).toBe('Actual paper text.')
+    expect(f.events.find(e=>e.type==='tool_result'&&e.name==='search_arxiv')?.result).toContain('[Runtime observation_id:')
+  }
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('retries an unresolved JEPA lookup once at the next discovery boundary after cooldown without inventing a recovery',async()=>{
+  const f=fixture('route-retry'),out='.research/route-retry'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED',allowedSearchTools:['search_arxiv','search_openalex']})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Plan\n- [ ] Q1. JEPA evidence')
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'system',content:'policy'},{role:'user',content:'# Start managed research run\nTopic: JEPA\nMode: deep\nMax sources: 30\nResearch artifact directory: '+out}]
+  Object.assign(f.cfg,{maxIterations:3,approvalForPlans:false,diskBackedInference:false})
+  const tools=await import('../electron/tools'),old=tools.executeTool
+  let turn=0
+  const attempts:string[]=[]
+  const exec=vi.spyOn(tools,'executeTool').mockImplementation((name,args,ws,saved,effect)=>{
+    if(name==='search_arxiv'){
+      if(args.query==='JEPA survey'){
+        attempts.push(name)
+        effect!.searchPause={retryAt:Date.now()-1,skipped:false}
+        return 'Error: HTTP 429'
+      }
+      return 'No arXiv papers found.'
+    }
+    if(name==='search_openalex'){
+      attempts.push(name)
+      expect(args.open_pdf).toBe(true)
+      return 'No OpenAlex papers found.'
+    }
+    return old(name,args,ws,saved,effect)
+  })
+  transport(()=>stream({tool_calls:[call('search_arxiv',{query:turn++===0?'JEPA survey':'JEPA other '+turn,output_dir:out},'turn'+turn)]},'tool_calls'))
+  try{await f.engine.run('Продолжай',f.ws,{protocol:'research'})}finally{exec.mockRestore()}
+  expect(attempts).toEqual(['search_arxiv','search_openalex','search_arxiv'])
+  expect(f.events.some(e=>e.searchDisposition==='recovered')).toBe(false)
+  expect(f.session.sources).toEqual([])
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('resumes server token counts after a temporary failure during calibration', async () => {
+  const f = fixture('tokenize-recovery')
+  const texts: string[] = []
+  vi.stubGlobal('fetch', async (url: string, opts: any) => {
+    const body = JSON.parse(opts.body)
+    if (!url.endsWith('/tokenize')) return stream({content:'Ready.'})
+    texts.push(body.content)
+    if (texts.length === 1) return new Response('', {status:503})
+    return Response.json({tokens:Array(Math.ceil(body.content.length / 4)).fill(1)})
+  })
+  expect(await f.engine.run('Check COUNT_AFTER_BUSY.', f.ws)).toBe('Ready.')
+  expect(texts.filter(text => text.includes('COUNT_AFTER_BUSY'))).toHaveLength(1)
+})
+
+it('keeps early source text and stable tool schemas across turns at moderate 128K pressure', async () => {
+  const f = fixture('moderate-history')
+  f.bridge.getCtxSize = () => 131072
+  f.session.projectContextAdded = true
+  f.session.messages = [{ role:'system', content:'Use the supplied evidence.' }]
+  for (let i=0; i<12; i++) f.session.messages.push(
+    { role:'user', content:'Inspect source ' + i },
+    { role:'assistant', tool_calls:[call('read_file', {path:'source-'+i}, 'source-'+i)] },
+    { role:'tool', tool_call_id:'source-'+i, content:'a'.repeat(8000)+' MIDDLE_EVIDENCE_'+i+' '+'b'.repeat(8000) },
+    { role:'assistant', content:'Read source '+i })
+  fs.writeFileSync(path.join(f.ws, 'next.txt'), 'NEXT_RESULT')
+  const requests:any[] = []
+  transport((_url, body) => {
+    requests.push(body)
+    return requests.length === 1 ? stream({tool_calls:[call('read_file',{path:'next.txt'})]}, 'tool_calls')
+      : stream({content:'Done.'})
+  })
+  await f.engine.run('Read next.txt and compare.', f.ws)
+  expect(requests).toHaveLength(2)
+  expect(requests[0].messages.find((m:any)=>m.tool_call_id==='source-0')?.content).toContain('MIDDLE_EVIDENCE_0 ')
+  expect(requests[1].messages.slice(0,49)).toEqual(requests[0].messages.slice(0,49))
+  expect(requests[1].tools).toEqual(requests[0].tools)
+  expect(requests.every(r=>r.cache_prompt===true)).toBe(true)
+})
+
+it.each([
+  ['Есть ли противоречия между результатами разных работ при сопоставимых условиях?', 100, 'completed'],
+  ['Есть ли противоречия между результатами разных работ при сопоставимых условиях?', 50, 'blocked'],
+  ['Подготовить отдельную таблицу для сравнения', 100, 'blocked'],
+] as const)('reconciles verified research plan steps with coverage and title guards: %s (%i)', async (title,score,status) => {
+  const f=fixture('research-stale-task-step'), out='.research/finished'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  ensureResearchRunSpec(f.ws,out,{state:'REPORT_READY'})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [x] Q5. Есть ли противоречия между результатами разных работ при сопоставимых условиях измерения?')
+  fs.writeFileSync(path.join(f.ws,out,'report.md'),'# Verified report')
+  writeQualityGateSnapshot(f.ws,out,[{gate:'plan_section_coverage',passed:true,score,blockers:[],warnings:[]}])
+  f.session.researchOutputDir=out
+  f.cfg.maxIterations=1
+  transport(()=>{
+    f.session.task!.steps=[{id:'q5',title,status:'doing'}]
+    return stream({content:'Research completed.'})
+  })
+  await f.engine.run('Summarize the finished managed research',f.ws,{protocol:'research'})
+  expect(f.session.task?.status).toBe(status)
+  expect(f.session.task?.steps[0].status).toBe(status==='completed'?'done':'doing')
+})
+
+it('uses one plan for a report-only run and still allows a genuine research blocker', async () => {
+  const f = fixture('one-report-plan'), out = '.research/one-plan'
+  const {defaultResearchRequest} = await import('../src/utils/research-intake')
+  const {buildResearchPrompt} = await import('../src/utils/research-prompt')
+  const kickoff = buildResearchPrompt({...defaultResearchRequest('en'), topic:'KV memory', researchKind:'academic',
+    outputs:['report'], checkpoints:[]}, out)
+  let fields:string[] = []
+  transport((_url,body) => {
+    fields = Object.keys(body.tools.find((t:any)=>t.function.name==='update_task').function.parameters.properties)
+    return stream({tool_calls:[call('update_task',{status:'blocked',reason:'The required source is missing.'})]}, 'tool_calls')
+  })
+  await f.engine.run(kickoff,f.ws,{protocol:'research'})
+  expect(fields).toContain('status')
+  expect(fields).not.toContain('steps')
+  expect(fields).not.toContain('criteria')
+  expect(f.session.task?.reason).toContain('The required source is missing.')
+})
+
+it('recovers missing bibliography anchors on resume from EVIDENCE even with an older gate snapshot',async()=>{
+  const f=await failedQuoteFixture()
+  const dir=path.join(f.ws,f.out)
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,f.out,{state:'EVIDENCE'})
+  const passage='Hybrid methods [Hansen et al. (2022)](#bib.bib8); [Hansen et al. (2023)](#bib.bib7). Planning efficiency declined.'
+  fs.writeFileSync(path.join(dir,'source.md'),'Title: Experiment\nFormat: markdown\n---\n'+passage)
+  fs.writeFileSync(path.join(dir,'evidence.jsonl'),JSON.stringify({...f.row,quote:'Hybrid methods. Planning efficiency declined.'})+'\n')
+  let requests=0
+  transport(()=>{ requests++; return stream({content:'unexpected'}) })
+  await f.engine.run('Продолжай',f.ws)
+  expect(requests).toBe(0)
+  expect(f.rows()[0]).toMatchObject({id:f.row.id,quote:passage,status:'supported'})
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['record_evidence','run_quality_gates'])
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('defers a disputed quotation after inspection and rechecks coverage without counting it as evidence', async()=>{
+  const f=await failedQuoteFixture(), dir=path.join(f.ws,f.out)
+  const {loadActiveEvidence}=await import('../electron/evidence')
+  const source='The model was tested across ten independent training runs.'
+  fs.writeFileSync(path.join(dir,'source.md'),source)
+  const row={...f.row,quote:source+' Its score was 99.'}
+  fs.writeFileSync(path.join(dir,'evidence.jsonl'),JSON.stringify(row)+'\n')
+  f.cfg.maxIterations=3
+  let requests=0
+  transport((_url,body)=>{
+    const choice=JSON.parse(body.messages.at(-1).content.split('\n').at(-1))
+    if (++requests===1) return stream({tool_calls:[call('read_file',{path:f.out+'/source.md'})]},'tool_calls')
+    expect(body.tools.map((t:any)=>t.function.name)).toEqual(['record_evidence'])
+    return stream({tool_calls:[call('record_evidence',{claim_id:row.id,output_dir:f.out,corpus_ids:'doc',
+      claim:row.claim,passage_id:choice.passage_id,defer_reason:'The study reports no efficiency measurements.'},'defer')]},'tool_calls')
+  })
+  await f.engine.run('Продолжай',f.ws)
+  expect(f.rows()[0]).toMatchObject({...row,deferredReason:expect.stringContaining('efficiency')})
+  expect(loadActiveEvidence(f.ws,f.out)).toEqual([])
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['read_file','record_evidence','run_quality_gates'])
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('bounds repeated unsuccessful inspections and preserves unresolved evidence outside synthesis',async()=>{
+  const f=await failedQuoteFixture(), dir=path.join(f.ws,f.out)
+  const source='The model was tested across ten independent training runs.'
+  fs.writeFileSync(path.join(dir,'source.md'),source)
+  const row={...f.row,quote:source+' Its score was 99.'}
+  fs.writeFileSync(path.join(dir,'evidence.jsonl'),JSON.stringify(row)+'\n')
+  f.cfg.maxIterations=7
+  let requests=0
+  transport((_url,body)=>{
+    const choice=JSON.parse(body.messages.at(-1).content.split('\n').at(-1))
+    requests++
+    if (!choice.inspection) return stream({tool_calls:[call('read_file',{path:f.out+'/source.md'},'inspect'+requests)]},'tool_calls')
+    return stream({tool_calls:[call('record_evidence',{claim_id:row.id,output_dir:f.out,corpus_ids:'doc',
+      claim:row.claim,quote:source+' Its score was '+requests+'.'},'wrong'+requests)]},'tool_calls')
+  })
+  await f.engine.run('Продолжай',f.ws)
+  expect(requests).toBe(5)
+  expect(f.rows()[0]).toMatchObject({id:row.id,status:'needs_review',deferredReason:expect.stringContaining('Repeated')})
+  expect(f.events.filter(e=>e.type==='tool_call').at(-1)?.name).toBe('run_quality_gates')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('suppresses streamed runtime echoes without suppressing a concurrent native tool or the final answer',async()=>{
+  const f=fixture('echo-stream')
+  const {TASK_STATE_HEADER}=await import('../electron/task-echo')
+  const echo=TASK_STATE_HEADER+'\n'+JSON.stringify({id:'SECRET_ECHO',status:'running',recentObservations:[]})
+  fs.writeFileSync(path.join(f.ws,'data.txt'),'READ_OK')
+  let turns=0
+  transport((_url,body)=>{
+    if (++turns===1) {
+      const deltas=[{content:'[Task'},{content:echo.slice(5,70)},{content:echo.slice(70)},
+        {tool_calls:[call('read_file',{path:'data.txt'},'read')] }]
+      return new Response(deltas.map((delta,i)=>'data: '+JSON.stringify({choices:[{delta,finish_reason:i===3?'tool_calls':null}]})+'\n\n').join('')+'data: [DONE]\n\n')
+    }
+    expect(body.messages.find((m:any)=>m.tool_call_id==='read').content).toContain('READ_OK')
+    expect(JSON.stringify(body.messages)).not.toContain('SECRET_ECHO')
+    return stream({content:echo+'\nГотово.'})
+  })
+  const result=await f.engine.run('Прочитай data.txt',f.ws)
+  expect(result).toBe('Готово.')
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['read_file'])
+  expect(JSON.stringify(f.events.filter(e=>e.type==='response'))).not.toMatch(/\[Task|SECRET_ECHO/)
+  expect(JSON.stringify(f.session.messages)).not.toContain('SECRET_ECHO')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([false,true])('pauses on a proven selection shortfall and resumes only with an explicit larger budget (reviews: %s)', async (reviews) => {
+  const f = fixture('selection-budget'), out = '.research/shortfall'
+  const { ensureResearchRunSpec, readResearchRunSpec } = await import('../electron/research-workflow')
+  const { writeQualityGateSnapshot } = await import('../electron/quality-gates')
+  const { extendedSourceLimit, selectionBudgetGap } = await import('../electron/research-resume')
+  const { loadCorpus } = await import('../electron/corpus')
+  ensureResearchRunSpec(f.ws,out,{state:'GATES_FAILED',thresholds:{minSelected:16},requestedThresholds:{minSelected:16}})
+  f.session.researchOutputDir = out
+  f.session.messages = [{role:'user',content:['# Start managed research run','Mode: deep','Max sources: 40',
+    'Minimum selected sources: 16','Research artifact directory: '+out].join('\n')}]
+  Object.assign(f.cfg,{appLanguage:'ru',maxIterations:1})
+  const corpus = Array.from({length:40},(_,i)=>JSON.stringify({id:'doc-'+i,title:'Study '+i,url:'https://example.invalid/'+i,
+    tags:[],screeningStatus:i<13?'selected':i<15?'needs_review':'rejected'}))
+  fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'),corpus.join('\n')+'\n')
+  const rows = loadCorpus(f.ws,out)
+  expect(selectionBudgetGap(rows,40,15)).toBeUndefined()
+  expect(selectionBudgetGap([...rows,{...rows[0],screeningStatus:'raw'}],40,16)).toBeUndefined()
+  for (const msg of ['Продолжай','Continue /sources 201','quoted: Continue /sources 60','Continue /sources 30'])
+    expect(extendedSourceLimit(msg,40)).toBe(40)
+  writeQualityGateSnapshot(f.ws,out,[
+    ...(reviews ? [{gate:'review_source_coverage',passed:false,blockers:['missing reviews'],warnings:[]}] : []),
+    {gate:'selected_corpus_minimum',passed:false,blockers:['gap'],warnings:[]}])
+  let requests = 0
+  transport(()=>{ requests++; return stream({content:'Checking'}) })
+  await f.engine.run('Продолжай',f.ws)
+  const partial = path.join(f.ws,out,'partial-report.md')
+  expect(f.events).toContainEqual(expect.objectContaining({type:'open_file',filePath:partial}))
+  expect(fs.readFileSync(partial,'utf8')).toContain('13 из 16')
+  if (reviews) expect(fs.readFileSync(partial,'utf8')).toContain('Обзорные публикации')
+  expect(f.session.task?.reason).not.toContain('/sources')
+  expect(f.session.task?.completion).toBe('partial')
+  expect(fs.existsSync(path.join(f.ws,out,'report.md'))).toBe(false)
+  expect(requests).toBe(0)
+  await f.engine.run('Продолжай /sources 60',f.ws)
+  expect(requests).toBeGreaterThan(0)
+  expect(readResearchRunSpec(f.ws,out)?.maxSources).toBe(60)
+  expect(readResearchRunSpec(f.ws,out)?.thresholds.minSelected).toBe(16)
+  expect(extendedSourceLimit('Continue /sources 60',60)).toBe(60)
+  const { saveSession, switchSession } = await import('../electron/agent')
+  const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'reload-budget-'))
+  dirs.push(fresh)
+  const workspaceKey = path.basename(path.dirname(getSessionPathForWorker(fresh, f.session.id)))
+  saveSession({ ...f.session, workspaceKey })
+  expect(switchSession(fresh, f.session.id)).toBe(true)
+  expect(getActiveSession(fresh).researchBudget).toEqual({dir:out,initial:40,limit:60})
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([false,true])('reads an eligible selected review instead of rechecking unchanged coverage (gate call: %s)', async (gateCall) => {
+  const f = fixture('pending-review'), out = '.research/pending-review'
+  const { ensureResearchRunSpec } = await import('../electron/research-workflow')
+  const { writeQualityGateSnapshot } = await import('../electron/quality-gates')
+  const failure = {gate:'review_source_coverage',passed:false,score:0,blockers:['Review needed'],warnings:[],repairTools:[]}
+  ensureResearchRunSpec(f.ws,out,{state:'GATES_FAILED',lastGateFailures:[failure],requestedThresholds:{minFullTextReads:1}})
+  const entries = ['failed','queued'].map(readStatus => ({id:readStatus,title:'Example survey '+readStatus,
+    publicationType:'survey',screeningStatus:'selected',readStatus,url:'https://example.invalid/'+readStatus,tags:[]}))
+  fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'), entries.map(e => JSON.stringify(e)).join('\n')+'\n')
+  writeQualityGateSnapshot(f.ws,out,[failure])
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'user',content:['# Start managed research run','Need full text: yes','Minimum full-text reads: 1','Research artifact directory: '+out].join('\n')}]
+  f.cfg.maxIterations=1
+  const tools=await import('../electron/tools')
+  const exec=vi.spyOn(tools,'executeToolAsync').mockResolvedValue('Fixture review read')
+  transport(()=>gateCall ? stream({tool_calls:[call('run_quality_gates',{output_dir:out})]},'tool_calls') : stream({content:'Research is complete.'}))
+  try { await f.engine.run('Continue',f.ws) } finally { exec.mockRestore() }
+  expect(f.events.filter(e=>e.type==='tool_call')).toMatchObject([{name:'read_corpus_item',args:{id:'queued',output_dir:out}}])
+  expect(f.session.task?.status).not.toBe('completed')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('does not force unchanged failed gates on consecutive prose-only turns', async () => {
+  const f = fixture('no-repeat-gates'), out = '.research/no-repeat'
+  const { ensureResearchRunSpec } = await import('../electron/research-workflow')
+  const { writeQualityGateSnapshot } = await import('../electron/quality-gates')
+  const failure = {gate:'plan_section_coverage',passed:false,score:0,blockers:['Gap'],warnings:[],repairTools:[]}
+  ensureResearchRunSpec(f.ws,out,{state:'GATES_FAILED',lastGateFailures:[failure]})
+  fs.writeFileSync(path.join(f.ws,out,'corpus.jsonl'), JSON.stringify({id:'doc',title:'Example',tags:[]})+'\n')
+  writeQualityGateSnapshot(f.ws,out,[failure])
+  f.session.researchOutputDir=out
+  f.cfg.maxIterations=4
+  let turns = 0
+  transport(()=>{turns++;return stream({content:'The report is done.'})})
+  await f.engine.run('Continue',f.ws)
+  expect(turns).toBeGreaterThan(1)
+  expect(f.events.some(e=>e.type==='tool_call' && e.name==='run_quality_gates')).toBe(false)
+  expect(f.session.task?.status).not.toBe('completed')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('offers a source-bound repair immediately after a rejected extraction before the first gate snapshot',async()=>{
+  const f=await failedQuoteFixture()
+  const dir=path.join(f.ws,f.out)
+  fs.unlinkSync(path.join(dir,'quality-gates.json'))
+  fs.writeFileSync(path.join(dir,'evidence.jsonl'),'')
+  const source='The experiment used ten independent runs with the same baseline. The score was 32.'
+  fs.writeFileSync(path.join(dir,'source.md'),source)
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,f.out,{state:'EVIDENCE'})
+  let calls=0
+  transport((_url,body)=>{
+    if(!calls++)return stream({tool_calls:[call('record_evidence',{output_dir:f.out,corpus_ids:'doc',claim:'There were ten runs.',
+      quote:source+' Invented sentence.',plan_item_id:'Q1',confidence:'high',support:'supports'},'first')]},'tool_calls')
+    const choice=JSON.parse(body.messages.at(-1).content.split('\n').at(-1))
+    expect(choice.passage).toBe(source)
+    return stream({tool_calls:[call('record_evidence',{claim_id:choice.claim_id,corpus_ids:'doc',output_dir:f.out,
+      claim:'There were ten independent runs.',passage_id:choice.passage_id},'fix')]},'tool_calls')
+  })
+  await f.engine.run('Продолжай', f.ws)
+  expect(f.rows()).toEqual([expect.objectContaining({status:'supported',quote:source})])
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each(['length','repeating'])('bounds academic discovery and discards a truncated search before requesting one query (%s)', async mode=>{
+  const f=fixture('academic-short-turn'),out='.research/short-turn'
+  const {defaultResearchRequest}=await import('../src/utils/research-intake')
+  const {buildResearchPrompt}=await import('../src/utils/research-prompt')
+  const kickoff=buildResearchPrompt({...defaultResearchRequest('ru'),topic:'Test',researchKind:'academic',checkpoints:[],automaticSourceBudget:true},out)
+  Object.assign(f.cfg,{maxIterations:3,ctxSize:65536,appLanguage:'ru'})
+  const bodies:any[]=[]
+  transport((_url,body)=>{
+    bodies.push(body)
+    if(bodies.length===1)return stream({tool_calls:[call('plan_research',{question:'Test',sub_questions:['Test question'],output_dir:out})]},'tool_calls')
+    if(bodies.length===2)return stream({tool_calls:[call('search_arxiv',mode==='length'?{query:'discard-me'}:{query:'discard-me',sort_by:'relevance'.repeat(200)})]},mode==='length'?'length':'tool_calls')
+    return stream({content:'Проверяю.'})
+  })
+  await f.engine.run(kickoff,f.ws,{protocol:'research'})
+  expect(bodies[0].max_tokens).toBeGreaterThan(2048)
+  expect(bodies[1].max_tokens).toBe(2048)
+  expect(bodies[2].messages.at(-1).content).toContain('ONE short new query')
+  expect(f.events.some(e=>e.type==='tool_call'&&e.name==='search_arxiv')).toBe(false)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([1,11])('uses the final deep iteration to verify evidence and deliver a partial report with %i reads',async reads=>{
+ const f=fixture('last-deep-step'),out='.research/2026-12-18_15-30-00_test'
+ const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+ const {buildResearchPrompt}=await import('../src/utils/research-prompt')
+ const {defaultResearchRequest}=await import('../src/utils/research-intake')
+ const kickoff=buildResearchPrompt({...defaultResearchRequest('ru'),topic:'Example research',researchKind:'academic',minSelectedSources:12,minFullTextReads:8,checkpoints:[]},out)
+ const folder=path.join(f.ws,out)
+ fs.mkdirSync(folder,{recursive:true})
+ fs.writeFileSync(path.join(folder,'plan.md'),'# Example\n- [ ] Q1. Test?\n')
+ fs.writeFileSync(path.join(folder,'corpus.jsonl'),Array.from({length:reads},(_,i)=>JSON.stringify({id:'s'+(i+1),url:'https://example.org/study'+i,title:'Study '+i,tags:[],screeningStatus:'selected',readStatus:'read',localPath:out+'/paper'+i+'.md'})).join('\n')+'\n')
+ fs.writeFileSync(path.join(folder,'evidence.jsonl'),JSON.stringify({id:'e1',claim:'Example',planItemId:'Q1',sourceIdxs:[],corpusIds:['s1'],status:'supported',quote:'Not present in the paper.'})+'\n')
+ ensureResearchRunSpec(f.ws,out,{state:'EVIDENCE',thresholds:{minSelected:12,minFullTextReads:8,researchKind:'academic'}})
+ f.session.researchOutputDir=out
+ Object.assign(f.cfg,{maxIterations:1,approvalForPlans:false,phaseToolLoadouts:true})
+ transport(()=>stream({content:'Not enough evidence.'}))
+ await f.engine.run(kickoff,f.ws,{protocol:'research'})
+ expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toContain('run_quality_gates')
+ expect(f.events).toContainEqual(expect.objectContaining({type:'open_file',filePath:path.join(folder,'partial-report.md')}))
+ expect(f.session.task?.completion).toBe('partial')
+ expect(fs.readFileSync(path.join(folder,'partial-report.md'),'utf8')).not.toContain('Not present in the paper.')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('keeps ideas and all user instructions on the compact path after approving a deep plan',async()=>{
+  const f=fixture('approved-ideas'),out='.research/approved-ideas'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED'})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'# Plan\n- [ ] Q1. Measures')
+  const kickoff=['# Start managed research run','Topic: Hypernetworks','Mode: deep','Max sources: 120',
+    'Need full text: yes','Minimum selected sources: 15','Minimum full-text reads: 10','Evidence per plan section: 3',
+    'Research artifact directory: '+out,'Requested outputs: brief, report, evidence-matrix, ideas',
+    'User-review checkpoints: plan','Extra directions: KEEP_THIS_SCOPE',"Use research_kind: 'academic'"].join('\n')
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'system',content:'policy'},{role:'user',content:kickoff},
+    {role:'assistant',tool_calls:[call('read_file',{path:out+'/plan.md'},'earlier')]},
+    {role:'tool',tool_call_id:'earlier',content:'ARCHIVED_LONG_DISCUSSION '+ 'research '.repeat(1000)},
+    {role:'assistant',tool_calls:[call('read_file',{path:out+'/plan.md'},'later')]},
+    {role:'tool',tool_call_id:'later',content:'Current plan'},
+    {role:'assistant',content:'Утвердить план исследования?'}]
+  Object.assign(f.cfg,{maxIterations:1,approvalForPlans:false,phaseToolLoadouts:true,diskBackedInference:false})
+  let request=''
+  transport((_url,body)=>{
+    request=JSON.stringify(body.messages)
+    return stream({tool_calls:[call('read_file',{path:out+'/plan.md'})]},'tool_calls')
+  })
+  await f.engine.run('Утверждаю план',f.ws,{protocol:'research'})
+  expect(request).toContain('KEEP_THIS_SCOPE')
+  expect(request).toContain('evidence-matrix, ideas')
+  expect(request).toContain('Research state: PLANNED')
+  expect(request).not.toContain('ARCHIVED_LONG_DISCUSSION')
+  expect(JSON.stringify(f.session.messages)).toContain('ARCHIVED_LONG_DISCUSSION')
+  expect(f.session.task?.status).not.toBe('completed')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('a batch of duplicate searches is one decision and leaves the next turn available',async()=>{
+  const f=fixture('duplicate-batch'),out='.research/duplicate-batch'
+  const {ensureResearchRunSpec,researchSearchSignature,readResearchRunSpec}=await import('../electron/research-workflow')
+  const queries=Array.from({length:8},(_,i)=>({query:'existing study '+i}))
+  ensureResearchRunSpec(f.ws,out,{state:'PLANNED',searchSignatures:queries.map(args=>researchSearchSignature('search_arxiv',args)),searchCallsTotal:8,searchCallsAtLastBuild:8})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [ ] Q1. Study')
+  f.session.researchOutputDir=out;f.cfg.maxIterations=2
+  let turns=0
+  transport(()=>stream({tool_calls:++turns===1 ? queries.map((q,i)=>call('search_arxiv',q,'search'+i,i)) :
+    [call('read_file',{path:out+'/plan.md'})]},'tool_calls'))
+  await f.engine.run('Continue the managed research',f.ws)
+  expect(turns).toBe(2)
+  expect(f.events.filter(e=>e.type==='tool_result' && e.searchDisposition==='skipped')).toHaveLength(8)
+  expect(readResearchRunSpec(f.ws,out)?.duplicateSearchHits).toBe(1)
+  expect(f.session.task?.reasonCode).not.toBe('search_loop')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('rechecks stale gates through the tool dispatcher before delivering a stalled report',async()=>{
+  const f=fixture('stale-on-stall'),out='.research/stale-on-stall'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot,isQualityGateSnapshotFresh}=await import('../electron/quality-gates')
+  ensureResearchRunSpec(f.ws,out,{state:'READING',thresholds:{minSelected:15,minFullTextReads:10,evidencePerSection:3,requireQualityPass:true}})
+  const file=(name:string)=>path.join(f.ws,out,name)
+  fs.writeFileSync(file('plan.md'),'- [ ] Q1. Which approaches?')
+  const text='The paper describes hypernetworks for efficiently adapting language models.'
+  fs.writeFileSync(file('paper.md'),text)
+  fs.writeFileSync(file('corpus.jsonl'),JSON.stringify({id:'doc',title:'Hypernetworks',url:'https://example.org/study',tags:[],
+    screeningStatus:'selected',readStatus:'read',status:'read',localPath:out+'/paper.md'}))
+  writeQualityGateSnapshot(f.ws,out,[{gate:'selected_corpus_minimum',passed:false,score:10,blockers:['stale check'],warnings:[]}])
+  fs.appendFileSync(file('corpus.jsonl'),'\n')
+  expect(isQualityGateSnapshotFresh(f.ws,out)).toBe(false)
+  f.session.researchOutputDir=out
+  Object.assign(f.cfg,{maxIterations:18,phaseToolLoadouts:true})
+  fs.writeFileSync(path.join(f.ws,'source.txt'),'First line\nSecond line')
+  let turns=0
+  transport(()=>stream({tool_calls:[call('read_file',{path:'source.txt',offset:++turns%2?1:2})]},'tool_calls'))
+  await f.engine.run('Continue the managed research',f.ws)
+  expect(f.events.filter(e=>e.type==='tool_call' && e.name==='run_quality_gates')).toHaveLength(1)
+  expect(isQualityGateSnapshotFresh(f.ws,out)).toBe(true)
+  expect(f.events).toContainEqual(expect.objectContaining({type:'open_file',filePath:file('partial-report.md')}))
+  expect(fs.readFileSync(file('partial-report.md'),'utf8')).toContain(text)
+  expect(fs.existsSync(file('report.md'))).toBe(false)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('answers a plain resume of a verified report without inventing verification tasks',async()=>{
+  const f=fixture('report-resume'),out='.research/verified'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  const kickoff=['# Start managed research run','Topic: Performance','Mode: deep','Max sources: 10',
+    'Need full text: yes','Minimum selected sources: 1','Minimum full-text reads: 1','Evidence per plan section: 1',
+    'Research artifact directory: '+out,'Requested outputs: brief, report, evidence-matrix',
+    'User-review checkpoints: plan','Extra directions: Compare the studies.'].join('\n')
+  ensureResearchRunSpec(f.ws,out,{state:'REPORT_READY',requestedThresholds:{minSelected:1,minFullTextReads:1,evidencePerSection:1}})
+  fs.writeFileSync(path.join(f.ws,out,'plan.md'),'- [x] Q1. Performance')
+  fs.writeFileSync(path.join(f.ws,out,'report.md'),'# Verified report')
+  writeQualityGateSnapshot(f.ws,out,[{gate:'claim_support',passed:true,blockers:[],warnings:[]}])
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'user',content:kickoff}]
+  const requests:any[]=[]
+  transport((_url,body)=>{requests.push(body);return stream({content:'Research completed.'})})
+  const reply=await f.engine.run('Continue',f.ws,{protocol:'research'})
+  expect(f.session.task?.status,reply.slice(0,320)).toBe('completed')
+  expect(requests).toHaveLength(1)
+  expect(requests[0].tools??[]).toEqual([])
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([true,false])('requires source-linked ideas after a verified report (valid sources %s)',async valid=>{
+  const f=fixture('report-ideas-'+valid),out='.research/ideas'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  const kickoff=['# Start managed research run','Topic: Performance','Mode: deep','Max sources: 10',
+    'Need full text: yes','Minimum selected sources: 1','Minimum full-text reads: 1','Evidence per plan section: 1',
+    'Research artifact directory: '+out,'Requested outputs: report, ideas',
+    'User-review checkpoints: plan',"Use research_kind: 'academic'"].join('\n')
+  ensureResearchRunSpec(f.ws,out,{state:'REPORT_READY',requestedThresholds:{minSelected:1,minFullTextReads:1,evidencePerSection:1}})
+  const write=(file:string,text:string)=>fs.writeFileSync(path.join(f.ws,out,file),text)
+  write('plan.md','- [x] Q1. Performance')
+  write('report.md','# Verified report')
+  write('corpus.jsonl',JSON.stringify({id:'p1',title:'Result',url:'https://example.org/a',readStatus:'read',screeningStatus:'selected'}))
+  write('evidence.jsonl',JSON.stringify({id:'C-1',claim:'Throughput depends on batch size.',status:'supported',planItemId:'Q1',sourceIdxs:[],corpusIds:['p1']}))
+  writeQualityGateSnapshot(f.ws,out,[{gate:'claim_support',passed:true,blockers:[],warnings:[]}])
+  f.session.researchOutputDir=out
+  f.session.messages=[{role:'user',content:kickoff}]
+  let turn=0
+  transport((_url,body)=>{
+    if (++turn===1) {
+      expect(JSON.stringify(body.messages)).toContain('Requested ideas still missing')
+      return stream({tool_calls:[call('save_idea',{title:'Vary batch',hypothesis:'A higher batch increases throughput.',
+        rationale:'Throughput depends on batch size.',sources:valid?'p1':'invented',next_steps:'Compare throughput against batch 1',output_dir:out})]},'tool_calls')
+    }
+    return stream({content:'Research completed.'})
+  })
+  const reply=await f.engine.run('Continue',f.ws,{protocol:'research'})
+  expect(f.session.task?.status,reply.slice(0,320)).toBe(valid?'completed':'blocked')
+  expect(f.session.task?.completion).toBe(valid?'research_gates_passed':'partial')
+  expect(turn).toBeLessThanOrEqual(4)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each(['blocked','awaiting_input'] as const)('handles %s on a stale research snapshot without losing the last step',async status=>{
+  const f=fixture('pause-'+status),out='.research/paused'
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const {writeQualityGateSnapshot,isQualityGateSnapshotFresh}=await import('../electron/quality-gates')
+  const {taskReasonLabel}=await import('../src/utils/task-presentation')
+  ensureResearchRunSpec(f.ws,out,{state:'EVIDENCE',thresholds:{minSelected:1,minFullTextReads:1,evidencePerSection:2}})
+  const file=(name:string)=>path.join(f.ws,out,name)
+  fs.writeFileSync(file('plan.md'),'- [ ] Q1. First question\n- [ ] Q2. Second question')
+  const text='The paper describes hypernetworks for efficiently adapting language models.'
+  fs.writeFileSync(file('article.md'),text)
+  fs.writeFileSync(file('corpus.jsonl'),JSON.stringify({id:'doc',title:'Hypernetworks',url:'https://example.org/study',tags:[],
+    screeningStatus:'selected',readStatus:'read',status:'read',localPath:out+'/article.md',subQuestions:['Q1']}))
+  writeQualityGateSnapshot(f.ws,out,[{gate:'plan_section_coverage',passed:false,score:0,blockers:['old'],warnings:[]}])
+  fs.writeFileSync(file('evidence.jsonl'),JSON.stringify({id:'C-1',claim:text,planItemId:'Q1',sourceIdxs:[],
+    status:'supported',support:'supports',confidence:'high',quote:text,corpusIds:['doc']}))
+  const {reviewEvidence}=await import('../electron/evidence-review')
+  await reviewEvidence(f.ws,out,async()=>JSON.stringify({1:'direct'}))
+  f.session.researchOutputDir=out
+  Object.assign(f.cfg,{maxIterations:1,phaseToolLoadouts:true})
+  transport((_url,body)=>{
+    expect(body.tools.map((t:any)=>t.function.name)).not.toContain('read_full_text_batch')
+    return stream({tool_calls:[call('update_task',{status,reason:'No direct support for the second question.'})]},'tool_calls')
+  })
+  await f.engine.run('Continue the managed research',f.ws,{protocol:'research'})
+  expect(f.session.task?.status).toBe(status)
+  expect(isQualityGateSnapshotFresh(f.ws,out)).toBe(status==='blocked')
+  expect(fs.existsSync(file('partial-report.md'))).toBe(status==='blocked')
+  if(status==='blocked'){
+    expect(taskReasonLabel(f.session.task!,'ru')).toContain('Q2 — 0/2')
+    expect(f.session.task?.reason).toContain('Second question')
+    expect(fs.readFileSync(file('partial-report.md'),'utf8')).toContain('Second question')
+    expect(fs.readFileSync(file('partial-report.md'),'utf8')).toContain('Q1 — 1/2')
+  }
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('applies plan approval without losing the compact workflow and corrects an oversized plan before saving', async()=>{
+  const f=fixture('compact-approval'),out='.research/2026-12-20_17-12-00_cache'
+  const {defaultResearchRequest}=await import('../src/utils/research-intake')
+  const {buildResearchPrompt}=await import('../src/utils/research-prompt')
+  const request=buildResearchPrompt({...defaultResearchRequest('ru'),topic:'KV cache',researchKind:'academic',
+    checkpoints:[],extraDirections:'Сравни методы и назови ограничения. Два подвопроса.'},out)
+  Object.assign(f.cfg,{maxIterations:3,approvalForPlans:true,phaseToolLoadouts:true})
+  const requests:any[]=[]
+  transport((_url,body)=>{
+    requests.push(body)
+    const questions=['Память?','Качество?','Методы?','Ограничения?']
+    return stream({tool_calls:[call('plan_research',{question:'KV cache',sub_questions:requests.length===1 ? questions : questions.slice(0,2),output_dir:out})]},'tool_calls')
+  })
+  await f.engine.run(request,f.ws)
+  expect(requests).toHaveLength(2)
+  expect(requests[0].messages.at(-1).content).toContain('NEXT ACTION: Call plan_research')
+  expect(JSON.stringify(requests[1].messages)).toContain('exactly 2 sub_questions')
+  expect(f.session.task?.reasonCode).toBe('plan_review')
+  expect(f.events.find(e=>e.planCheckpoint)?.planCheckpoint?.items).toHaveLength(2)
+  expect(fs.readFileSync(path.join(f.ws,out,'plan.md'),'utf8')).not.toContain('Q3')
+  // The desktop worker receives no protocol override on the next message.
+  const checkpoint = f.session.task!
+  expect(checkpoint).toMatchObject({status:'awaiting_input',completion:'partial'})
+  f.cfg.maxIterations=1
+  let approved=false
+  transport((_url,body)=>{
+    approved=JSON.stringify(body.messages).includes('[Research workflow checkpoint approved]') ||
+      body.messages.some((m:any)=>m.content?.includes('NEXT ACTION') && m.content?.includes('search_arxiv'))
+    return stream({tool_calls:[call('list_selected_corpus',{output_dir:out})]},'tool_calls')
+  })
+  await f.engine.run('Утверждаю план',f.ws)
+  expect(f.session.task).toMatchObject({id:checkpoint.id,protocol:'research'})
+  expect(approved).toBe(true)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each(['unmatched','title only'])('isolates a rejected quotation (%s) and never turns its rejection ID into evidence', async kind=>{
+  const f=await failedQuoteFixture(), dir=path.join(f.ws,f.out)
+  const {loadActiveEvidence,quoteRepairChoices,recordEvidence}=await import('../electron/evidence')
+  const {loadCorpus}=await import('../electron/corpus')
+  fs.writeFileSync(path.join(dir,'source.md'),'Title: Experiment\n\nThis paper describes a weather forecasting benchmark.')
+  if (kind==='title only') {
+    f.row.quote='Experiment'
+    fs.writeFileSync(path.join(dir,'evidence.jsonl'),JSON.stringify(f.row)+'\n')
+    const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+    writeQualityGateSnapshot(f.ws,f.out,[{gate:'claim_support',passed:false,score:0,blockers:['Only a title'],warnings:[],
+      claimFailures:[{id:f.row.id,status:'needs_review',codes:['title_only']}]}])
+  }
+  const choice=quoteRepairChoices(f.ws,f.rows()[0],loadCorpus(f.ws,f.out))!
+  expect(choice.passage).toBe('')
+  const args={claimId:f.row.id,outputDir:f.out,corpusIds:'doc',passageId:choice.passage_id}
+  expect(recordEvidence(f.ws,f.row.claim,undefined,args)).toContain('Error:')
+  expect(f.rows()).toEqual([f.row])
+  f.cfg.maxIterations=3
+  let requests=0
+  transport((_url,body)=>{
+    if (++requests===1) return stream({tool_calls:[call('read_file',{path:f.out+'/source.md'})]},'tool_calls')
+    expect(body.tools.map((t:any)=>t.function.name)).toEqual(['record_evidence'])
+    return stream({tool_calls:[call('record_evidence',{claim_id:f.row.id,output_dir:f.out,corpus_ids:'doc',
+      claim:f.row.claim,passage_id:choice.passage_id,defer_reason:'Wrong subject.'},'exclude')]},'tool_calls')
+  })
+  await f.engine.run('Продолжай',f.ws)
+  expect(f.rows()[0]).toMatchObject({...f.row,deferredReason:'Wrong subject.'})
+  expect(loadActiveEvidence(f.ws,f.out)).toEqual([])
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['read_file','record_evidence','run_quality_gates'])
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([true,false])('discusses a preliminary report without reopening its supervisor (saved flag %s)', async saved => {
+  const f=fixture('partial-discussion'), dir='.research/shine'
+  const { beginTask }=await import('../electron/task-state')
+  const { ensureResearchRunSpec }=await import('../electron/research-workflow')
+  ensureResearchRunSpec(f.ws,dir,{state:'EVIDENCE'})
+  const folder=path.join(f.ws,dir)
+  fs.writeFileSync(path.join(folder,'partial-report.md'),'Preliminary report')
+  fs.writeFileSync(path.join(folder,'paper.md'),'SHINE_TEXT')
+  const spec=fs.readFileSync(path.join(folder,'run.json'),'utf8')
+  f.session.researchOutputDir=dir
+  f.session.task={...beginTask(undefined,'Original research','research'),status:saved?'blocked':'running',
+    ...(saved?{partialReportSaved:true,completion:'partial' as const}:{})}
+  const kickoff='# Start managed research run\nResearch artifact directory: '+dir
+  f.session.messages=[{role:'system',content:'[Managed research]\nOld supervisor'},
+    {role:'user',content:kickoff},{role:'assistant',content:'STALE_REPAIR_NOTE'},
+    {role:'assistant',content:'Preliminary report saved `'+dir+'/partial-report.md`'}]
+  let turns=0
+  transport((_url,body)=>{
+    expect(JSON.stringify(body.messages)).not.toContain('# Start managed research run')
+    expect(JSON.stringify(body.messages)).not.toContain('[Research supervisor]')
+    expect(JSON.stringify(body.messages)).toContain('Saved research directory: '+dir)
+    expect(JSON.stringify(body.messages)).not.toContain('STALE_REPAIR_NOTE')
+    expect(JSON.stringify(body.messages)).toContain('Preliminary report saved')
+    expect(body.tools?.map((t:any)=>t.function.name)??[]).not.toContain('record_evidence')
+    if(turns++===0)return stream({tool_calls:[call('read_file',{path:dir+'/paper.md'})]},'tool_calls')
+    return stream({content:'Discussion of SHINE.'})
+  })
+  expect(await f.engine.run('Explain SHINE and its research prospects',f.ws)).toBe('Discussion of SHINE.')
+  for(const text of ['Continue','What are its limitations?']) await f.engine.run(text,f.ws)
+  expect(turns).toBe(4)
+  expect(f.session.task).toMatchObject({protocol:'general',status:'completed'})
+  expect(f.session.messages.some(m=>m.content===kickoff)).toBe(true)
+  expect(fs.readFileSync(path.join(folder,'run.json'),'utf8')).toBe(spec)
+  expect(f.session.researchOutputDir).toBe(dir)
+  transport(()=>stream({content:'Checking the remaining work.'}))
+  f.cfg.maxIterations=1
+  await f.engine.run('Продолжи исследование',f.ws)
+  expect(f.session.task?.protocol).toBe('research')
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('acknowledges a constraint once across streamed tool updates and keeps the final answer intact', async () => {
+  const f = fixture('progress-ack')
+  f.cfg.appLanguage = 'ru'
+  f.cfg.maxIterations = 9
+  const ack = 'Понял — без sudo, без поломки системы.'
+  const first = 'Понял — без sudo и без поломки системы.'
+  const short = 'Понял — без sudo, без поломки.'
+  const updates = ['Проверю окружение.', 'Нет torch.', 'Нет pip.', 'Проверю установку.', 'Установка завершена.']
+  const requests: any[] = []
+  transport((_url, body) => {
+    const i = requests.push(body) - 1
+    if (i >= updates.length) return stream({content: ack + ' Готово.'})
+    const content = (i === 0 ? first : i % 2 ? short : ack) + ' ' + updates[i]
+    const frames = [...content].map(c => ({delta:{content:c}}))
+    return new Response([...frames, {delta:{tool_calls:[call('list_directory',{path:'.'},'step-'+i)]},finish_reason:'tool_calls'}]
+      .map(frame => 'data: '+JSON.stringify({choices:[frame]})+'\n\n').join('')+'data: [DONE]\n\n')
+  })
+  await f.engine.run('Проверь окружение без sudo.',f.ws,{protocol:'general'})
+  const saved = f.session.messages.filter(m=>m.role==='assistant' && m.tool_calls?.length).map(m=>m.content)
+  expect(saved).toEqual([first+' '+updates[0], ...updates.slice(1)])
+  expect(requests[1].messages.at(-1).content).toContain('Apply prior instructions silently')
+  const shown = f.events.filter(e=>e.type==='response').map(e=>e.content)
+  expect(shown).not.toContain(short)
+  // A throttled stream may skip the exact five-character prefix. Inspect
+  // every frame after the first complete acknowledgement, up to the final answer.
+  const acknowledged=shown.indexOf(first+' '+updates[0])
+  expect(acknowledged).toBeGreaterThanOrEqual(0)
+  expect(shown.slice(acknowledged+1).filter(t=>t!==ack+' Готово.').join(' ')).not.toContain('Понял')
+  expect(shown.at(-1)).toBe(ack+' Готово.')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('keeps the newest question authoritative after repeated compactions without replaying old tool work', async () => {
+  const f = fixture('dialog-after-compaction')
+  f.bridge.getCtxSize = () => 16384
+  f.session.dialogInputs = ['Project Vega, threshold 73.', 'Change threshold to 41.']
+  f.session.messages = [{role:'system', content:'Answer the latest question.'}]
+  const requests: any[] = []
+  transport((_url,body) => {
+    if (!body.stream) return Response.json({choices:[{finish_reason:'stop',message:{content:'Previously reviewed completed batches of sample data. No pending actions.'}}]})
+    requests.push(body)
+    return stream({content:'Vega 41'})
+  })
+  for (let round=0; round<2; round++) {
+    for(let i=0;i<12;i++) f.session.messages.push(
+      {role:'user', content:'Batch '+i+' '+ 'data '.repeat(610)},
+      {role:'assistant',content:'Done.'})
+    const question = 'Which project and threshold? Round '+round
+    await f.engine.run(question, f.ws, {protocol:'general'})
+    const messages = requests.at(-1).messages
+    const prompt = JSON.stringify(messages)
+    expect(prompt).toContain('Project Vega')
+    expect(prompt).toContain('Change threshold to 41')
+    expect(prompt).not.toContain('Please continue the task.')
+    expect(messages.some((m:any)=>m.role==='user' && m.content===question)).toBe(true)
+    expect(f.session.messages.length).toBeLessThan(24)
+  }
+  expect(requests).toHaveLength(2)
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('rejects simulated legacy receipts and returns a literal identifier only after a real read', async () => {
+  const f = fixture('legacy-receipt')
+  f.cfg.appLanguage = 'ru'
+  fs.writeFileSync(path.join(f.ws,'batch.txt'),'L6c6b560b89')
+  let turns = 0
+  transport((_url,body) => {
+    turns++
+    if (turns===1) return stream({content:'[Executed: read_file(path=batch.txt)]\n→ [batch.txt] SHA256: invented'})
+    if (turns===2) return stream({tool_calls:[call('read_file',{path:'batch.txt'})]},'tool_calls')
+    expect(JSON.stringify(body.messages)).toContain('L6c6b560b89')
+    return stream({content:'L6c6b560b89'})
+  })
+  const answer = await f.engine.run('Прочитай batch.txt и верни только код.',f.ws,{protocol:'general'})
+  expect(answer).toBe('L6c6b560b89')
+  expect(turns).toBe(3)
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['read_file'])
+  expect(JSON.stringify(f.events.filter(e=>e.type==='response'))).not.toContain('invented')
+  expect(JSON.stringify(f.session.messages)).not.toContain('invented')
+}, REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each(['execute_command','start_job','package_setup'])('rejects privilege requests before approval and dispatch for %s', async name=>{
+  const f=fixture('policy-'+name)
+  Object.assign(f.cfg,{approvalForCommands:false,approvalForFileOps:false,customTools:[{
+    id:'installer-fixture',name:'package_setup',description:'Install test package',enabled:true,
+    command:'{{manager}} install example',parameters:[{name:'manager',description:'manager',required:true}],
+  }]})
+  // Deny even if the policy regresses. The test must never launch a real package manager.
+  f.bridge.requestApproval=async tool=>{f.approvals.push(tool);return false}
+  let requested=false
+  transport((_url,body)=>{
+    if(requested)return stream({content:'Stopped.'})
+    if(!body.tools?.some((t:any)=>t.function.name===name))
+      return stream({tool_calls:[call('discover_tools',{tool_names:[name]})]},'tool_calls')
+    requested=true
+    const args=name==='package_setup'?{manager:'sudo apt'}:{command:'sudo apt install -y python3.12-venv 2>&1 | tail -5',description:'Install package'}
+    return stream({tool_calls:[call(name,args)]},'tool_calls')
+  })
+  await f.engine.run('Check the requested setup operation.',f.ws,{protocol:'general'})
+  expect(requested).toBe(true)
+  expect(f.approvals).toEqual([])
+  expect(f.events.find(e=>e.type==='tool_result'&&e.name===name)?.result).toContain('blocked by safety policy')
+  expect(f.events.some(e=>e.type==='job_update'||e.type==='command_progress')).toBe(false)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('requires explicit approval for expanded custom shell commands even in automatic mode',async()=>{
+  const f=fixture('custom-host-policy')
+  Object.assign(f.cfg,{approvalForCommands:false,approvalForFileOps:false,customTools:[{
+    id:'render-fixture',name:'render_fixture',description:'Render',enabled:true,command:'echo {{value}}',
+    parameters:[{name:'value',description:'Message',required:true}],
+  }]})
+  const approvals:any[]=[]
+  f.bridge.requestApproval=async (_tool,args)=>{approvals.push(args);return false}
+  transport((_url,body)=>approvals.length?stream({content:'Stopped.'}):body.tools.some((t:any)=>t.function.name==='render_fixture')
+    ?stream({tool_calls:[call('render_fixture',{value:'expanded'})]},'tool_calls')
+    :stream({tool_calls:[call('discover_tools',{tool_names:['render_fixture']})]},'tool_calls'))
+  await f.engine.run('Run custom action.',f.ws)
+  expect(approvals).toMatchObject([{hostExecution:true,command:'echo expanded'}])
+  expect(f.events.some(e=>e.type==='command_progress')).toBe(false)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('allows simple inspections in standard mode and honors project restrictions',async()=>{
+  const {isolationAvailable}=await import('../electron/command-isolation')
+  for(const policy of ['default','approvalTools','deniedTools']) {
+    const f=fixture('inspection-'+policy)
+    f.cfg.approvalForCommands=false
+    const command = 'echo INSPECTION_OK'
+    if(policy!=='default'){
+      fs.mkdirSync(path.join(f.ws,'.agent'),{recursive:true})
+      fs.writeFileSync(path.join(f.ws,'.agent/project.json'),JSON.stringify({version:1,[policy]:['execute_command']}))
+    }
+    const asked:unknown[]=[]
+    f.bridge.requestApproval=async (_tool,args)=>{asked.push(args);return false}
+    let turn=0
+    transport(()=>turn++===0 ? stream({tool_calls:[call('execute_command',{command,description:'Print the fixture'})]},'tool_calls') : stream({content:'Done.'}))
+    await f.engine.run('Inspect the fixture.',f.ws,{protocol:'general'})
+    const automatic=policy==='default'
+    expect(asked).toHaveLength(automatic||policy==='deniedTools'?0:1)
+    if(asked.length) expect(asked[0]).toMatchObject({command,hostExecution:!isolationAvailable()})
+    expect(f.events.some(e=>e.type==='tool_result' && e.result?.includes('INSPECTION_OK'))).toBe(automatic)
+  }
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each([false,true])('runs a real project script only with the selected permissions (strict=%s)',async strict=>{
+  const f=fixture('script-security-'+strict)
+  Object.assign(f.cfg,{approvalForCommands:strict,approvalForFileOps:strict})
+  fs.writeFileSync(path.join(f.ws,'work.cjs'),"require('fs').writeFileSync('result.txt','ok')")
+  f.bridge.requestApproval=async name=>{f.approvals.push(name);return false}
+  let turn=0
+  transport(()=>turn++===0 ? stream({tool_calls:[call('execute_command',{command:'node work.cjs',description:'Test script'})]},'tool_calls') : stream({content:'Done.'}))
+  await f.engine.run('Run the workspace script.',f.ws,{protocol:'general'})
+  expect(f.approvals).toEqual(strict?['execute_command']:[])
+  expect(fs.existsSync(path.join(f.ws,'result.txt'))).toBe(!strict)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.skipIf(process.platform==='win32')('does not create an external file through a dangling link in standard mode',async()=>{
+  const f=fixture('dangling-link')
+  Object.assign(f.cfg,{approvalForCommands:false,approvalForFileOps:false})
+  const outside=fs.mkdtempSync(path.join(os.tmpdir(),'oca-outside-'));dirs.push(outside)
+  const target=path.join(outside,'output.txt')
+  fs.symlinkSync(target,path.join(f.ws,'output.txt'))
+  let turn=0
+  transport(()=>turn++===0 ? stream({tool_calls:[call('write_file',{path:'output.txt',content:'example'})]},'tool_calls') : stream({content:'Stopped.'}))
+  await f.engine.run('Write the fixture.',f.ws,{protocol:'general'})
+  expect(f.events.find(e=>e.type==='tool_result' && e.name==='write_file')?.result).toContain('Access denied')
+  expect(fs.existsSync(target)).toBe(false)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it.each(['execute_command','start_job'])('allows ordinary work but asks again for a compound command in %s',async name=>{
+  const f=fixture('mixed-'+name)
+  Object.assign(f.cfg,{approvalForCommands:false,approvalForFileOps:false})
+  fs.writeFileSync(path.join(f.ws,'ok.cjs'),"require('fs').writeFileSync('executed.txt','ran')")
+  f.bridge.requestApproval=async tool=>{f.approvals.push(tool);return false}
+  const actions=[{command:'node ok.cjs',description:'Run project script'},{command:'echo denied > rejected.txt',description:'Create marker'}]
+  transport((_url,body)=>{
+    if(!body.tools?.some((t:any)=>t.function.name===name))
+      return stream({tool_calls:[call('discover_tools',{tool_names:[name,'wait_job']})]},'tool_calls')
+    const action=actions.shift()
+    return action ? stream({tool_calls:[call(name,action)]},'tool_calls') : stream({content:'Done.'})
+  })
+  await f.engine.run('Run the local script and check permissions.',f.ws,{protocol:'general'})
+  expect(f.approvals).toEqual([name])
+  expect(fs.readFileSync(path.join(f.ws,'executed.txt'),'utf8')).toBe('ran')
+  expect(fs.existsSync(path.join(f.ws,'rejected.txt'))).toBe(false)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('inspects a contested claim before correcting its direction with an exact quote and rechecking gates', async()=>{
+  const f=await failedQuoteFixture()
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  const quote='The hypernetwork improved convergence speed but final performance remained unchanged.'
+  fs.writeFileSync(path.join(f.ws,f.out,'source.md'),quote)
+  fs.writeFileSync(path.join(f.ws,f.out,'evidence.jsonl'),JSON.stringify({...f.row,claim:'Final performance improved.',quote,support:'contradicts',status:'contested'})+'\n')
+  writeQualityGateSnapshot(f.ws,f.out,[{gate:'claim_support',passed:false,blockers:['disputed'],warnings:[],
+    claimFailures:[{id:f.row.id,status:'contested',codes:[]}]}])
+  f.cfg.maxIterations=3
+  let turns=0
+  transport((_url,body)=>{
+    const choice=JSON.parse(body.messages.at(-1).content.split('\n').at(-1))
+    expect(choice.claim_id).toBe(f.row.id)
+    expect(choice.passage).toBe('')
+    if (++turns===1) return stream({tool_calls:[call('read_file',{path:f.out+'/source.md'})]},'tool_calls')
+    expect(choice.inspection.join(' ')).toContain(quote)
+    return stream({tool_calls:[call('record_evidence',{output_dir:f.out,claim_id:f.row.id,corpus_ids:'doc',
+      plan_item_id:'Q1',claim:'Final performance was unchanged.',support:'supports',quote})]},'tool_calls')
+  })
+  await f.engine.run('Продолжай',f.ws)
+  expect(f.events.filter(e=>e.type==='tool_call').map(e=>e.name)).toEqual(['read_file','record_evidence','run_quality_gates'])
+  expect(f.rows()[0]).toMatchObject({status:'supported',claim:'Final performance was unchanged.',quote})
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('coalesces a burst of visible tokens and flushes the complete answer',async()=>{
+  const f=fixture('stream-burst')
+  const chunks=Array.from({length:250},(_,i)=>'word'+i+' ')
+  const frames=chunks.map((content,i)=>'data: '+JSON.stringify({choices:[{delta:{content},finish_reason:i===chunks.length-1?'stop':null}]})+'\n\n')
+  transport(()=>new Response(frames.join('')+'data: [DONE]\n\n'))
+  const clock=vi.spyOn(Date,'now').mockReturnValue(Date.now())
+  try{
+    const reply=await f.engine.run('List all words.',f.ws)
+    expect(reply.trim()).toBe(chunks.join('').trim())
+    const updates=f.events.filter(e=>e.type==='response' && !e.done)
+    expect(updates.length).toBeLessThanOrEqual(2)
+    expect(updates.at(-1)?.content?.trim()).toBe(reply.trim())
+    expect(f.events.filter(e=>e.type==='response' && e.done)).toHaveLength(1)
+  }finally{clock.mockRestore()}
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)
+
+it('projects a completed report into discussion without old tool payloads or loss of follow-ups',async()=>{
+  const f=fixture('completed-discussion'), dir='.research/finished'
+  const {beginTask}=await import('../electron/task-state')
+  fs.mkdirSync(path.join(f.ws,dir),{recursive:true})
+  fs.writeFileSync(path.join(f.ws,dir,'report.md'),'# Results')
+  f.session.researchOutputDir=dir
+  f.session.task={...beginTask(undefined,'Original research','research'),status:'completed',completion:'research_gates_passed'}
+  f.session.messages=[
+    {role:'system',content:'[Managed research]'},
+    {role:'user',content:'# Start managed research run\nResearch artifact directory: '+dir},
+    {role:'assistant',tool_calls:[call('read_file',{path:dir+'/paper.md'},'read')]},
+    {role:'tool',tool_call_id:'read',content:'OLD_FULL_TEXT'},
+    {role:'assistant',tool_calls:[call('run_quality_gates',{output_dir:dir},'audit')]},
+    {role:'tool',tool_call_id:'audit',content:'OLD_AUDIT_RESULT'},
+    {role:'assistant',content:'Final synthesis from the saved report.'},
+  ]
+  const requests:string[]=[]
+  transport((_url,body)=>{
+    requests.push(JSON.stringify(body.messages))
+    return stream({content:'Discussion turn '+requests.length})
+  })
+  await f.engine.run('Explain the results',f.ws)
+  await f.engine.run('Give an example',f.ws)
+  expect(requests).toHaveLength(2)
+  for(const view of requests) {
+    expect(view).not.toMatch(/OLD_FULL_TEXT|OLD_AUDIT_RESULT/)
+    expect(view).toContain('Final synthesis from the saved report.')
+  }
+  expect(requests[1]).toContain('Discussion turn 1')
+  expect(f.session.messages.some(m=>m.content==='OLD_FULL_TEXT')).toBe(true)
+},REQUEST_FAILURE_TEST_TIMEOUT_MS)

@@ -96,6 +96,7 @@ const MemoMarkdown = memo(function MemoMarkdown({
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
       components={{
+        table: ({ children }) => <div className="my-3 overflow-x-auto rounded-lg border border-zinc-700/70"><table>{children}</table></div>,
         a: ({ href, children }) => {
           const safeUrl = normalizeExternalHttpUrl(href)
           if (!safeUrl || !externalLinksEnabled) {
@@ -177,6 +178,7 @@ export const MessageBubble = memo(function MessageBubble({
               args={tc.args}
               result={tc.result}
               failed={tc.failed}
+              searchDisposition={tc.searchDisposition}
               interrupted={tc.interrupted}
               progress={tc.progress}
               durationMs={tc.durationMs}

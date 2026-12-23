@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="One-Click Research Agent ищет научные работы, пишет код и проверяет гипотезы на вашем компьютере. Открытое приложение для Windows, macOS и Linux.">
+  <title>One-Click Research Agent — локальный ИИ-агент для исследований</title>
+  <link rel="icon" href="assets/icon.svg">
+  <link rel="preload" href="assets/latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+  <script defer src="figure.js"></script>
+</head>
+<body>
+<header id="top">
+  <div class="wrap bar">
+    <a class="brand" href="#top"><img src="assets/icon.svg" width="36" height="36" alt="">One-Click Research Agent</a>
+    <nav id="nav">
+      <a href="#workspace" data-en="Interface">Интерфейс</a>
+      <a href="#features" data-en="Features">Возможности</a>
+      <a href="#faq">FAQ</a>
+      <a data-doc href="https://github.com/researchim-ai/one-click-research-agent#readme"><span data-en="Docs">Документация</span><i data-icon="external"></i></a>
+    </nav>
+    <div class="actions">
+      <div class="locale"><button id="lang" aria-label="Язык" aria-controls="languages" aria-expanded="false"><i data-icon="globe"></i><span>RU</span><i data-icon="chevron"></i></button>
+        <div id="languages" hidden><button lang="ru">Русский</button><button lang="en">English</button></div></div>
+      <a class="github" href="https://github.com/researchim-ai/one-click-research-agent"><i data-icon="github"></i><span>GitHub</span></a>
+      <button id="menu" aria-controls="nav" aria-expanded="false" aria-label="Меню"><i data-icon="menu"></i></button>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="wrap hero">
+    <div class="copy">
+      <a class="version" href="https://github.com/researchim-ai/one-click-research-agent/releases/latest"><b></b><span data-version>v0.1.14</span><span class="divider"></span><span data-en="Open source">Открытый код</span><i data-icon="right"></i></a>
+      <h1><span data-en="A local AI agent">Локальный ИИ-агент</span><br><em data-en="for research">для исследований</em></h1>
+      <p data-en="Find papers, analyze data, write code and test hypotheses on your own computer. No subscription or cloud AI key required.">Ищет статьи, анализирует данные, пишет код и проверяет гипотезы на вашем компьютере. Без подписки и ключей облачных ИИ-сервисов.</p>
+      <div class="buttons">
+        <button class="btn primary" data-download><i data-icon="download"></i><span data-en="Download app">Скачать приложение</span></button>
+        <button class="btn" data-tour><i data-icon="play"></i><span data-en="How it works">Как это работает</span></button>
+      </div>
+      <div class="platforms"><span><i data-icon="windows"></i>Windows</span><span><i data-icon="apple"></i>macOS</span><span><i data-icon="linux"></i>Linux</span></div>
+    </div>
+    <div class="figure" aria-hidden="true"><canvas></canvas></div>
+  </section>
+  <section id="workspace" class="wrap preview" aria-label="Интерфейс">
+    <div class="previewbar">
+      <div class="tabs" role="group"></div>
+      <button id="expand" class="icon" aria-label="Развернуть"><i data-icon="expand"></i></button>
+    </div>
+    <button class="screen" data-zoom><img id="shot" src="assets/workspace-agent.png" alt="Диалог и отчёт агента" width="1600" height="1000" fetchpriority="high"></button>
+  </section>
+  <section class="wrap section" id="features">
+    <small data-en="Features">Возможности</small>
+    <h2 data-en="From a question to a tested idea">От вопроса до эксперимента</h2>
+    <div class="features">
+      <article><i data-icon="search"></i><h3 data-en="Explore the literature">Изучить тему</h3><p data-en="Set a time range and choose sources. The agent searches arXiv, OpenAlex, PubMed and the web, then reads available full texts.">Укажите период и источники. Агент поищет работы в arXiv, OpenAlex, PubMed и в интернете, прочитает доступные полные тексты.</p></article>
+      <article><i data-icon="file"></i><h3 data-en="Analyze your files">Разобрать свои данные</h3><p data-en="Compare a paper with your PDF notes or CSV results. Keep references, findings and conversations together in one project.">Сравните выводы статьи с заметками в PDF или результатами в CSV. Находки, ссылки и диалоги останутся в папке проекта.</p></article>
+      <article><i data-icon="code"></i><h3 data-en="Work with code">Написать код</h3><p data-en="Ask the agent to implement a method in your repository. Review the changes in the editor and run your tests.">Попросите агента реализовать метод в вашем репозитории. Посмотрите изменения в редакторе и запустите тесты.</p></article>
+      <article><i data-icon="flask"></i><h3 data-en="Test a hypothesis">Проверить гипотезу</h3><p data-en="Define a success metric, run a background job and compare results with a baseline. Inspect logs and metrics before deciding.">Задайте критерий успеха, запустите фоновое задание и сравните результат с исходным. Логи и метрики можно проверить самому.</p></article>
+      <article><i data-icon="book"></i><h3 data-en="Trace the evidence">Проверить выводы</h3><p data-en="Follow citations back to their sources. The report distinguishes full-text evidence from abstracts and notes the limits of the sample.">Перейдите по ссылке из отчёта к источнику. Видно, где доступен полный текст, где только аннотация и какие ограничения есть у выборки.</p></article>
+      <article><i data-icon="shield"></i><h3 data-en="Set project rules">Задать правила</h3><p data-en="Describe your workflow in AGENTS.md. Set tool restrictions, required approvals and checks for each project.">Опишите порядок работы в AGENTS.md. Для каждого проекта можно ограничить инструменты, указать обязательные проверки и действия с подтверждением.</p></article>
+    </div>
+  </section>
+  <section id="faq" class="wrap section faq">
+    <div><small data-en="FAQ">FAQ</small><h2 data-en="Before you start">Перед запуском</h2></div>
+    <div>
+      <details><summary data-en="What do I need to get started?">Что нужно для запуска?</summary><p data-en="Install the app, choose a local model and download its weights and the llama.cpp runtime. Open a project folder and send your first request. The model files are downloaded separately.">Установите приложение, выберите модель, скачайте её веса и движок llama.cpp. Откройте папку проекта и отправьте первое сообщение. Веса модели загружаются отдельно.</p></details>
+      <details><summary data-en="Will it run on my laptop?">Запустится ли агент на ноутбуке?</summary><p data-en="Automatic selection considers free RAM and video memory. On supported NVIDIA systems, Qwen4 can use an SSD to reduce VRAM usage. Speed and context length depend on the machine.">Автоподбор учитывает свободную оперативную и видеопамять. На совместимых компьютерах с NVIDIA для Qwen4 доступен режим экономии видеопамяти с SSD. Скорость и длина контекста зависят от компьютера.</p></details>
+      <details><summary data-en="Do I need internet access?">Нужен ли интернет?</summary><p data-en="Once installed, the model runs locally. Web searches, paper downloads and online tools send requests to external services. You can turn off web search.">После загрузки модели инференс работает локально. Поиск, скачивание статей и сетевые инструменты отправляют запросы внешним сервисам. Веб-поиск можно отключить.</p></details>
+      <details><summary data-en="Can the agent change my files?">Может ли агент менять файлы?</summary><p data-en="Yes. Review permissions before opening a project. Shell commands and scripts can run with your user privileges and access files outside the project. Only run code you trust.">Да. Перед началом работы проверьте настройки разрешений. Команды и скрипты могут выполняться с вашими правами и получать доступ к файлам вне проекта. Запускайте только доверенный код.</p></details>
+      <details><summary data-en="How much does it cost?">Сколько это стоит?</summary><p data-en="The app is free and open source under Apache 2.0. Local inference needs no paid API. Models are distributed under their own licenses.">Приложение бесплатно, исходный код открыт по лицензии Apache 2.0. Локальной модели не нужен платный API. У весов моделей свои лицензии.</p></details>
+    </div>
+  </section>
+  <section class="wrap end"><h2 data-en="Start your first project">Начните свой проект</h2><button class="btn primary" data-download><i data-icon="download"></i><span data-en="Download app">Скачать приложение</span></button></section>
+</main>
+<footer class="wrap"><a class="brand" href="#top"><img width="30" height="30" src="assets/icon.svg" alt="">One-Click Research Agent</a><a href="https://github.com/researchim-ai/one-click-research-agent/blob/main/LICENSE">Apache 2.0</a><a href="https://github.com/researchim-ai/one-click-research-agent/issues" data-en="Report an issue">Сообщить об ошибке</a><a href="#top" class="icon" aria-label="↑"><i data-icon="up"></i></a></footer>
+<dialog id="download" aria-labelledby="download-title">
+  <div class="row"><h3 id="download-title" data-en="Download the app">Скачать приложение</h3><button class="icon close"><i data-icon="close"></i></button></div>
+  <p>One-Click Research Agent · <span data-version>v0.1.14</span></p>
+  <div class="systems"></div><div class="files"></div>
+  <a class="more" href="https://github.com/researchim-ai/one-click-research-agent/releases" data-en="All releases on GitHub ↗">Все версии на GitHub ↗</a>
+</dialog>
+<dialog id="tour" aria-labelledby="step">
+  <div class="row"><strong id="step"></strong><button class="icon close"><i data-icon="close"></i></button></div>
+  <div class="view"><button id="magnify"><img alt="" id="slide"></button></div>
+  <div class="caption"><p></p><div class="controls"><button id="prev" class="icon"><i data-icon="left"></i></button><span></span><button id="next" class="icon"><i data-icon="right"></i></button></div></div>
+</dialog>
+</body></html>

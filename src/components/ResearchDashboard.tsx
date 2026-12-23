@@ -4,6 +4,7 @@ import type { ResearchProfile } from '../../research-profiles'
 
 interface RunInfo {
   outputDir: string
+  partialReport?: boolean
   reportPath: string
   reportReady: boolean
   topic: string | null
@@ -98,7 +99,7 @@ export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', on
   const run = data.run
   const curPhase = run ? phaseIndex(run.state) : -1
   const blocked = run?.state === 'BLOCKED'
-  const reportReady = Boolean(run?.reportReady) || run?.state === 'REPORT_READY'
+  const reportReady = Boolean(run?.reportReady)
   const downgraded = run?.downgradedGates ?? []
   const planItems = data.planItems ?? []
   const selectedSources = data.selectedSources ?? []
@@ -146,13 +147,13 @@ export function ResearchDashboard({ workspace, outputDir, appLanguage = 'ru', on
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {reportReady && run && onOpenReport && (
+              {run && (reportReady || run.partialReport) && onOpenReport && (
                 <button
                   type="button"
                   onClick={() => onOpenReport(run.reportPath)}
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 text-xs text-white hover:bg-emerald-500 cursor-pointer"
                 >
-                  {L ? 'Открыть отчёт' : 'Open report'}
+                  {run.partialReport ? (L ? 'Предварительный отчёт' : 'Preliminary report') : (L ? 'Открыть отчёт' : 'Open report')}
                 </button>
               )}
               {onNewResearch && (

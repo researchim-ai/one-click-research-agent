@@ -1,12 +1,12 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { corpusStats } from './corpus'
+import { corpusStats, uniqueCorpusWorks, type CorpusEntry } from './corpus'
 import { evidenceStats } from './evidence'
 import { parsePlan, planProgress } from './planner'
-import { latestQualityGateFailure } from './quality-gates'
+import { latestQualityGateFailure, isQualityGateSnapshotFresh } from './quality-gates'
 import { resolveResearchDir } from '../research-paths'
 import { OBSERVATION_MARKER } from './request-observations'
-import { ensureResearchRunSpec, formatWorkflowGuidance } from './research-workflow'
+import { ensureResearchRunSpec } from './research-workflow'
 
 // JS \b is ASCII-oriented: it never ends a Cyrillic word before whitespace.
 const RESUME_RE = /^(?:продолжай|продолжи|продолжайте|continue|resume|go on|дальше|продолжить|продолжение)(?=$|[^\p{L}\p{N}_])/iu
@@ -30,6 +30,16 @@ export function researchResumeIntent(text: string): 'none' | 'plain' | 'qualifie
   const command = RESUME_RE.exec(input)
   if (!command) return 'none'
   return /^[.!…]*$/.test(input.slice(command[0].length)) ? 'plain' : 'qualified'
+}
+
+// After switching to chat, "continue" belongs to the conversation. Only a
+// command naming the investigation (or its explicit budget) reopens it.
+export function resumesArchivedResearch(text:string, inDiscussion:boolean):boolean {
+  const intent=researchResumeIntent(text)
+  if (intent==='plain') return !inDiscussion
+  if (intent!=='qualified') return false
+  const rest=text.trim().replace(RESUME_RE,'').trim()
+  return /^(?:\/sources\s+\d+|(?:the\s+)?(?:deep\s+)?(?:research|investigation|report)|исследование|рес[её]рч|отч[её]т)(?=$|[^\p{L}\p{N}_])/iu.test(rest)
 }
 
 /** User asks to continue with minimal GPU context (e.g. «продолжай меленький»). */
@@ -158,7 +168,9 @@ export function researchRunProgressSummary(workspace: string, outputDir?: string
     '[Research resume checkpoint — continue this run, do NOT restart from scratch]',
     '',
     `Artifact directory: \`${dir}\``,
-    formatWorkflowGuidance(spec),
+    `Saved phase: ${spec.state}. Follow the latest research state for the next action.`,
+    `Requested thresholds: ${JSON.stringify(spec.requestedThresholds ?? spec.thresholds ?? {})}`,
+    `Screening constraints: ${JSON.stringify(spec.requestedScreenParams ?? {})}`,
     `Plan progress: ${progress.done}/${progress.total} (${progress.pct}%)`,
     `Corpus: ${stats.selected} selected, ${stats.selectedRead} selected read, ${stats.failed} failed reads, ${stats.selectedReviewLike} review/survey in selected.`,
     `Evidence: ${evidence.total} claims (${evidence.supported} supported, ${evidence.needsReview} needs review).`,
@@ -169,22 +181,10 @@ export function researchRunProgressSummary(workspace: string, outputDir?: string
   if (blockers) {
     lines.push('', 'Quality gate blockers:', blockers.split('\n').map((b) => `- ${b}`).join('\n'))
   } else if (fs.existsSync(path.join(abs, 'quality-gates.json'))) {
-    lines.push('', 'Quality gates: last run passed.')
+    lines.push('', isQualityGateSnapshotFresh(workspace, dir) ? 'Quality gates: last run passed.' : 'Quality checks are stale. Verify the current artifacts.')
   }
 
-  lines.push(
-    '',
-    'Resume instructions:',
-    `- Always pass \`output_dir: "${dir}"\` to research tools.`,
-    '- The workflow state and Allowed next tools above are authoritative. Choose one allowed tool; ignore preset advice that suggests a disallowed tool.',
-    '- Continue by taking the next valid pipeline action, not by brainstorming alternative report-writing strategies.',
-    '- Do NOT repeat record_evidence for claims that already exist — use list_evidence / verify_claims first.',
-    '- If many existing claims lack quotes, call repair_evidence_quotes once, then verify_claims and run_quality_gates.',
-    '- The only valid final report action is generate_evidence_report. Never use write_file, edit_file, append_file, or generate_report for managed research report.md.',
-    '- If data/evidence gates fail, fix the listed blockers with concrete tools and then rerun run_quality_gates once.',
-    '- If quality gates pass, or only final_report_structure fails, call generate_evidence_report for report.md.',
-    '- If context was compressed, rely on on-disk artifacts in this directory rather than chat history.',
-  )
+  lines.push(`Continue in output_dir "${dir}". Reuse saved work. Update disputed findings by claim_id. Do not duplicate existing rows.`)
 
   return {
     dir,
@@ -195,6 +195,12 @@ export function researchRunProgressSummary(workspace: string, outputDir?: string
 }
 
 /** Parse only the app's explicit, user-authored kickoff, never an instrument observation. */
+export function managedSourceLimit(text: string, outputDir: string): number | undefined {
+  if (!managedKickoffThresholds(text, outputDir)) return
+  const limit = Number(text.match(/^Max sources: (\d+)\s*$/m)?.[1])
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined
+}
+
 export function managedKickoffThresholds(text: string, outputDir: string): Record<string, number | boolean | string> | null {
   if (!/^# Start managed research run\s*$/m.test(text) || !text.trimStart().startsWith('# Start managed research run')
     || extractResearchOutputDirFromText(text) !== outputDir) return null
@@ -207,6 +213,8 @@ export function managedKickoffThresholds(text: string, outputDir: string): Recor
   if (quality) requested.requireQualityPass = quality === 'yes'
   const kind = text.match(/^- run_quality_gates:[^\n]*research_kind: ['"](academic|general)['"]/m)?.[1]
   if (kind) requested.researchKind = kind
+  const policy = text.match(/^Review policy: (required|supplementary)$/m)?.[1]
+  if (kind === 'academic' && policy) requested.reviewPolicy = policy
   return requested
 }
 
@@ -214,11 +222,35 @@ export function managedKickoffThresholds(text: string, outputDir: string): Recor
 export function managedKickoffScreenParams(text: string, outputDir: string) {
   if (!managedKickoffThresholds(text, outputDir)) return null
   const dates = text.match(/^Date range: (\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/m)
+  // Automatic screening has no model-provided dates. Persist year presets too.
+  const years = text.match(/^Date range: [^\n]*\(years (\d{4})[–-](\d{4})\)\s*$/m)
   const strict = text.match(/^Strict date range: (yes|no)\s*$/m)?.[1]
   const max = text.match(/^(?:- )?screen_corpus:[^\n]*?\bmax_selected(?:[ \t]*:[ \t]*|[ \t]+)([1-9]\d*)\b/m)?.[1]
   return {
-    ...(dates ? { fromDate: dates[1], toDate: dates[2] } : {}),
+    ...(dates ? { fromDate: dates[1], toDate: dates[2] }
+      : years ? { fromDate: years[1]+'-01-01', toDate: years[2]+'-12-31' } : {}),
     ...(strict ? { strictDateRange: strict === 'yes' } : {}),
     ...(max && Number(max) <= 10000 ? { maxSelected: Number(max) } : {}),
   }
+}
+
+
+// Only the new user turn may raise a pinned run's candidate budget. Absolute
+// values make retries idempotent and avoid authorizing changes from tool text.
+export function extendedSourceLimit(message: string, current: number): number {
+  const match = /^(?:продолжай|continue) +\/sources +([1-9]\d{0,2})$/iu.exec(message.trim())
+  const limit = Number(match?.[1])
+  return limit > current && limit <= 200 ? limit : current
+}
+
+export function selectionBudgetGap(entries: CorpusEntry[], limit: number, minimum: number, canInspect:(entry:CorpusEntry)=>boolean = ()=>true) {
+  if (entries.length < limit || entries.some(e => !e.screeningStatus || e.screeningStatus === 'raw')) return
+  const accepted = entries.filter(e => e.screeningStatus === 'selected' && e.pinnedStatus!=='rejected')
+  const selected = uniqueCorpusWorks(accepted).length
+  // Leave room for inspection of borderline sources, but never count them
+  // as accepted or undo a rejection to satisfy the quota.
+  const candidates = entries.filter(e => e.screeningStatus==='needs_review' && e.pinnedStatus!=='rejected' &&
+    e.readStatus!=='failed' && e.semanticOnTopic!==false && canInspect(e))
+  const possible = uniqueCorpusWorks([...accepted,...candidates]).length
+  if (possible < minimum) return { selected, minimum, limit }
 }

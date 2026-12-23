@@ -42,6 +42,7 @@ export function toolTitle(name: string, args: Record<string, unknown>, language:
 }
 export function toolSubject(name: string, args: Record<string, unknown>): string {
   if (name === 'execute_command') return ''
-  const value = args.path ?? args.output_dir
+  // Show the specific item. The shared run directory is in the expanded arguments.
+  const value = args.path ?? args.plan_item_id ?? args.claim_id ?? args.corpus_id ?? args.id
   return typeof value === 'string' ? value.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '' : ''
 }

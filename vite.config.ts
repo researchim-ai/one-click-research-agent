@@ -14,7 +14,8 @@ export default defineConfig({
         vite: {
           build: {
             rollupOptions: {
-              external: ['node-pty'],
+              // TypeScript locates lib.*.d.ts relative to its own module filename.
+              external: ['node-pty', 'typescript'],
             },
           },
         },

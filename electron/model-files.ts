@@ -1,4 +1,4 @@
-export interface ModelFile { rfilename: string; size?: number }
+export interface ModelFile { rfilename: string; size?: number; lfs?: { sha256?: string } }
 const normalized = (s: string) => s.toLowerCase().replace(/-/g, '_')
 export function rawQuantSegment(quant: string): string {
   return quant.replace(/^(?:9B|27|36|4)-/, '')

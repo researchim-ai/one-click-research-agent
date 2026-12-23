@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import * as os from 'os'
 import * as fs from 'fs'
 import * as path from 'path'
-import { buildResumeMessageWindow, buildResearchTailMessage, primaryNextAction, resolveResearchOutputDir, resolveResearchContextMode } from '../electron/research-context'
+import { researchGaps, buildResumeMessageWindow, buildResearchTailMessage, primaryNextAction, resolveResearchOutputDir, resolveResearchContextMode } from '../electron/research-context'
 import { decideResearchCommandIntent, extractResearchOutputDirFromText } from '../electron/research-resume'
 
 describe('primaryNextAction (single authoritative next step)', () => {
@@ -261,6 +261,9 @@ it('grounds completion in the current report and removes its brief when evidence
     writeQualityGateSnapshot(ws,out,[{gate:'claim_support',passed:true,score:100,blockers:[],warnings:[]}])
     const context=buildResearchWorkingSet(ws,out,6000)
     expect(context).toContain('CURRENT_VERIFIED_FINDING')
+    expect(context).toContain('Verified research files: report.md.')
+    fs.writeFileSync(path.join(ws,out,'evidence-report.md'),'Evidence appendix')
+    expect(buildResearchWorkingSet(ws,out,6000)).toContain('Verified research files: report.md, evidence-report.md.')
     expect(context).toContain('Final verification: 1/1 including the report')
     expect(context).toContain('Earlier chat drafts may include rejected findings')
     expect(context).not.toContain('EXCLUDED_APPENDIX')
@@ -294,4 +297,88 @@ it('directs a remaining survey gap to full texts within budget after the quote i
     failedGates:['review_source_coverage']}
   expect(primaryNextAction(state)).toContain('remaining source budget')
   expect(primaryNextAction({...state,failedGates:[...state.failedGates,'claim_support']})).toContain('Repair the listed claim IDs')
+})
+
+it('keeps one actionable research directive and never labels stale checks as a pass',async()=>{
+  const {buildResearchWorkingSet}=await import('../electron/research-context')
+  const {writeQualityGateSnapshot}=await import('../electron/quality-gates')
+  const ws=fs.mkdtempSync(path.join(os.tmpdir(),'research-state-')),dir='.research/verification'
+  try {
+    fs.mkdirSync(path.join(ws,dir),{recursive:true})
+    const state=()=>buildResearchWorkingSet(ws,dir,6000)
+    expect(state()).toMatch(/NEXT ACTION:.*plan_research/)
+    writeQualityGateSnapshot(ws,dir,[{gate:'claim_support',passed:true,score:100,blockers:[],warnings:[]}])
+    const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+    ensureResearchRunSpec(ws,dir,{state:'GATES_PASSED'})
+    expect(state()).toMatch(/NEXT ACTION:.*generate_evidence_report/)
+    fs.writeFileSync(path.join(ws,dir,'plan.md'),'- [ ] Q1. New question')
+    const changed=state()
+    expect(changed).not.toContain('last run passed')
+    expect(changed).toContain('stale')
+    expect(changed).not.toContain('Diagnostic hints')
+  }finally{fs.rmSync(ws,{recursive:true,force:true})}
+})
+
+it('prioritizes missing support even after checkbox completion, deduplicating repeated claims', () => {
+  const plan = ['Q1','Q2','Q3','Q4'].map(id=>({id,text:id,done:true,level:0,children:[]}))
+  const selected = [
+    {id:'paper',readStatus:'read',subQuestions:['Q1','Q2']},
+    {id:'abstract',readStatus:'read',textKind:'abstract',subQuestions:['Q3']},
+    {id:'failed',readStatus:'failed',subQuestions:['Q3']},
+    {id:'unread',readStatus:'queued',subQuestions:['Q3']},
+  ] as Parameters<typeof researchGaps>[1]
+  const rows = ['Q1','Q1','Q2','Q2','Q3','Q4','Q4'].map((planItemId,i)=>({
+    claim:'finding '+(i===3?2:i),status:i===4?'needs_review':'supported',planItemId,corpusIds:['paper'],sourceIdxs:[]
+  })) as Parameters<typeof researchGaps>[2]
+  const gaps=researchGaps(plan,selected,rows,2)
+  expect(gaps.map(g=>[g.item.id,g.have])).toEqual([['Q3',0],['Q2',1],['Q4',2]])
+  expect(gaps[0].unread.map(e=>e.id)).toEqual(['unread'])
+  expect(gaps[0].read).toHaveLength(0)
+  expect(gaps[2].linked.map(e=>e.id)).toEqual(['paper'])
+})
+
+it('routes evidence toward an uncovered question before another high-priority paper on a covered one',async()=>{
+  const {buildResearchWorkingSet}=await import('../electron/research-context')
+  const {ensureResearchRunSpec}=await import('../electron/research-workflow')
+  const ws=fs.mkdtempSync(path.join(os.tmpdir(),'balance-')),dir='.research/verification'
+  try {
+    const file=(name:string)=>path.join(ws,dir,name)
+    fs.mkdirSync(file(''),{recursive:true})
+    fs.writeFileSync(file('plan.md'),'- [ ] Q1. First?\n- [ ] Q2. Second?\n')
+    const corpus=['first','more','second'].map((id,i)=>({
+      id,title:id,url:'https://example.invalid/'+id,screeningStatus:'selected',subQuestions:[i===2?'Q2':'Q1'],
+      readPriority:i===1?'high':'normal',readStatus:i===0?'read':'queued',tags:[],status:i===0?'read':'queued_full_text',
+    }))
+    const write=()=>fs.writeFileSync(file('corpus.jsonl'),corpus.map(e=>JSON.stringify(e)).join('\n')+'\n')
+    write()
+    fs.writeFileSync(file('evidence.jsonl'),['alpha','beta'].map(id=>JSON.stringify({
+      claim:id,id,planItemId:'Q1',status:'supported',sourceIdxs:[],corpusIds:['first']
+    })).join('\n')+'\n')
+    ensureResearchRunSpec(ws,dir,{state:'EVIDENCE'})
+    const state=()=>buildResearchWorkingSet(ws,dir,6000)
+    expect(state()).toMatch(/NEXT ACTION:.*Q2.*read_corpus_item for second/)
+    corpus[2].readStatus='read'
+    write()
+    expect(state()).toMatch(/NEXT ACTION:.*plan_item_id=Q2.*second/)
+  }finally{fs.rmSync(ws,{recursive:true,force:true})}
+})
+
+it('merges pending search results before reading an accepted review and only then considers borderline papers', async () => {
+  const { primaryNextAction } = await import('../electron/research-context')
+  const state = {state:'GATES_FAILED',reportExists:false,selectedRead:8,unreadSelected:1,failedSelected:0,
+    evidenceSupported:12,stalled:false,researchKind:'academic',corpusTotal:30,gatheredSources:30,
+    failedGates:['review_source_coverage','selected_corpus_minimum'],sourceLimitReached:true,
+    unreadReviewId:'survey-A',reviewCandidates:[{readStatus:'queued'}]}
+  expect(primaryNextAction({...state,unbuiltSearches:true})).toContain('build_corpus')
+  expect(primaryNextAction(state)).toContain('id=survey-A')
+  expect(primaryNextAction({...state,unreadReviewId:undefined})).toContain('Inspect the existing review candidate')
+})
+
+it('continues academic selection when the same shortage also affects reads and evidence', async () => {
+  const { primaryNextAction } = await import('../electron/research-context')
+  const action=primaryNextAction({state:'GATES_FAILED',reportExists:false,
+    failedGates:['selected_corpus_minimum','full_text_coverage','plan_section_coverage'],
+    selectedRead:6,unreadSelected:0,failedSelected:0,evidenceSupported:10,stalled:false,
+    researchKind:'academic',corpusTotal:30,gatheredSources:30,sourceLimitReached:false})
+  expect(action).toContain('new focused queries')
 })

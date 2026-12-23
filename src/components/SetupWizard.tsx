@@ -1,4 +1,4 @@
-import {initialGpuIndex, resolveModelLaunchSelection, resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
+import {effectiveVramSaving, DEFAULT_QUANT, initialGpuIndex, resolveModelLaunchSelection, resolveModelSelection, automaticContext, AUTOMATIC_CONTEXT_TARGET, type SelectionMode} from '../../model-selection'
 import {ModelSelectionControls, Qwen4MemoryControl} from './ModelSelectionControls'
 import { useState, useEffect, useRef } from "react";
 import type {
@@ -37,7 +37,7 @@ type Phase =
   | "done"
   | "error";
 
-const DEFAULT_QUANT = "27-UD-Q4_K_XL";
+
 
 const CTX_OPTIONS = [
   { value: 1048576, label: "1M" },
@@ -81,7 +81,7 @@ function pickQuantForFamily(
   const preferred = pool.find((v) => v.quant === preferredQuant && v.fits);
   if (preferred) return preferred.quant;
   const defaultFit = pool.find(
-    (v) => v.quant === family.defaultQuant && v.fits,
+    (v) => v.quant === family.defaultQuant && (v.fits || family.defaultQuant === DEFAULT_QUANT),
   );
   if (defaultFit) return defaultFit.quant;
   return (
@@ -127,6 +127,7 @@ export function SetupWizard({
   const [saveVram,setSaveVram] = useState(false);
   const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>("single");
   const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0);
+  const [searchDetail, setSearchDetail] = useState("");
   const [useSearxngSearch, setUseSearxngSearch] = useState(false);
   const [savedWebSearchProvider, setSavedWebSearchProvider] =
     useState<WebSearchProvider>("disabled");
@@ -171,11 +172,14 @@ export function SetupWizard({
           fams[0]?.id ??
           "";
         setSelectedFamilyId(familyId);
-        window.api.selectModelVariant(quant).catch(() => {});
+        await window.api.selectModelVariant(quant);
         setSelectedCtx(initial.context);
 
       })
-      .catch(() => {});
+      .catch(error => {
+        setError(setupErrorText(error));
+        setPhase("error");
+      });
   }, []);
 
   const selected = variants.find((v) => v.quant === selectedQuant);
@@ -265,7 +269,15 @@ export function SetupWizard({
   useEffect(() => {
     if (phase !== "search") return;
     let previous = "";
-    return window.api.onWebSearchProgress?.((status) => { if (status.detail !== previous) { previous = status.detail; setLogs(logs => [...logs, status.detail]); } });
+    setSearchDetail("");
+    return window.api.onWebSearchProgress?.((status) => {
+      setSearchDetail(status.detail);
+      const stage = status.nativePhase ?? status.detail;
+      if (stage !== previous) {
+        previous = stage;
+        setLogs(logs => [...logs, status.detail]);
+      }
+    });
   }, [phase]);
 
   const addLog = (msg: string) => {
@@ -322,7 +334,6 @@ export function SetupWizard({
         modelSelectionMode:modelMode,contextSelectionMode:contextMode,
         lastQuant: selectedQuant,
         ctxSize: selectedCtx,
-        qwen4SaveVram: saveVram,
         gpuMode: selectedGpuMode,
         gpuIndex: selectedGpuIndex,
         webSearchProvider: nextWebSearchProvider,
@@ -384,14 +395,19 @@ export function SetupWizard({
       setVariants(freshVariants);setSelectedQuant(verified.quant);setSelectedCtx(verified.context);
       if(verified.variant)setSelectedFamilyId(verified.variant.family);
       await window.api.selectModelVariant(verified.quant);
-      await window.api.saveConfig({lastQuant:verified.quant,ctxSize:verified.context,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
+      const useSaving = effectiveVramSaving(verified.variant,saveVram)
+      if (saveVram && !useSaving && !verified.variant?.compactCuda) {
+        addLog(L ? 'Экономия видеопамяти недоступна на этом движке. Используем автоматическое размещение без лимита.' : 'VRAM saving is unavailable on this engine. Using automatic placement without a cap.')
+      }
+      setSaveVram(useSaving)
+      await window.api.saveConfig({lastQuant:verified.quant,qwen4SaveVram:useSaving,ctxSize:verified.context,modelSelectionMode:modelMode,contextSelectionMode:contextMode});
       const verifiedFamily=families.find(f=>f.id===verified.variant?.family);
       addLog(L?`Выбрано: ${verifiedFamily?.label??verified.quant}, контекст ${formatCtx(verified.context)}.`:`Selected: ${verifiedFamily?.label??verified.quant}, context ${formatCtx(verified.context)}.`);
 
       setPhase("downloading");
       // Re-query status for the CURRENTLY selected variant (user may have
       // switched model family after the initial status was computed).
-      const freshStatus = await window.api.getStatus().catch(() => null);
+      const freshStatus = await window.api.getStatus();
       if (!freshStatus?.modelDownloaded) {
         addLog(
           L
@@ -461,7 +477,7 @@ export function SetupWizard({
     "qwen4-35b-a3b": L ? "35B · 3B активных · MoE" : "35B · 3B active · MoE",
     "qwen3.8-27b": L ? "27B · плотная модель" : "27B · dense model",
   };
-  const orderedFamilies = [...families].sort(
+  const orderedFamilies = families.filter(f=>!selected?.compactCuda || f.id===selected.family).sort(
     (a, b) =>
       ["qwen4-35b-a3b", "qwen3.8-27b"].indexOf(a.id) -
       ["qwen4-35b-a3b", "qwen3.8-27b"].indexOf(b.id),
@@ -490,7 +506,7 @@ export function SetupWizard({
     },
     {
       title: L ? "Поиск в интернете" : "Web search",
-      detail: useSearxngSearch
+      detail: phase === "search" && searchDetail ? searchDetail : useSearxngSearch
         ? phase === "starting" || phase === "done"
           ? L
             ? "SearXNG · готов"
@@ -800,8 +816,8 @@ export function SetupWizard({
                     </div>
                   </label>
                 </div>
-                {selectedFamilyId === 'qwen4-35b-a3b' && <Qwen4MemoryControl language={appLanguage}
-                  cuda={!!resources?.cudaAvailable} enabled={saveVram} onChange={enabled=>{
+                {selectedFamilyId === 'qwen4-35b-a3b' && <Qwen4MemoryControl availableRamMb={resources?.ramAvailableMb} context={selectedCtx} compact={selected?.compactCuda} language={appLanguage}
+                  pagingStatus={selected?.pagingStatus} enabled={saveVram} onChange={enabled=>{
                     setSaveVram(enabled);
                     setModelMode('manual');
                     void persistSelection({qwen4SaveVram:enabled,lastQuant:selectedQuant,modelSelectionMode:'manual'});
@@ -863,6 +879,8 @@ export function SetupWizard({
               }}
               onTag={setBackendTag}
               onUpdated={() => {
+                void window.api.getModelVariants({gpuMode:selectedGpuMode,gpuIndex:selectedGpuIndex})
+                  .then(setVariants).catch(error=>{setError(setupErrorText(error));setPhase("error")});
                 setError(null);
                 setPhase("idle");
               }}
