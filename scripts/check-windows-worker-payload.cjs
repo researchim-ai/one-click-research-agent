@@ -11,7 +11,7 @@ async function main() {
   const { name, version } = require('../package.json')
   const expected = fs.readFileSync(path.resolve(__dirname, '../dist-electron/agent-worker.js'))
   const worker = path.join('resources', 'app.asar.unpacked', 'dist-electron', 'agent-worker.js')
-  const artifacts = { 'x64-setup': '64', 'x64-portable': '64', 'arm64-setup': 'arm64' }
+  const artifacts = { 'x64-setup': '64', 'x64-portable': '64' }
   const targets = process.argv.length > 3 ? process.argv.slice(3) : Object.keys(artifacts)
   for (const suffix of targets) {
     assert.ok(Object.hasOwn(artifacts, suffix), `Unknown installer target: ${suffix}`)

@@ -4,7 +4,7 @@ appId: ai.researchim.one-click-research-agent
 # startup (chrome-sandbox / resource resolution). executableName + a unified artifactName
 # below guarantee the SAME space-free name across every platform and package format.
 productName: one-click-research-agent
-# One consistent, space-free filename for every target (AppImage/deb/tar.gz/exe/dmg/zip)
+# One consistent, space-free filename for every target (AppImage/deb/exe/dmg)
 # instead of each installer inventing its own casing/separators.
 artifactName: ${name}-${version}-${arch}.${ext}
 copyright: Copyright © 2025-2026 researchim-ai
@@ -50,7 +50,7 @@ asarUnpack:
 
 # Wrap the Linux executable so AppImage launches with --no-sandbox from process
 # start (Chromium's setuid sandbox cannot be root:4755 inside the FUSE mount, and
-# aborts before the JS entrypoint can append switches). deb/tar/dev are untouched.
+# aborts before the JS entrypoint can append switches). deb/dev are untouched.
 afterPack: build/afterPack.cjs
 
 # Platform patterns require a positive include. An exclusion-only matcher
@@ -63,11 +63,9 @@ linux:
   executableName: one-click-research-agent
   target:
     - target: AppImage
-      arch: [x64, arm64]
+      arch: [x64]
     - target: deb
-      arch: [x64, arm64]
-    - target: tar.gz
-      arch: [x64, arm64]
+      arch: [x64]
   maintainer: researchim-ai <noreply@researchim-ai.github.io>
   category: Development
   icon: build/icons
@@ -108,7 +106,7 @@ win:
     - "!**/node-pty/third_party/conpty/*/!(win10-${arch})/**"
   target:
     - target: nsis
-      arch: [x64, arm64]
+      arch: [x64]
     - target: portable
       arch: [x64]
   icon: build/icons/icon.ico

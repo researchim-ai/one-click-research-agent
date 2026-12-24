@@ -75,9 +75,9 @@ let platform=/Win/.test(navigator.platform)?0:/Mac/.test(navigator.platform)?1:2
 // Keep a verified fallback if GitHub is unreachable or rate limited.
 let version='0.1.14'
 const types=[
-  [['x64-setup.exe','x64 · Установщик','x64 · Installer'],['x64-portable.exe','x64 · Portable'],['arm64-setup.exe','ARM64 · Установщик','ARM64 · Installer']],
-  [['arm64.dmg','Apple Silicon · DMG'],['arm64.zip','Apple Silicon · ZIP']],
-  [['x86_64.AppImage','x64 · AppImage'],['amd64.deb','x64 · DEB'],['x64.tar.gz','x64 · TAR.GZ'],['arm64.AppImage','ARM64 · AppImage'],['arm64.deb','ARM64 · DEB'],['arm64.tar.gz','ARM64 · TAR.GZ']]
+  [['x64-setup.exe','x64 · Установщик','x64 · Installer'],['x64-portable.exe','x64 · Portable']],
+  [['arm64.dmg','Apple Silicon · DMG']],
+  [['x86_64.AppImage','x64 · AppImage'],['amd64.deb','x64 · DEB']]
 ]
 let available=null
 function renderDownloads(){

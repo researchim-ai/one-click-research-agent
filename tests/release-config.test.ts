@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
@@ -25,8 +25,7 @@ it('validates the complete packaging configuration against the installed builder
   await expect(validateConfiguration(config, new DebugLogger(false))).resolves.toBeUndefined()
 })
 
-// Resolve the real CLI and YAML together: --arm64 alone does not override
-// explicit target.arch entries in electron-builder 25.
+// Resolve the CLI and YAML together using the installed builder.
 function plan(command: string, platform: any, section: string) {
   const cli = command.replace(/^.*?electron-builder(?:\/cli\.js)?\s+/, '').split(/\s+/)
   const args = configureBuildCommand(createYargs()).exitProcess(false).parse(cli)
@@ -34,33 +33,25 @@ function plan(command: string, platform: any, section: string) {
   return computeArchToTargetNamesMap(raw, { platformSpecificBuildOptions: config[section] }, platform)
 }
 
-for (const [section, platform, targets] of [
-  ['linux', Platform.LINUX, ['AppImage', 'deb', 'tar.gz']],
-  ['mac', Platform.MAC, ['dmg', 'zip']],
-] as const) {
-  for (const arch of section === 'mac' ? ['arm64'] : ['x64', 'arm64']) {
-    it(`packages only ${section}/${arch} on its matrix runner`, () => {
-      const step = workflow.jobs[section === 'mac' ? 'build-macos' : 'build-linux'].steps.find(
-        (s: any) => s.run?.startsWith(`npm run package:${section}`),
-      )
-      expect(step).toBeDefined()
-      const suffix = step.run.split(' -- ')[1].replace('${{ matrix.arch }}', arch)
-      const result = plan(`${pkg.scripts[`package:${section}`]} ${suffix}`, platform, section)
-      expect([...result.keys()]).toEqual([Arch[arch]])
-      expect(result.get(Arch[arch])).toEqual(targets)
-    })
-  }
-}
+const desktops = [
+  ['linux', Platform.LINUX, 'linux', 'x64', ['AppImage', 'deb'], ['x86_64.AppImage', 'amd64.deb']],
+  ['mac', Platform.MAC, 'macos', 'arm64', ['dmg'], ['arm64.dmg']],
+  ['win', Platform.WINDOWS, 'windows', 'x64', ['nsis', 'portable'], ['x64-setup.exe', 'x64-portable.exe']],
+] as const
 
-it.each([
-  ['Windows x64 setup and portable', 'x64', ['nsis', 'portable']],
-  ['Windows ARM64 setup', 'arm64', ['nsis']],
-])('isolates the %s build', (name, arch, targets) => {
-  const step = workflow.jobs['build-windows'].steps.find((s: any) => s.name === name)
-  const result = plan(step.run, Platform.WINDOWS, 'win')
-  expect([...result.keys()]).toEqual([Arch[arch as string]])
-  expect(result.get(Arch[arch as string])).toEqual(targets)
-})
+for (const [section, platform, os, arch, targets, suffixes] of desktops) {
+  it(`packages only ${section}/${arch} locally and on the release runner`, () => {
+    const job = workflow.jobs['build-' + os]
+    expect(job.strategy?.matrix).toBeUndefined()
+    const commands = job.steps.map((s: any) => s.run ?? '')
+    expect(commands).toContain(`npm run package:${section} -- --publish never`)
+    const expected = [[Arch[arch], targets]]
+    expect([...plan(pkg.scripts['package:' + section], platform, section)]).toEqual(expected)
+    expect([...plan(pkg.scripts['package:all'], platform, section)]).toEqual(expected)
+    const upload = job.steps.find((s: any) => s.with?.name === `desktop-${os}-${arch}`)
+    expect(upload.with.path.trim().split(/\r?\n/)).toEqual(suffixes.map(s => 'release/*-' + s))
+  })
+}
 
 it('gives Windows setup and portable distinct artifact names', () => {
   const variables: Record<string, string> = { name: pkg.name, version: pkg.version, arch: 'x64', ext: 'exe' }
@@ -69,26 +60,16 @@ it('gives Windows setup and portable distinct artifact names', () => {
   expect(expand(config.nsis.artifactName)).not.toBe(expand(config.portable.artifactName))
 })
 
-it('selects a native Linux ARM64 FPM bundle for deb packaging', async () => {
-  const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-  const download = require('app-builder-lib/out/binDownload')
-  const fetchBundle = vi.spyOn(download, 'getBinFromUrl').mockResolvedValue('/fixture/fpm')
-  vi.stubEnv('USE_SYSTEM_FPM', undefined)
-  vi.stubEnv('CUSTOM_FPM_PATH', undefined)
-  try {
-    Object.defineProperty(process, 'arch', { value: 'arm64' })
-    Object.defineProperty(process, 'platform', { value: 'linux' })
-    await require('app-builder-lib/out/toolsets/linux').getFpmPath()
-    expect(fetchBundle).toHaveBeenCalledWith(
-      'fpm@2.1.4', 'fpm-1.17.0-ruby-3.4.3-linux-arm64v8.7z', expect.any(String),
-    )
-  } finally {
-    Object.defineProperty(process, 'arch', arch)
-    Object.defineProperty(process, 'platform', platform)
-    fetchBundle.mockRestore()
-    vi.unstubAllEnvs()
-  }
+it('limits publication and the download menu to the same five desktop packages', () => {
+  const steps = workflow.jobs.release.steps
+  const packages = steps.find((s: any) => s.id === 'packages')
+  const publish = steps.find((s: any) => s.uses?.startsWith('softprops/action-gh-release@'))
+  expect(publish.with.files).toBe('${{ steps.packages.outputs.files }}')
+  const names = desktops.flatMap(d => [...d[5]]).sort()
+  const web = readFileSync('web/app.js', 'utf8')
+  const links = Array.from(web.matchAll(/\['([^']+\.(?:exe|AppImage|deb|dmg|zip|tar\.gz))',/g), m => m[1])
+  expect(links.sort()).toEqual(names)
+  expect(packages.run.match(/-\{([^{}]+)\}/)?.[1].split(',').sort()).toEqual(names)
 })
 
 it('rejects workspace leaks and missing runtime assets in packaged archives', () => {
@@ -105,7 +86,7 @@ it('rejects workspace leaks and missing runtime assets in packaged archives', ()
 it('retains the correct terminal binaries for each release target', () => {
   const { FileMatcher } = require('app-builder-lib/out/fileMatcher')
   for (const [platform, native] of Object.entries({ linux: 'linux', win: 'win32', mac: 'darwin' })) {
-    for (const arch of platform === 'mac' ? ['arm64'] : ['x64', 'arm64']) {
+    for (const arch of config[platform].target[0].arch) {
       const patterns = ['**/*', ...config.files, ...config[platform].files]
       const filter = new FileMatcher(process.cwd(), process.cwd(),
         (s: string) => s.replaceAll('${arch}', arch), patterns).createFilter()
@@ -118,9 +99,4 @@ it('retains the correct terminal binaries for each release target', () => {
       }
     }
   }
-})
-
-it('ships the macOS release only for Apple Silicon', () => {
-  expect(workflow.jobs['build-macos'].strategy.matrix.include.map((job: any) => job.arch)).toEqual(['arm64'])
-  expect(config.mac.target[0].arch).toEqual(['arm64'])
 })

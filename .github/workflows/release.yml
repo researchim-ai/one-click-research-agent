@@ -25,18 +25,8 @@ jobs:
 
   build-linux:
     needs: validate
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            arch: x64
-            resources: release/linux-unpacked/resources
-          - runner: ubuntu-22.04-arm
-            arch: arm64
-            resources: release/linux-arm64-unpacked/resources
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -57,22 +47,20 @@ jobs:
           echo "CXX=g++-12" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm test
-      - run: npm run package:linux -- --${{ matrix.arch }} --publish never
-      - run: npm run check:electron -- --native --resources ${{ matrix.resources }}
+      - run: npm run package:linux -- --publish never
+      - run: npm run check:electron -- --native --resources release/linux-unpacked/resources
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-${{ matrix.arch }}
+          name: desktop-linux-x64
           path: |
-            release/*.AppImage
-            release/*.deb
-            release/*.tar.gz
+            release/*-x86_64.AppImage
+            release/*-amd64.deb
           if-no-files-found: error
           retention-days: 14
 
   build-windows:
     needs: validate
     timeout-minutes: 90
-    # Keep a fixed Windows image with VS 2022 x64/ARM64 toolchains.
     runs-on: windows-2022
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -88,9 +76,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run build
-      - name: Windows x64 setup and portable
-        run: node --require ./build/fast-portable.cjs ./node_modules/electron-builder/cli.js --win nsis portable --x64 --publish never
+      - run: npm run package:win -- --publish never
       - name: Install Windows x64 release and check its worker and terminal
         timeout-minutes: 5
         shell: pwsh
@@ -128,8 +114,6 @@ jobs:
             .research/native-search-release/search/native/server.log
           if-no-files-found: warn
           retention-days: 7
-      - name: Windows ARM64 setup
-        run: npx electron-builder --win nsis --arm64 --publish never
       - name: Check that the portable EXE reuses its unpacked runtime
         timeout-minutes: 5
         run: node scripts/check-fast-portable.cjs release
@@ -138,23 +122,17 @@ jobs:
         run: node scripts/check-windows-worker-payload.cjs release
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
+          name: desktop-windows-x64
           path: |
-            release/*.exe
+            release/*-x64-setup.exe
+            release/*-x64-portable.exe
           if-no-files-found: error
           retention-days: 14
 
   build-macos:
     needs: validate
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            resources: release/mac-arm64/one-click-research-agent.app/Contents/Resources
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -171,21 +149,20 @@ jobs:
       - run: npm test
       - name: Disable indexing on the disposable macOS runner before mounting the DMG
         run: sudo mdutil -a -i off
-      - run: npm run package:mac -- --${{ matrix.arch }} --publish never
+      - run: npm run package:mac -- --publish never
         id: package-mac
         continue-on-error: true
       - name: Retry macOS packaging once after a failed image build
         if: steps.package-mac.outcome == 'failure'
         run: |
           sleep 5
-          npm run package:mac -- --${{ matrix.arch }} --publish never
-      - run: npm run check:electron -- --native --resources ${{ matrix.resources }}
+          npm run package:mac -- --publish never
+      - run: npm run check:electron -- --native --resources release/mac-arm64/one-click-research-agent.app/Contents/Resources
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
+          name: desktop-macos-arm64
           path: |
-            release/*.dmg
-            release/*.zip
+            release/*-arm64.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -200,24 +177,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: desktop-*
           path: artifacts
           merge-multiple: true
 
-      - name: List artifacts
-        run: find artifacts -type f | sort
+      - name: Collect the five packages for this tag
+        id: packages
+        run: |
+          files=(artifacts/one-click-research-agent-"${GITHUB_REF_NAME#v}"-{x64-setup.exe,x64-portable.exe,x86_64.AppImage,amd64.deb,arm64.dmg})
+          for file in "${files[@]}"; do
+            test -s "$file" || { echo "::error::Missing or empty $file"; exit 1; }
+          done
+          {
+            echo 'files<<END'
+            printf '%s\n' "${files[@]}"
+            echo 'END'
+          } >> "$GITHUB_OUTPUT"
 
       - uses: softprops/action-gh-release@v2
         with:
           draft: false
           generate_release_notes: false
           fail_on_unmatched_files: true
-          files: |
-            artifacts/**/*.AppImage
-            artifacts/**/*.deb
-            artifacts/**/*.tar.gz
-            artifacts/**/*.exe
-            artifacts/**/*.dmg
-            artifacts/**/*.zip
+          files: ${{ steps.packages.outputs.files }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

@@ -6,7 +6,7 @@ const path = require('path')
  * (`chrome-sandbox`) cannot have the required root:4755 ownership/mode inside
  * that mount, and Electron aborts before the app's JS entrypoint can append
  * command-line switches. Wrap the packaged Linux executable so AppImage runs
- * with --no-sandbox from process start, while deb/tar/dev keep the normal path.
+ * with --no-sandbox from process start, while deb/dev keep the normal path.
  */
 module.exports = async function afterPack(context) {
   const resources = context.packager.getResourcesDir(context.appOutDir)

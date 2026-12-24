@@ -1,8 +1,35 @@
-# Публикация версии 0.1.13
+# Выпуск 0.1.15
 
-Источник версии — `package.json`; корневые версии `package-lock.json` должны совпадать. Electron-builder берёт версию из пакета, имена артефактов содержат `${version}`. История изменений — `CHANGELOG.md`. Проверка: `npm run release:check`.
+[Release desktop apps](../.github/workflows/release.yml) запускается при отправке тега `v0.1.15`. Для новой версии сначала обновите номер в `package.json`, `package-lock.json`, обоих README и `CHANGELOG.md`. Команда `npm run release:check` проверяет их согласованность.
 
-GitHub Release публикуется с пустым описанием: CHANGELOG не прикладывается к body, автоматические release notes отключены. После загрузки сборок workflow явно очищает body, в том числе при повторном выполнении. На странице — версия и файлы сборок.
+| Платформа | Файлы релиза | Локальная сборка на целевой ОС |
+| --- | --- | --- |
+| Windows x64 | Setup EXE и Portable EXE | `npm run package:win -- --publish never` |
+| Linux x64 | AppImage и DEB | `npm run package:linux -- --publish never` |
+| macOS 13+ на Apple Silicon | DMG | `npm run package:mac -- --publish never` |
+
+## Отправка на сборку
+
+Проверьте изменения и создайте коммит в ветке выпуска. Коммит, тег и отправку выполняет пользователь. Пример для ветки `dev` после коммита всех нужных файлов и до создания тега.
+
+```bash
+git status --short --branch
+GITHUB_REF=refs/tags/v0.1.15 npm run release:check &&
+git tag -a v0.1.15 -m "v0.1.15" HEAD &&
+git push --atomic origin HEAD:refs/heads/dev refs/tags/v0.1.15
+```
+
+Отправка ветки запускает Engine compatibility. Для проверки сборки без публикации можно вручную запустить Release desktop apps на ветке через [GitHub Actions](https://github.com/researchim-ai/one-click-research-agent/actions).
+
+## Публикация
+
+В каждом задании упаковки запускаются тесты. После сборки проверяются Electron, встроенный движок и терминал. В Windows дополнительно проверяются установка, повторный запуск Portable, llama-server и локальный поиск.
+
+При запуске на теге GitHub Actions публикует [релиз](https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.15) только после успеха всех трёх платформ. Если хотя бы один из пяти пакетов для текущего тега отсутствует или пуст, публикация останавливается. Описание остаётся пустым. Диагностические журналы доступны отдельно в Actions.
+
+Сборки Windows и macOS не подписаны сертификатами разработчика. Нотаризация macOS не выполняется.
+
+## История исправлений сборки
 
 0.1.12 устраняет ложные Windows CI timeouts в первых production-loop тестах: локальный лимит этих кейсов — 20 секунд, HTTP 400/500 разделены, Windows CI использует два test worker. Проверки no-retry и сохранения истории сохранены; production inference/retry policy не менялась.
 
@@ -16,44 +43,13 @@ Upstream node-pty: [двойной .unpacked в пути macOS helper](https://g
 
 0.1.10 обновляет Electron до 45.6.1 (Node 24.23.0), electron-builder до 26.18.0 и @electron/rebuild до 4.2.1. Версии Electron и builder закреплены точно в package.json и lock-файле. Разработка требует Node >=22.12.0; рекомендуется Node 24.23.0. На Mac приложению требуется macOS 13+.
 
-Релизная упаковка использует Node 24.23.0. Engine compatibility проверяет Node 22 и 24.23.0. Linux-раннеры устанавливают GCC/G++ 12 для нативных модулей Node 24; Windows сохраняет образ с VS 2022 x64/ARM64.
+Релизная упаковка использует Node 24.23.0. Engine compatibility проверяет Node 22 и 24.23.0. Linux-раннеры устанавливают GCC/G++ 12 для нативных модулей Node 24; Windows использует образ с VS 2022 x64.
 
 Повторный сбой Windows 0.1.9 исправлен чтением промптов и реестра без mtime-кэша; регрессия воспроизводит правки того же размера и времени файла. Новый builder сам выбирает нативный ARM64 FPM/Ruby для deb; выбор проверен через реальную функцию resolver с подменённым скачиванием. Установка системного FPM в CI больше не нужна. Исправлен await асинхронного clipboard.writeText. Остальные отправленные теги не меняются.
 
 0.1.9 исправляет падения CI версии 0.1.8. Уже отправленный тег `v0.1.8` не переписывается. Linux/macOS получают явные цели в package scripts: одного `--arm64` недостаточно, когда YAML содержит собственные `target.arch`. План архитектур проверяется тестами через установленный electron-builder.
 
 В Windows пять тестов падали до запуска fixture из-за `--import C:\…`: теперь передаётся `pathToFileURL(...).href`. В Linux ARM успешная сборка ARM64 переходила к лишней сборке x64 и падала на `g++ -m64`; явные CLI targets исключают добавление архитектур из YAML. Источник диагностики — [run v0.1.8](https://github.com/researchim-ai/one-click-research-agent/actions/runs/47328100375).
-
-Агент не выполняет `git push`. Коммит, тег и отправку выполняет пользователь.
-
-Из корня репозитория, после просмотра `git diff`:
-
-```bash
-npm run release:check
-git status --short
-git add -A
-git commit -m "Release v0.1.13"
-git tag -a v0.1.13 -m "v0.1.13"
-git push --atomic origin main v0.1.13
-```
-
-Команды рассчитаны на ветку `main`. Выпускается новый тег `v0.1.13`; предыдущие теги не удаляются и не переписываются. Коммит, тег и push выполняет только пользователь.
-
-Push ветки запускает Engine compatibility; тег не дублирует этот прогон. Новое обновление той же ветки отменяет устаревшие compatibility-задания. Push тега `v0.1.13` запускает Release desktop apps:
-
-- Linux x64 и ARM64: AppImage, deb, tar.gz, каждая архитектура на своём Linux-раннере.
-- Windows: отдельные NSIS setup x64/ARM64 и portable x64; ARM64 собирается кросс-компиляцией на Windows x64, тесты выполняются на x64.
-- macOS Intel и Apple Silicon: dmg и zip, каждая архитектура на своём macOS-раннере.
-
-Сначала проверяются версия, lock-файл, changelog и тег. В каждом задании упаковки запускаются тесты. После упаковки `npm run check:electron -- --native --resources PATH` запускает реальный Electron, проверяет версию app.asar, worker из app.asar.unpacked и вывод дочернего процесса в упакованном node-pty. Windows выполняет эту проверку для x64 перед кросс-сборкой ARM64. После успеха всех сборок общий job публикует GitHub Release и прикладывает файлы. При ошибке сборки релиз не публикуется. Необходимы доступные GitHub-hosted runners и разрешённые Actions в репозитории.
-
-Ручной workflow_dispatch собирает Actions artifacts, но не публикует Release без запуска на теге. Только push ветки без тега не запускает release workflow.
-
-Сборки не подписаны сертификатом Windows или Apple Developer и не нотарифицированы. Настройка подписи требует отдельных сертификатов/secrets.
-
-Статус: https://github.com/researchim-ai/one-click-research-agent/actions
-
-Результат: https://github.com/researchim-ai/one-click-research-agent/releases/tag/v0.1.13
 
 Источники конфигурации: [GitHub runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [electron-builder NSIS](https://www.electron.build/docs/nsis/), [portable options](https://www.electron.build/docs/api/electron-builder.interface.portableoptions/).
 
