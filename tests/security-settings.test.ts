@@ -25,3 +25,25 @@ it('starts in standard mode, respects prior consent and fails closed on broken s
     fs.rmSync(root,{recursive:true,force:true})
   }
 })
+
+it('enables native search on fresh installs, preserving disabled, legacy and custom profiles', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oca-search-config-'))
+  vi.stubEnv('OCA_DATA_DIR', root)
+  try {
+    async function read(raw?: string) {
+      vi.resetModules()
+      if (raw !== undefined) fs.writeFileSync(path.join(root, 'config.json'), raw)
+      return (await import('../electron/config')).load().webSearchProvider
+    }
+    expect(await read()).toBe('native-searxng')
+    expect(await read('{"webSearchProvider":"disabled"}')).toBe('disabled')
+    expect(await read('{"searxngBaseUrl":"http://localhost:9000"}')).toBe('custom-searxng')
+    expect(await read('{"webSearchProvider":"managed-searxng"}')).toBe('managed-searxng')
+    expect(await read('{}')).toBe('disabled')
+    expect(await read('{')).toBe('disabled')
+  } finally {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+    fs.rmSync(root, {recursive:true,force:true})
+  }
+})

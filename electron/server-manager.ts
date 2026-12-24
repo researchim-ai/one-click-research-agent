@@ -26,6 +26,7 @@ import { runtimeErrorDetail } from './managed-python'
 
 let lastServerLog: string[] = []
 let startupFailure = ''
+let memoryError = ''
 let activeCtxSize = 0
 let activeDiskBacked = false
 export function isDiskBacked(): boolean { return activeDiskBacked }
@@ -751,6 +752,7 @@ export function start(
 
   lastServerLog = []
   startupFailure = ''
+  memoryError = ''
   appendServerDebug('--- llama-server start ---')
   if (calibration) appendServerDebug('Auto '+plan.parameter+': '+calibration.value+' ('+calibration.reason+')')
   appendServerDebug(`bin=${bin}`)
@@ -812,7 +814,15 @@ export function start(
   const fail = (kind: ServerFault, reason: string) => {
     if (faulted || intentionalStops.has(child)) return
     faulted = true
-    if (serverProcess === child) startupFailure = reason
+    if (serverProcess === child) {
+      startupFailure = reason
+      if (kind === 'out_of_memory') {
+        const video = /cuda|outofdevicememory|out_of_device_memory|out of device memory/i.test(reason)
+        memoryError = cfg.appLanguage === 'en'
+          ? (video ? 'Not enough GPU memory to load the model.' : 'Not enough memory to load the model.')
+          : (video ? 'Недостаточно видеопамяти для загрузки модели.' : 'Недостаточно памяти для загрузки модели.')
+      }
+    }
     appendServerDebug(`[safety-stop] ${kind}: ${reason}; automatic restart disabled`)
     try { failures().record(fingerprint, kind, reason) }
     catch (err) { appendServerDebug(`[safety-stop] Cannot persist failure: ${err}`) }
@@ -923,6 +933,7 @@ export async function waitReady(timeoutSecs = 300, win?: BrowserWindow): Promise
   let lastProbe = 'Проверка ещё не выполнена'
   while (Date.now() < deadline) {
     if (!serverProcess || serverProcess.exitCode !== null) {
+      if (memoryError) throw new Error(memoryError)
       const code = startupFailure || String(serverProcess?.exitCode ?? 'unknown')
       const tail = lastServerLog.slice(-10).join('\n')
       throw new Error(
@@ -971,9 +982,9 @@ export async function validateLoadedModel(): Promise<void> {
     const stage = config.load().appLanguage === 'en' ? 'First model response' : 'Проверка первого ответа модели'
     const detail = [startupFailure, runtimeErrorDetail(error), ...lastServerLog.slice(-4)].filter(Boolean).join('\n')
     appendServerDebug('[startup-check] ' + detail)
-    throw new Error(stage + ': ' + detail)
+    throw new Error(memoryError || stage + ': ' + detail)
   })
-  if (!child || serverProcess !== child || child.exitCode !== null) throw new Error(startupFailure || 'llama-server stopped during startup')
+  if (!child || serverProcess !== child || child.exitCode !== null) throw new Error(memoryError || startupFailure || 'llama-server stopped during startup')
   try {
     fs.writeFileSync(path.join(dataDir(),'model-startup-check.json'),JSON.stringify({...result,quant:config.load().lastQuant,context:activeCtxSize},null,2))
   } catch (error) { appendServerDebug(`[startup-check] ${error}`) }

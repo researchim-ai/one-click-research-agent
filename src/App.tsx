@@ -1,3 +1,4 @@
+import { ProjectPicker } from './components/ProjectPicker'
 import { ActivityButton } from './components/ToolActivity'
 import { ProjectSettings } from './components/ProjectSettings'
 import { TaskDashboard } from './components/TaskDashboard'
@@ -101,18 +102,9 @@ export function App() {
     setCitationHighlight({ n, token: Date.now() })
   }, [])
   const [breadcrumbExpandTo, setBreadcrumbExpandTo] = useState<string | null>(null)
-  const [fileMenuOpen, setFileMenuOpen] = useState(false)
-  const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([])
-  const fileMenuRef = useRef<HTMLDivElement>(null)
-
   useEffect(() => {
     setBreadcrumbExpandTo(null)
   }, [activeFilePath])
-
-  useEffect(() => {
-    if (!fileMenuOpen || !window.api?.getRecentWorkspaces) return
-    window.api.getRecentWorkspaces().then(setRecentWorkspaces).catch(() => setRecentWorkspaces([]))
-  }, [fileMenuOpen])
 
   useEffect(() => {
     if (!window.api?.getConfig) return
@@ -124,15 +116,6 @@ export function App() {
       .catch(() => setExternalLinksEnabled(true))
   }, [settingsOpen])
 
-
-  useEffect(() => {
-    if (!fileMenuOpen) return
-    const onOutside = (e: MouseEvent) => {
-      if (fileMenuRef.current && !fileMenuRef.current.contains(e.target as Node)) setFileMenuOpen(false)
-    }
-    document.addEventListener('mousedown', onOutside)
-    return () => document.removeEventListener('mousedown', onOutside)
-  }, [fileMenuOpen])
 
   const handleOpenDiff = useCallback(async (filePath: string, previousPath?: string) => {
     if (!workspace || !window.api?.getGitFileAtHead || !window.api?.readFileContent) return
@@ -384,52 +367,8 @@ export function App() {
         </TitleBar>
       ) : (
         <TitleBar>
-          <AppBrand className="text-[11px] font-semibold text-zinc-500 tracking-wide" />
-          <div className="relative flex items-center gap-1" ref={fileMenuRef} style={{ WebkitAppRegion: 'no-drag' } as any}>
-            <button
-              type="button"
-              onClick={() => setFileMenuOpen((v) => !v)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 cursor-pointer transition-colors"
-              title={appLanguage === 'ru' ? 'Файл' : 'File'}
-            >
-              {appLanguage === 'ru' ? 'Файл' : 'File'}
-            </button>
-            {fileMenuOpen && (
-              <div className="absolute left-0 top-full mt-0.5 z-50 min-w-[200px] py-1 bg-zinc-900 border border-zinc-700 rounded-md shadow-lg">
-                <button
-                  type="button"
-                  className="w-full text-left px-3 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-700/80 cursor-pointer"
-                  onClick={async () => {
-                    setFileMenuOpen(false)
-                    const dir = await window.api?.pickDirectory()
-                    if (dir?.trim()) setWorkspace(dir.trim())
-                  }}
-                >
-                  {appLanguage === 'ru' ? 'Открыть папку…' : 'Open folder…'}
-                </button>
-                <div className="border-t border-zinc-700/80 my-1" />
-                <div className="px-2 py-0.5 text-[10px] text-zinc-500 uppercase tracking-wider">{appLanguage === 'ru' ? 'Недавние' : 'Recent'}</div>
-                {recentWorkspaces.length === 0 ? (
-                  <div className="px-3 py-1.5 text-[11px] text-zinc-500">{appLanguage === 'ru' ? 'Нет недавних проектов' : 'No recent projects'}</div>
-                ) : (
-                  recentWorkspaces.map((dir) => (
-                    <button
-                      key={dir}
-                      type="button"
-                      className="w-full text-left px-3 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-700/80 cursor-pointer truncate"
-                      title={dir}
-                      onClick={() => {
-                        setFileMenuOpen(false)
-                        setWorkspace(dir)
-                      }}
-                    >
-                      {dir.split(/[/\\]/).filter(Boolean).pop() || dir}
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
+          <AppBrand className="text-[11px] font-semibold text-zinc-500 tracking-wide max-lg:[&>span]:hidden" />
+          <ProjectPicker ru={appLanguage === 'ru'} workspace={workspace} onWorkspace={setWorkspace} />
           {editorFirst && <ActivityButton editor ru={appLanguage === 'ru'} counts={runActivity.counts} onClick={() => setRunActivityOpen(true)} />}
           <div role="group" aria-label={appLanguage === 'ru' ? 'Вид рабочего пространства' : 'Workspace layout'} className="ml-auto flex items-center rounded-md border border-zinc-700 p-0.5 text-[11px]" style={{ WebkitAppRegion: 'no-drag' } as any}>
             <button type="button" aria-pressed={!editorFirst} title={appLanguage === 'ru' ? 'Проекты, задачи и диалог на первом плане' : 'Projects, tasks and conversation first'} onClick={() => { if (editorFirst && showResultPanel && (activeFile || diffView || taskOverview || taskState.task || activeResearchDir || showTerminal)) setResultHidden(false); chooseLayout('agent'); setFilesOpen(false) }} className={`rounded px-3 py-1 ${!editorFirst ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>{appLanguage === 'ru' ? 'Агент' : 'Agent'}</button>
@@ -569,6 +508,7 @@ export function App() {
                   messages={messages}
                   busy={busy}
                   workspace={workspace}
+                  onWorkspace={setWorkspace}
                   onSend={sendMessage}
                   onCancel={cancel}
                   onApproval={(id, approved) => respondApproval(id, approved)}

@@ -233,3 +233,20 @@ it('offers computer files and accepts drops without sending or losing the draft'
     expect(onSend).not.toHaveBeenCalled()
   } finally {await ui.close()}
 })
+
+it.each(['ru', 'en'] as const)('opens a project directly from the empty %s chat and handles cancellation', async appLanguage => {
+  const ui = mount(), onWorkspace = vi.fn()
+  const path = 'C:\\Users\\Аня\\Мой проект'
+  const pickDirectory = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(path)
+  ;(window as any).api = { pickDirectory }
+  try {
+    await flush(() => ui.root.render(createElement(Chat, {
+      appLanguage, workspace: '', sessionId: null, messages: [], busy: false, onSend: vi.fn(), onWorkspace,
+    })))
+    const open = Array.from(ui.container.querySelectorAll('button')).find(b => b.textContent === (appLanguage === 'ru' ? 'Открыть проект' : 'Open project'))!
+    await flush(() => open.click())
+    expect(onWorkspace).not.toHaveBeenCalled()
+    await flush(() => open.click())
+    expect(onWorkspace).toHaveBeenCalledWith(path)
+  } finally { await ui.close() }
+})

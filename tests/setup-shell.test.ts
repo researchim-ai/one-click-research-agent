@@ -289,3 +289,23 @@ it('does not open a late report event in a different visible conversation',async
   await flush(()=>{state.autoOpenFile={path:'/other/.research/run/report.md',workspace:'/other',sessionId:'other-session',token:2};root.render(createElement(App))})
   expect(state.openedPaths).toEqual([])
 })
+
+it.each(['agent', 'editor'])('opens a folder in one click and shows paths for recent projects in %s mode', async layout => {
+  state.online = true
+  state.collapsed = false
+  localStorage.setItem('oca.workspace-layout', layout)
+  await mount()
+  const pick = vi.fn().mockResolvedValue('/data/project')
+  window.api.pickDirectory = pick
+  window.api.getRecentWorkspaces = async () => ['/kept/project', '/data/project']
+  const open = container.querySelector<HTMLButtonElement>('header button[title="Выбрать папку проекта"]')!
+  await flush(() => open.click())
+  expect(pick).toHaveBeenCalledOnce()
+  const recent = container.querySelector<HTMLButtonElement>('header button[aria-label="Недавние проекты"]')!
+  await flush(() => recent.click())
+  expect(container.querySelector('header button[title="/kept/project"]')?.getAttribute('aria-current')).toBe('true')
+  expect(container.querySelector('header button[title="/data/project"]')?.textContent).toContain('/data/project')
+  await flush(() => recent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  expect(recent.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(recent)
+})

@@ -71,7 +71,7 @@ async function mount(
     ),
     selectModelVariant: vi.fn(async () => {}),
     saveConfig: vi.fn(async () => {}),
-    getLlamaInfo: vi.fn(async () => ({ tag, installed: true, variant: options.variant })),
+    getLlamaInfo: vi.fn(async () => ({ tag, installed: options.llamaReady ?? true, variant: options.variant })),
     onBuildStatus: vi.fn(() => off),
     updateLlama: vi.fn(
       options.update ??
@@ -87,7 +87,7 @@ async function mount(
         }),
     ),
     ensureLlama: vi.fn(async () => {}),
-    ensureWebSearch: vi.fn(async () => ({})),
+    ensureWebSearch: vi.fn(async () => ({ healthy: true, detail: "Ready" })),
     getStatus: vi.fn(async () => ({
       llamaReady: true,
       modelDownloaded: options.modelDownloaded ?? true,
@@ -103,7 +103,7 @@ async function mount(
   await flush(() =>
     root.render(
       createElement(SetupWizard, {
-        status: { llamaReady: options.llamaReady ?? true, modelDownloaded: true } as any,
+        status: { llamaReady: options.llamaReady ?? true, modelDownloaded: options.modelDownloaded ?? true } as any,
         downloadProgress: null,
         buildStatus: null,
         onComplete: vi.fn(),
@@ -197,6 +197,7 @@ it("shows a clean start error and reuses downloaded weights on retry", async () 
   const { api } = await mount({ tag: "b12977", start });
   await flush(() => button("Запустить агента").click());
   expect(container.textContent).toContain("Сервер не запустился");
+  expect(container.querySelector<HTMLDetailsElement>(".setup-logs")?.open).toBe(false);
   expect(container.textContent).not.toContain("Error invoking remote method");
   await flush(() => button("Повторить запуск").click());
   expect(start).toHaveBeenCalledTimes(2);
@@ -250,7 +251,40 @@ it("ignores a stale installed-version response that arrives after the user updat
   expect(button("Запустить агента").disabled).toBe(false);
 });
 
-it('prepares search with a private Python by default, without requiring Docker',async()=>{
+it('installs the missing engine, search and weights from a single launch even with stale version metadata',async()=>{
+ const {api}=await mount({llamaReady:false,modelDownloaded:false,provider:'native-searxng'})
+ expect(container.querySelector('[aria-label="Поиск в интернете"]')?.getAttribute('aria-checked')).toBe('true')
+ expect(container.textContent).toContain('установится при запуске')
+ expect(container.textContent).not.toContain('Обновить llama-server')
+ expect(api.ensureWebSearch).not.toHaveBeenCalled()
+ await flush(()=>button('Запустить агента').click())
+ const operations=[api.ensureLlama,api.ensureWebSearch,api.downloadModel,api.startServer]
+ for (const op of operations) expect(op).toHaveBeenCalledOnce()
+ const order=operations.map(op=>op.mock.invocationCallOrder[0])
+ expect(order).toEqual([...order].sort((a,b)=>a-b))
+ expect(api.updateLlama).not.toHaveBeenCalled()
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'native-searxng'}))
+})
+it('can opt out before first launch and avoids preparing search',async()=>{
+ const {api}=await mount({llamaReady:false,provider:'native-searxng'})
+ await flush(()=>container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Поиск в интернете"]')!.click())
+ expect(api.saveConfig).toHaveBeenCalledWith({webSearchProvider:'disabled'})
+ await flush(()=>button('Запустить агента').click())
+ expect(api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'disabled',lastQuant:'4-UD-Q3_K_XL'}))
+ expect(api.ensureWebSearch).not.toHaveBeenCalled()
+ expect(api.startServer).toHaveBeenCalledOnce()
+})
+it.each(['timeout','unhealthy'])('keeps the agent usable after native search %s and leaves on-demand search enabled',async failure=>{
+ const {api}=await mount({tag:'b13602',provider:'native-searxng'})
+ if(failure==='timeout') api.ensureWebSearch.mockRejectedValueOnce(new Error('timeout'))
+ else api.ensureWebSearch.mockResolvedValueOnce({healthy:false,detail:'unavailable'})
+ await flush(()=>button('Запустить агента').click())
+ expect(api.startServer).toHaveBeenCalledOnce()
+ expect(container.textContent).toContain('Повторим при первом поиске')
+ expect(container.textContent).not.toContain('SearXNG · готов')
+ expect(api.saveConfig).not.toHaveBeenCalledWith(expect.objectContaining({webSearchProvider:'disabled'}))
+})
+it('enables search with a private Python from an opted-out profile, without requiring Docker',async()=>{
  const {api}=await mount({tag:'b12977'})
  await flush(()=>container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Поиск в интернете"]')!.click())
  await flush(()=>button('Запустить агента').click())

@@ -73,7 +73,7 @@ all('dialog').forEach(d=>{
 const platforms=[['windows','Windows'],['apple','macOS'],['linux','Linux']]
 let platform=/Win/.test(navigator.platform)?0:/Mac/.test(navigator.platform)?1:2
 // Keep a verified fallback if GitHub is unreachable or rate limited.
-let version='0.1.14'
+let version=$('.version [data-version]').textContent.trim().slice(1)
 const types=[
   [['x64-setup.exe','x64 · Установщик','x64 · Installer'],['x64-portable.exe','x64 · Portable']],
   [['arm64.dmg','Apple Silicon · DMG']],

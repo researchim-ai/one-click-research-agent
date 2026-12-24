@@ -93,11 +93,10 @@ chmod +x one-click-research-agent-0.1.15-x86_64.AppImage
 
 ### First launch
 
-1. Choose the interface language and model on the setup screen.
-2. Install the runtime and download weights through the interface. Updating `llama.cpp` is an explicit user action; the application does not silently update it.
-3. Choose a web-search option or leave it disabled.
-4. Start the local server and open a project folder.
-5. Send an ordinary task in chat or create a managed research run with **Research…**.
+1. Check the selected model. **Web search** is enabled on fresh installs. Turn it off before launch if you don't need it.
+2. Click **Launch agent**. The app installs `llama-server` if missing, prepares enabled local search with its own Python, downloads missing weights and starts the server. Updates to an existing engine use a separate button.
+3. Click **Open project** in chat or in the title bar. An empty folder works too. The arrow beside the button opens recent projects.
+4. Send an ordinary task in chat or create a managed research run with **Research…**.
 
 ![Current model and local runtime setup screen](docs/images/setup-current.png)
 

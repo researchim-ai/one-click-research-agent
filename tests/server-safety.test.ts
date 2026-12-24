@@ -423,3 +423,21 @@ it('checks the actual installed backend, selected GPU and lazy fitting flags bef
  expect(await server.qwen4PagingStatus(resources)).toBe('ready')
  expect(probe).toHaveBeenCalledTimes(2)
 })
+
+it.each([
+  ['allocating 17716.32 MiB on device 0: cudaMalloc failed: out of memory', 'Недостаточно видеопамяти для загрузки модели.'],
+  ['VK_ERROR_OUT_OF_DEVICE_MEMORY', 'Недостаточно видеопамяти для загрузки модели.'],
+  ['VK_ERROR_OUT_OF_HOST_MEMORY', 'Недостаточно памяти для загрузки модели.'],
+])('shows a short message on %s and never restarts the server', async (failure, message) => {
+  const server = await import('../electron/server-manager')
+  await server.startFromUser('model.gguf')
+  const child = state.children[0]
+  state.monitor.onSample({ gpus: [{index: 1, uuid: 'GPU-test', freeMiB: 4617}] })
+  expect(child.kill).not.toHaveBeenCalled()
+  child.stderr.write('model has unused tensor\n' + failure + '\n')
+  child.finish(null, 'SIGTERM')
+  await expect(server.waitReady()).rejects.toMatchObject({ message })
+  expect(fs.readFileSync(path.join(state.dir, 'server-debug.log'), 'utf8')).toContain(failure)
+  await vi.advanceTimersByTimeAsync(300000)
+  expect(state.spawn).toHaveBeenCalledOnce()
+})

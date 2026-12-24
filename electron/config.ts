@@ -113,7 +113,7 @@ const DEFAULT_CONFIG: AppConfig = {
   gpuIndex: null,
   selectedPreset: 'universal',
   externalLinksEnabled: true,
-  webSearchProvider: 'disabled',
+  webSearchProvider: 'native-searxng',
   searxngBaseUrl: null,
   appLanguage: 'ru',
   customTools: [],
@@ -181,8 +181,9 @@ export function load(): AppConfig {
     // choice; only a genuinely fresh configuration starts in automatic mode.
     if (!['auto','manual'].includes(parsed.modelSelectionMode)) loaded.modelSelectionMode = parsed.lastQuant ? 'manual' : 'auto'
     if (!['auto','manual'].includes(parsed.contextSelectionMode)) loaded.contextSelectionMode = parsed.ctxSize > 0 ? 'manual' : 'auto'
-    if (parsed.webSearchProvider === undefined && parsed.searxngBaseUrl) {
-      loaded.webSearchProvider = 'custom-searxng'
+    // Older profiles predate the search switch. Keep their previous behavior.
+    if (parsed.webSearchProvider == null) {
+      loaded.webSearchProvider = parsed.searxngBaseUrl ? 'custom-searxng' : 'disabled'
     }
     // Existing profiles need explicit opt-out. Missing or malformed values fail closed.
     loaded.approvalForFileOps = (parsed.approvalForFileOps ?? parsed.approvalRequired) !== false
@@ -193,7 +194,7 @@ export function load(): AppConfig {
     return loaded
   } catch (error: any) {
     cached = error?.code === 'ENOENT' ? { ...DEFAULT_CONFIG }
-      : { ...DEFAULT_CONFIG, approvalForCommands:true, approvalForFileOps:true }
+      : { ...DEFAULT_CONFIG, webSearchProvider:'disabled', approvalForCommands:true, approvalForFileOps:true }
     return cached!
   }
 }

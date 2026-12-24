@@ -128,7 +128,8 @@ export function SetupWizard({
   const [selectedGpuMode, setSelectedGpuMode] = useState<GpuMode>("single");
   const [selectedGpuIndex, setSelectedGpuIndex] = useState<number>(0);
   const [searchDetail, setSearchDetail] = useState("");
-  const [useSearxngSearch, setUseSearxngSearch] = useState(false);
+  const [useSearxngSearch, setUseSearxngSearch] = useState(true);
+  const [searchState, setSearchState] = useState<"pending" | "ready" | "deferred">("pending");
   const [savedWebSearchProvider, setSavedWebSearchProvider] =
     useState<WebSearchProvider>("disabled");
   const [savedSearxngBaseUrl, setSavedSearxngBaseUrl] = useState<string | null>(
@@ -303,6 +304,19 @@ export function SetupWizard({
     }
   }, [downloadProgress?.status]);
 
+  function searchProvider(enabled: boolean): WebSearchProvider {
+    if (!enabled) return "disabled";
+    if (savedWebSearchProvider === "custom-searxng" && savedSearxngBaseUrl) return "custom-searxng";
+    return savedWebSearchProvider === "managed-searxng" ? "managed-searxng" : "native-searxng";
+  }
+
+  function toggleSearch() {
+    const enabled = !useSearxngSearch;
+    setUseSearxngSearch(enabled);
+    setSearchState("pending");
+    void persistSelection({ webSearchProvider: searchProvider(enabled) });
+  }
+
   const handleStart = async () => {
     if (backendBusy) return;
     if (!selection.canAttemptLaunch && !needsDeviceDetection) { setError(L?'Выберите поддерживаемую модель и допустимый для неё контекст.':'Choose a supported model and a valid context size.');setPhase('error');return; }
@@ -319,16 +333,13 @@ export function SetupWizard({
       return;
     }
     setPhase("installing");
+    setSearchState("pending");
     setError(null);
     setLogs([]);
     setStartTime(Date.now());
 
     try {
-      const nextWebSearchProvider: WebSearchProvider = useSearxngSearch
-        ? savedWebSearchProvider === "custom-searxng" && savedSearxngBaseUrl
-          ? "custom-searxng"
-          : savedWebSearchProvider === "managed-searxng" ? "managed-searxng" : "native-searxng"
-        : "disabled";
+      const nextWebSearchProvider = searchProvider(useSearxngSearch);
 
       await window.api.saveConfig({
         modelSelectionMode:modelMode,contextSelectionMode:contextMode,
@@ -376,15 +387,20 @@ export function SetupWizard({
               : "\u{1F50D} Checking external SearXNG availability…",
           );
         }
-        const webSearchStatus = await window.api.ensureWebSearch({
-          webSearchProvider: nextWebSearchProvider,
-          searxngBaseUrl: savedSearxngBaseUrl,
-        });
-        addLog(
-          L
-            ? `\u2705 Web search готов: ${webSearchStatus.effectiveBaseUrl ?? webSearchStatus.detail}`
-            : `\u2705 Web search ready: ${webSearchStatus.effectiveBaseUrl ?? webSearchStatus.detail}`,
-        );
+        try {
+          const search = await window.api.ensureWebSearch({
+            webSearchProvider: nextWebSearchProvider,
+            searxngBaseUrl: savedSearxngBaseUrl,
+          });
+          if (!search.healthy) throw new Error(search.detail || "SearXNG");
+          setSearchState("ready");
+          addLog((L ? "Поиск готов. " : "Web search ready. ") + (search.effectiveBaseUrl ?? search.detail));
+        } catch (error) {
+          // Native search is also prepared on demand by the search tools.
+          if (nextWebSearchProvider !== "native-searxng") throw error;
+          setSearchState("deferred");
+          addLog((L ? "Поиск пока недоступен. " : "Search is unavailable. ") + setupErrorText(error));
+        }
       }
 
       const freshVariants=await window.api.getModelVariants({gpuMode:selectedGpuMode,gpuIndex:selectedGpuIndex});
@@ -490,6 +506,14 @@ export function SetupWizard({
         : phase === "starting"
           ? 2
           : -1;
+  function searchStatusLabel() {
+    if (!useSearxngSearch) return L ? "Выключен" : "Off";
+    if (phase === "search" && searchDetail) return searchDetail;
+    if (searchState === "deferred") return L ? "Повторим при первом поиске" : "Will retry on first search";
+    if (searchState === "ready") return L ? "SearXNG · готов" : "SearXNG · ready";
+    return L ? "SearXNG · проверим при запуске" : "SearXNG · checked on launch";
+  }
+
   const readiness = [
     {
       title: L ? "Файлы модели" : "Model files",
@@ -506,18 +530,8 @@ export function SetupWizard({
     },
     {
       title: L ? "Поиск в интернете" : "Web search",
-      detail: phase === "search" && searchDetail ? searchDetail : useSearxngSearch
-        ? phase === "starting" || phase === "done"
-          ? L
-            ? "SearXNG · готов"
-            : "SearXNG · ready"
-          : L
-            ? "SearXNG · проверим при запуске"
-            : "SearXNG · checked on launch"
-        : L
-          ? "Выключен"
-          : "Off",
-      ready: useSearxngSearch && (phase === "starting" || phase === "done"),
+      detail: searchStatusLabel(),
+      ready: useSearxngSearch && searchState === "ready",
       icon: "globe",
     },
     {
@@ -843,18 +857,21 @@ export function SetupWizard({
                 <div>
                   <h2>{L ? "Поиск в интернете" : "Web search"}</h2>
                   <p>
-                    {L
-                      ? "Приложение подготовит локальный поиск и собственный Python. Docker не нужен; при первой установке потребуется интернет."
-                      : "The app prepares local search and its own Python. Docker is not required; first installation needs internet."}
+                    {savedWebSearchProvider === "custom-searxng" && savedSearxngBaseUrl
+                      ? (L ? "Запросы отправляются на ваш сервер SearXNG." : "Queries go to your SearXNG server.")
+                      : savedWebSearchProvider === "managed-searxng"
+                        ? (L ? "SearXNG работает через Docker и отправляет запросы поисковым системам." : "SearXNG runs in Docker and sends queries to search engines.")
+                        : (L ? "Приложение установит SearXNG и свой Python без Docker. Поисковые запросы уходят во внешние сервисы." : "The app installs SearXNG and a private Python without Docker. Search queries go to external services.")}
                   </p>
                 </div>
                 <button
                   type="button"
                   role="switch"
+                  disabled={!resources}
                   aria-checked={useSearxngSearch}
                   aria-label={L ? "Поиск в интернете" : "Web search"}
                   className="setup-toggle"
-                  onClick={() => setUseSearxngSearch((v) => !v)}
+                  onClick={toggleSearch}
                 >
                   <span />
                 </button>
@@ -1012,7 +1029,7 @@ export function SetupWizard({
               )}
             </section>
             {logs.length > 0 && (
-              <details className="setup-logs" open={phase === "error"}>
+              <details className="setup-logs">
                 <summary>
                   {L ? "Журнал подготовки" : "Setup log"}
                   <span>{logs.length}</span>

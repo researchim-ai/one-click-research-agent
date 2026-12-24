@@ -1246,7 +1246,7 @@ function registerIpcHandlers() {
     if (!mainWindow) return null
     const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory'],
-      title: 'Выбери рабочую директорию проекта',
+      title: config.get('appLanguage') === 'en' ? 'Choose a project folder' : 'Выберите папку проекта',
     })
     return result.canceled ? null : result.filePaths[0] ?? null
   })

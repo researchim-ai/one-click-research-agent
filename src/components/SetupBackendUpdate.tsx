@@ -49,7 +49,7 @@ export function SetupBackendUpdate({
       .then((next) => {
         if (active && request === infoRequest.current && !locked.current) {
           setInfo(next);
-          onTag(next.tag);
+          onTag(next.installed ? next.tag : null);
         }
       })
       .catch(() => {});
@@ -58,7 +58,7 @@ export function SetupBackendUpdate({
     };
   }, [onTag, installedReady]);
   const incompatible =
-    quant.startsWith("4-") && isKnownUnsupportedQwen4Backend(info?.tag);
+    info?.installed && quant.startsWith("4-") && isKnownUnsupportedQwen4Backend(info.tag);
 
   async function update(target?: "cuda") {
     if (locked.current || disabled) return;
@@ -102,16 +102,11 @@ export function SetupBackendUpdate({
           <p className="setup-engine-version">
             llama-server ·{" "}
             <span>
-              {info?.tag ??
-                (info?.installed !== false
-                  ? ru
-                    ? "версия неизвестна"
-                    : "version unknown"
-                  : ru
-                    ? "не установлен"
-                    : "not installed")}
+              {info?.installed === false || (!info && installedReady === false)
+                ? (ru ? "установится при запуске" : "installs on launch")
+                : info?.tag ?? (ru ? "версия неизвестна" : "version unknown")}
             </span>
-            {info?.variant && ` · ${info.variant}`}
+            {info?.installed && info.variant && ` · ${info.variant}`}
           </p>
         </div>
       </div>
@@ -122,7 +117,7 @@ export function SetupBackendUpdate({
             : `Qwen4 needs b${QWEN4_MIN_BACKEND_BUILD} or newer.`}
         </p>
       )}
-      <button type="button" onClick={() => void update()} disabled={disabled || busy}>
+      {(info?.installed ?? installedReady) && <button type="button" onClick={() => void update()} disabled={disabled || busy}>
         {busy
           ? ru
             ? "Обновление движка…"
@@ -130,7 +125,7 @@ export function SetupBackendUpdate({
           : ru
             ? "Обновить llama-server"
             : "Update llama-server"}
-      </button>
+      </button>}
       {info?.installed && /^win-(cpu|vulkan)-/.test(info.variant ?? "") && (
         <>
           {info.variant?.startsWith("win-cpu-") && (

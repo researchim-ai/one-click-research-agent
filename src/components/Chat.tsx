@@ -1,3 +1,4 @@
+import { OpenProjectButton } from './ProjectPicker'
 import { ChatComposer } from './ChatComposer'
 import { chatRows } from '../utils/tool-activity'
 import { ToolActivity } from './ToolActivity'
@@ -41,6 +42,7 @@ interface Props {
   messages: ChatMessage[]
   busy: boolean
   workspace: string
+  onWorkspace?: (path: string) => void
   sessionId?: string | null
   onSend: (text: string, mode?: 'steer' | 'followup') => void | boolean | Promise<void | boolean>
   onCancel?: () => void
@@ -67,6 +69,7 @@ export function Chat({
   messages,
   busy,
   workspace,
+  onWorkspace,
   sessionId,
   onSend,
   onCancel,
@@ -269,16 +272,16 @@ export function Chat({
           {messages.length === 0 && (
             <div className="text-center py-20 text-zinc-500">
               <div className="mb-4 text-xs uppercase tracking-[0.2em] text-zinc-600">{L ? 'Задачи · данные · исследования' : 'Tasks · data · research'}</div>
-              <h2 className="text-2xl font-bold text-zinc-200 mb-2">{L ? 'Что нужно сделать?' : 'What would you like to accomplish?'}</h2>
-              <p className="text-base max-w-md mx-auto leading-relaxed mb-6">
-                {L
-                  ? <>Поставь задачу — агент соберёт данные, выполнит работу и проверит результат.<br />Анализирует файлы, документы, репозитории и результаты запусков.</>
-                  : <>Set a task — the agent gathers data, does the work, and checks the result.<br />Analyzes files, documents, repositories, and run results.</>}
+              <h2 className="text-2xl font-bold text-zinc-200 mb-2">{noWorkspace
+                ? (L ? 'Выберите папку проекта' : 'Choose a project folder')
+                : (L ? 'Что нужно сделать?' : 'What would you like to accomplish?')}</h2>
+              <p className="text-base max-w-md mx-auto leading-relaxed mb-6 text-zinc-400">
+                {noWorkspace
+                  ? (L ? 'Подойдёт и пустая папка. Здесь агент будет работать с файлами и сохранять результаты.' : 'An empty folder works too. The agent will use this folder for files and results.')
+                  : (L ? 'Поставьте задачу — агент соберёт данные, выполнит работу и проверит результат.' : 'Set a task — the agent gathers data, does the work, and checks the result.')}
               </p>
               {noWorkspace ? (
-                <div className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-sm text-amber-400">
-                  <span>📁</span> {L ? 'Выберите папку проекта слева — там агент будет работать с файлами' : 'Select a working directory in the sidebar'}
-                </div>
+                onWorkspace && <OpenProjectButton ru={L} onWorkspace={onWorkspace} primary />
               ) : (
                 <div className="space-y-2 text-sm text-zinc-500">
                   <p>{L ? 'Примеры задач:' : 'Example tasks:'}</p>

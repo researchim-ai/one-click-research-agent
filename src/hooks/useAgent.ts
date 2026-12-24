@@ -194,7 +194,14 @@ export function useAgent() {
     void dispatch(target, text.trim()); return true
   }
   const cancel = async () => { if (workspace && activeSessionId) await window.api.cancelAgent(workspace, activeSessionId) }
-  const setWorkspace = (ws: string) => { setWorkspaceState(ws); setActiveSessionId(null); localStorage.setItem('workspace', ws); void window.api.setWorkspace(ws) }
+  const setWorkspace = (ws: string) => {
+    // The session-loading effect only runs when the workspace changes.
+    if (ws === visible.current.workspace) return
+    setWorkspaceState(ws)
+    setActiveSessionId(null)
+    localStorage.setItem('workspace', ws)
+    void window.api.setWorkspace(ws)
+  }
   const openRunningProject = async (target: Target) => {
     if (!await window.api.switchSession(target.workspace, target.sessionId)) return
     if (visible.current.workspace !== target.workspace) setWorkspace(target.workspace)
